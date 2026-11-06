@@ -26,7 +26,7 @@ struct FeedbackView: View {
                 Button("Reset notch động") { engine.resetNotches(includeFixed: false) }.focusable(false)
                 Button("Reset tất cả", role: .destructive) { engine.resetNotches(includeFixed: true) }.focusable(false)
                 Spacer()
-                Text("Cố định: \(fixedCount) • Động: \(snap.notches.count - fixedCount) / 12 • Phát hiện: \(snap.detections)")
+                Text("Cố định: \(fixedCount)/\(snap.fixedLimit) • Động: \(snap.notches.count - fixedCount) • Tổng \(snap.notches.count)/12 • Phát hiện: \(snap.detections)")
                     .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
             }
             .controlSize(.small)
@@ -35,6 +35,24 @@ struct FeedbackView: View {
                 Text("ĐANG HỌC: tăng Master từ từ (0,5–1 dB mỗi lần). Mỗi khi hú, app tự đặt notch CỐ ĐỊNH. "
                      + "Khi đã đủ to mà không còn hú, bấm DỪNG HỌC rồi lưu preset để giữ các notch này.")
                     .font(.callout).foregroundStyle(.red)
+            }
+            if engine.isLearning && snap.fixedLimitHits > 0 {
+                Text("Đã đủ \(snap.fixedLimit) notch cố định — notch mới sẽ là notch động (vẫn chống hú nhưng không lưu). "
+                     + "Nếu vẫn còn hú, dùng cắt EQ rộng bên dưới hoặc giảm Master.")
+                    .font(.callout).foregroundStyle(.orange)
+            }
+            ForEach(Array(snap.clusters.enumerated()), id: \.offset) { _, c in
+                HStack(spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Text(String(format: "%d notch dồn ở %@–%@ (trung bình %.0f dB): cả dải này đang hú — notch hẹp chỉ đuổi theo tiếng hú. Nên cắt rộng bằng EQ.",
+                                c.count, NotchList.hz(c.lowHz), NotchList.hz(c.highHz), c.averageDepthDb))
+                        .font(.callout)
+                    Button(String(format: "Cắt EQ tại %@", NotchList.hz(c.centerHz))) { engine.applyEQCut(for: c) }
+                        .controlSize(.small).focusable(false)
+                        .help("Dùng band Mid của EQ: cắt −3 dB (bấm lại để cắt thêm −3 dB). Sau đó bấm Reset tất cả và Ring out lại.")
+                }
+                .padding(6)
+                .background(.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
             }
             if snap.maxedOut > 0 {
                 Text("⚠︎ Có notch đã ở độ sâu tối đa mà vẫn hú (\(snap.maxedOut) lần) — giảm Master hoặc đổi vị trí mic/loa.")
@@ -58,6 +76,11 @@ struct FeedbackView: View {
                         ParamSlider("Q notch", value: $engine.settings.feedback.q, range: 10...60, step: 1, unit: "")
                         ParamSlider("Độ cắt tối đa", value: $engine.settings.feedback.maxDepthDb, range: 6...30, step: 1, unit: "dB")
                         ParamSlider("Nhả notch động sau", value: $engine.settings.feedback.liveReleaseSeconds, range: 3...60, step: 1, unit: "s")
+                        ParamSlider("Notch cố định tối đa", value: Binding(
+                            get: { Float(engine.settings.feedback.maxFixedNotches) },
+                            set: { engine.settings.feedback.maxFixedNotches = Int($0.rounded()) }
+                        ), range: 0...10, step: 1, unit: "/ 12")
+                            .help("Số slot Ring out được dùng. Phần còn lại luôn để dành cho notch động.")
                         Toggle("Bỏ qua đỉnh có chuỗi hài (giọng hát)", isOn: $engine.settings.feedback.rejectHarmonics)
                     }
                     .controlSize(.small)

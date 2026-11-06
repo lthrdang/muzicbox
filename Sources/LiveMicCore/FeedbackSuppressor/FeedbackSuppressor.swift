@@ -12,6 +12,9 @@ public struct FeedbackSnapshot: Equatable, Sendable {
     public var learning: Bool
     public var detections: Int
     public var maxedOut: Int
+    public var fixedLimit: Int
+    public var fixedLimitHits: Int
+    public var clusters: [NotchBank.Cluster]
     /// Matches the generation of the last fixed-notch set sent from the main thread.
     public var fixedGeneration: Int
 
@@ -19,7 +22,8 @@ public struct FeedbackSnapshot: Equatable, Sendable {
     public static let lowHz = 40.0
     public static let highHz = 16_000.0
     public static let empty = FeedbackSnapshot(spectrum: [], notches: [], currentDb: [], fixed: [], learning: false,
-                                               detections: 0, maxedOut: 0, fixedGeneration: 0)
+                                               detections: 0, maxedOut: 0, fixedLimit: 8, fixedLimitHits: 0,
+                                               clusters: [], fixedGeneration: 0)
 
     /// Frequency of spectrum point `i`.
     public static func frequency(ofPoint i: Int) -> Double {
@@ -143,6 +147,9 @@ final class FeedbackSuppressor {
             learning: bank.learning,
             detections: bank.detections,
             maxedOut: bank.maxedOut,
+            fixedLimit: bank.fixedLimit,
+            fixedLimitHits: bank.fixedLimitHits,
+            clusters: NotchBank.clusters(of: bank.active),
             fixedGeneration: fixedGeneration
         )
         onSnapshot(snap)

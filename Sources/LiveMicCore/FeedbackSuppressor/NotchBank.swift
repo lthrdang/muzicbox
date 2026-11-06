@@ -39,6 +39,12 @@ public final class NotchBank {
     private var assignedAt: [Int] = Array(repeating: 0, count: NotchBank.slotCount)
     public private(set) var detections = 0
     public private(set) var maxedOut = 0
+    /// Learning wanted a new fixed notch but the fixed limit was reached (it became live instead).
+    public private(set) var fixedLimitHits = 0
+
+    /// Fixed-notch cap, clamped so at least 2 slots always stay free for live notches.
+    public var fixedLimit: Int { max(0, min(Self.slotCount - 2, params.maxFixedNotches)) }
+    public var fixedCount: Int { slots.filter { $0?.isFixed == true }.count }
 
     public init(params: ChainSettings.Feedback, framesPerSecond: Double) {
         self.params = params
@@ -61,7 +67,9 @@ public final class NotchBank {
            var n = slots[i], abs(n.frequency - f) <= max(3, n.frequency / n.q) {
             lastHit[i] = frame
             n.hits += 1
-            if learning { n.isFixed = true }
+            if learning && !n.isFixed {
+                if fixedCount < fixedLimit { n.isFixed = true } else { fixedLimitHits += 1 }
+            }
             let deeper = max(-params.maxDepthDb, n.depthDb - params.stepDb)
             if deeper == n.depthDb { maxedOut += 1 }
             n.depthDb = deeper
@@ -69,7 +77,12 @@ public final class NotchBank {
             return [.depth(slot: i, depthDb: deeper)]
         }
         guard let i = freeSlot() else { return [] }
-        let n = NotchInfo(slot: i, frequency: f, depthDb: -params.stepDb, q: params.q, isFixed: learning, hits: 1)
+        var makeFixed = learning
+        if makeFixed && fixedCount >= fixedLimit {
+            makeFixed = false
+            fixedLimitHits += 1
+        }
+        let n = NotchInfo(slot: i, frequency: f, depthDb: -params.stepDb, q: params.q, isFixed: makeFixed, hits: 1)
         slots[i] = n
         lastHit[i] = frame
         lastRelease[i] = frame
@@ -105,7 +118,12 @@ public final class NotchBank {
         // Diff, don't rebuild: notches that stay keep their filter running (no momentary loss of
         // protection); only removed ones are cleared and only new ones are assigned.
         var out: [SlotCommand] = []
-        var remaining = Array(notches.prefix(Self.slotCount))
+        // Over the cap (e.g. a preset learned before the cap existed): keep the deepest ones.
+        let capped = notches.count > fixedLimit
+            ? Array(notches.sorted { $0.depthDb < $1.depthDb }.prefix(fixedLimit)).sorted { $0.frequency < $1.frequency }
+            : notches
+        guard capped != fixed else { return [] }
+        var remaining = capped
         for i in slots.indices {
             guard var n = slots[i], n.isFixed else { continue }
             if let j = remaining.firstIndex(where: { abs($0.frequency - n.frequency) < 0.01 && $0.q == n.q }) {
@@ -142,8 +160,46 @@ public final class NotchBank {
             slots[i] = nil
             out.append(.clear(slot: i))
         }
-        if includeFixed { detections = 0; maxedOut = 0 }
+        if includeFixed { detections = 0; maxedOut = 0; fixedLimitHits = 0 }
         return out
+    }
+
+    // MARK: - Clusters
+
+    /// Several deep notches crowded into one octave: the loop gain is high across a whole band, so
+    /// narrow notches just chase the howl to the next frequency. A broad EQ cut is the right tool.
+    public struct Cluster: Equatable, Sendable {
+        public var lowHz: Float
+        public var highHz: Float
+        public var count: Int
+        public var averageDepthDb: Float
+        /// Geometric centre — where to put the EQ cut.
+        public var centerHz: Float { (lowHz * highHz).squareRoot() }
+        /// Bandwidth in octaves covering the cluster (with a little margin).
+        public var octaves: Float { max(0.5, log2(highHz / lowHz) + 0.3) }
+    }
+
+    /// Groups of ≥ 3 notches within one octave whose average depth is ≤ −9 dB. Densest window first
+    /// (most notches, then deepest), then further windows that don't overlap the ones already chosen.
+    public static func clusters(of notches: [NotchInfo]) -> [Cluster] {
+        let sorted = notches.sorted { $0.frequency < $1.frequency }
+        var windows: [(range: ClosedRange<Int>, avg: Float)] = []
+        for i in sorted.indices {
+            var j = i
+            while j + 1 < sorted.count, sorted[j + 1].frequency <= 2 * sorted[i].frequency { j += 1 }
+            let group = sorted[i...j]
+            let avg = group.map(\.depthDb).reduce(0, +) / Float(group.count)
+            if group.count >= 3, avg <= -9 { windows.append((i...j, avg)) }
+        }
+        windows.sort { a, b in a.range.count != b.range.count ? a.range.count > b.range.count : a.avg < b.avg }
+        var taken: [ClosedRange<Int>] = []
+        var out: [Cluster] = []
+        for w in windows where !taken.contains(where: { $0.overlaps(w.range) }) {
+            taken.append(w.range)
+            out.append(Cluster(lowHz: sorted[w.range.lowerBound].frequency, highHz: sorted[w.range.upperBound].frequency,
+                               count: w.range.count, averageDepthDb: w.avg))
+        }
+        return out.sorted { $0.lowHz < $1.lowHz }
     }
 
     private func freeSlot(evictLive: Bool = true) -> Int? {

@@ -544,6 +544,21 @@ public final class AudioEngineManager {
         record(includeFixed ? "Reset tất cả notch" : "Reset notch động")
     }
 
+    /// Broad EQ cut over a notch cluster, using the EQ's mid band. Clicking again on the same
+    /// region deepens it by 3 dB (down to −12 dB).
+    public func applyEQCut(for cluster: NotchBank.Cluster) {
+        var eq = settings.eq
+        let center = min(8000, max(250, cluster.centerHz))
+        let sameRegion = eq.enabled && eq.midGainDb < 0 && abs(log2(eq.midFrequency / center)) < 0.3
+        eq.enabled = true
+        eq.midFrequency = center
+        eq.midBandwidth = min(3, cluster.octaves)
+        eq.midGainDb = sameRegion ? max(-12, eq.midGainDb - 3) : -3
+        settings.eq = eq
+        record(String(format: "EQ cắt rộng %.0f Hz, %.1f oct, %.0f dB (cụm %d notch %.0f–%.0f Hz)",
+                      center, eq.midBandwidth, eq.midGainDb, cluster.count, cluster.lowHz, cluster.highHz))
+    }
+
     public func removeNotch(slot: Int) {
         if let n = feedback.notches.first(where: { $0.slot == slot }), n.isFixed {
             settings.notches.removeAll { $0.frequency == n.frequency }

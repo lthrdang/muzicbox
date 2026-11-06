@@ -60,6 +60,9 @@ public struct ChainSettings: Codable, Equatable, Sendable {
         public var maxDepthDb: Float = 18
         /// Live notches start releasing after this long without feedback.
         public var liveReleaseSeconds: Float = 15
+        /// Ring out may create at most this many fixed notches; the remaining slots (of 12) stay
+        /// available for live suppression during use.
+        public var maxFixedNotches: Int = 8
 
         public init() {}
     }

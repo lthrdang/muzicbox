@@ -117,6 +117,8 @@ Notch:
 - **Notch động** (màu cam) tự nhả +3 dB mỗi 2 s, sau 15 s không còn hú.
 - **Notch cố định** (màu tím) do Ring out tạo ra. Notch này không tự nhả và được lưu trong preset (`notches`).
 - **Ring out / Learn:** bấm nút, tăng Master từ từ. Mỗi lần hú, app đặt một notch cố định. Bấm DỪNG HỌC, rồi lưu preset.
+- Ring out chỉ được tạo tối đa **8 notch cố định** (chỉnh được 0–10). Các slot còn lại luôn để dành cho notch động khi đang dùng. Nếu preset cũ có nhiều hơn số này, app giữ lại các notch sâu nhất.
+- **Cảnh báo notch dồn cụm:** từ 3 notch trở lên trong 1 octave, với độ sâu trung bình ≤ −9 dB, nghĩa là cả dải đó đang có loop gain > 1. Lúc này notch hẹp chỉ đuổi theo tiếng hú từ tần số này sang tần số bên cạnh. Nút "Cắt EQ tại …" dùng band Mid của EQ để cắt rộng −3 dB; bấm lại để cắt thêm. Sau đó bấm Reset tất cả và Ring out lại.
 
 Unit test dùng tín hiệu tổng hợp (`Tests/LiveMicCoreTests/FeedbackTests.swift`):
 - sine tăng dần ở 315 Hz / 1,23 kHz / 4,2 kHz → phải có notch trong phạm vi ±3 Hz;

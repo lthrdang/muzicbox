@@ -272,3 +272,54 @@ import Testing
         #expect(bank.fixed == [b])
     }
 }
+
+@Suite struct NotchLimitAndClusterTests {
+    /// The 12 notches from the user's first Ring out (2026-11-06).
+    static let reported: [(Float, Float)] = [
+        (156.36, -6), (3058.68, -6), (4009.98, -9), (5364.70, -18), (5698.75, -9), (6200.41, -12),
+        (6487.50, -18), (6892.96, -18), (7137.39, -9), (7399.40, -9), (7757.13, -18), (8195.67, -6),
+    ]
+
+    @Test func learningStopsAtFixedLimitAndKeepsLiveSlots() {
+        let bank = NotchBank(params: .init(), framesPerSecond: 100)
+        bank.learning = true
+        for (k, f) in stride(from: 500.0, to: 500.0 + 12 * 400, by: 400).enumerated() {
+            _ = bank.handle(FeedbackDetection(frequency: Float(f), levelDb: -10, paprDb: 30), frame: k)
+        }
+        #expect(bank.fixedCount == 8)
+        #expect(bank.active.count == 12)
+        #expect(bank.fixedLimitHits == 4)
+        // A new howl during use still gets a notch: the oldest live one is recycled, fixed ones stay.
+        bank.learning = false
+        let cmds = bank.handle(FeedbackDetection(frequency: 9500, levelDb: -10, paprDb: 30), frame: 100)
+        #expect(!cmds.isEmpty)
+        #expect(bank.fixedCount == 8)
+        #expect(bank.active.contains { abs($0.frequency - 9500) < 1 })
+    }
+
+    @Test func oldPresetWithTwelveFixedKeepsTheDeepestEight() {
+        let bank = NotchBank(params: .init(), framesPerSecond: 100)
+        let notches = Self.reported.map { ChainSettings.FixedNotch(frequency: $0.0, depthDb: $0.1, q: 30) }
+        _ = bank.setFixed(notches, frame: 0)
+        #expect(bank.fixedCount == 8)
+        #expect(bank.fixed.allSatisfy { $0.depthDb <= -9 })
+        #expect(bank.setFixed(notches, frame: 1).isEmpty, "re-sending the same 12 is a no-op")
+    }
+
+    @Test func reportedRingOutIsRecognisedAsCluster() {
+        let infos = Self.reported.enumerated().map {
+            NotchInfo(slot: $0.offset, frequency: $0.element.0, depthDb: $0.element.1, q: 30, isFixed: true, hits: 1)
+        }
+        let clusters = NotchBank.clusters(of: infos)
+        #expect(clusters.count == 1)
+        let c = clusters[0]
+        #expect(c.lowHz < 5400 && c.highHz > 7700, "cluster \(c.lowHz)–\(c.highHz)")
+        #expect(c.count >= 8)
+        #expect(c.centerHz > 5000 && c.centerHz < 7000, "center \(c.centerHz)")
+        // Scattered notches are not a cluster.
+        let spread = [200, 800, 3000, 9000].enumerated().map {
+            NotchInfo(slot: $0.offset, frequency: Float($0.element), depthDb: -18, q: 30, isFixed: true, hits: 1)
+        }
+        #expect(NotchBank.clusters(of: spread).isEmpty)
+    }
+}
