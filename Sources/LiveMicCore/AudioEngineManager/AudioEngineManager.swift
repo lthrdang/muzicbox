@@ -68,9 +68,11 @@ public struct SessionInfo: Equatable, Sendable {
     public var outputHardwareFrames: UInt32
     public var inputChannels: UInt32
     public var outputChannels: UInt32
+    /// Latency added inside the effect chain (look-ahead etc.), in frames.
+    public var dspLatencyFrames: UInt32 = 0
 
     /// Round trip: one input buffer + one output buffer + hardware/driver latency on both sides.
-    public var estimatedLatencyFrames: UInt32 { 2 * bufferFrames + inputHardwareFrames + outputHardwareFrames }
+    public var estimatedLatencyFrames: UInt32 { 2 * bufferFrames + inputHardwareFrames + outputHardwareFrames + dspLatencyFrames }
     public var estimatedLatencyMs: Double { sampleRate > 0 ? Double(estimatedLatencyFrames) / sampleRate * 1000 : 0 }
     public func ms(_ frames: UInt32) -> Double { sampleRate > 0 ? Double(frames) / sampleRate * 1000 : 0 }
 }
@@ -101,8 +103,17 @@ public final class AudioEngineManager {
     public var masterVolumeDb: Float = -30 {
         didSet { if let k = outputUnit?.kernel { lm_output_set_volume_db(k, masterVolumeDb) } }
     }
-    public var inputGainDb: Float = 0 {
-        didSet { if let k = inputUnit?.kernel { lm_input_set_gain_db(k, inputGainDb) } }
+    /// Everything a preset stores (input gain + effect chain). Applied live.
+    public var settings = ChainSettings() {
+        didSet {
+            if let k = inputUnit?.kernel { lm_input_set_gain_db(k, settings.inputGainDb) }
+            effects?.apply(settings)
+            // Switching compressor type / limiter attack changes the chain's look-ahead.
+            if let fx = effects, var info = session {
+                let frames = UInt32((fx.latency * info.sampleRate).rounded())
+                if frames != info.dspLatencyFrames { info.dspLatencyFrames = frames; session = info }
+            }
+        }
     }
     public var inputChannelMode: InputChannelMode = .left {
         didSet { if let k = inputUnit?.kernel { lm_input_set_channel_mode(k, inputChannelMode.rawValue) } }
@@ -117,6 +128,7 @@ public final class AudioEngineManager {
     public private(set) var inputMeter = MeterReading.silent
     public private(set) var outputMeter = MeterReading.silent
     public private(set) var stats = EngineStats()
+    public private(set) var dynamics = DynamicsReadout.idle
     public private(set) var session: SessionInfo?
     public private(set) var log: [String] = []
     public private(set) var runningSince: Date?
@@ -126,6 +138,7 @@ public final class AudioEngineManager {
     private let devices: DeviceManager
     private var engine: AVAudioEngine?
     private var hardware: HardwareIO?
+    private var effects: EffectsChain?
     private var deviceListeners: [(AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
     private var aggregate: AggregateDevice?
     private var inputUnit: InputStageUnit?
@@ -265,14 +278,20 @@ public final class AudioEngineManager {
                   let outStage = outAV.auAudioUnit as? OutputStageUnit else {
                 throw Failure("Không nạp được DSP stage nội bộ.")
             }
+            let fx = try await EffectsChain.make()
+            guard myGeneration == generation else { return }
             inputUnit = inStage
             outputUnit = outStage
+            effects = fx
             pushParameters()
 
-            engine.attach(inAV)
-            engine.attach(outAV)
+            // mic → input stage → HPF/gate → EQ → comp → delay → reverb → limiter → output stage → mixer
+            let chain: [AVAudioNode] = [inAV] + fx.nodes + [outAV]
+            chain.forEach(engine.attach)
             engine.connect(engine.inputNode, to: inAV, format: micFormat)
-            engine.connect(inAV, to: outAV, format: stereo)
+            for (from, to) in zip(chain, chain.dropFirst()) {
+                engine.connect(from, to: to, format: stereo)
+            }
             engine.connect(outAV, to: engine.mainMixerNode, format: stereo)
             engine.mainMixerNode.outputVolume = 1
 
@@ -284,7 +303,8 @@ public final class AudioEngineManager {
             activeOutputUID = output.uid
             installObservers()
             session = readSession(input: input, output: output, inChannels: micChannels,
-                                  outChannels: hardware.deviceOutputChannels)
+                                  outChannels: hardware.deviceOutputChannels, dspLatency: fx.latency)
+            record("Độ trễ DSP: \(fx.latencyBreakdown)")
             if let s = session {
                 record(String(format: "Đang chạy: %.0f Hz, buffer %u, độ trễ ước tính %.2f ms",
                               s.sampleRate, s.bufferFrames, s.estimatedLatencyMs))
@@ -314,6 +334,8 @@ public final class AudioEngineManager {
         engine = nil
         inputUnit = nil
         outputUnit = nil
+        effects = nil
+        dynamics = .idle
         aggregate?.destroy()
         aggregate = nil
         ioDevice = AudioDeviceID(kAudioObjectUnknown)
@@ -326,8 +348,9 @@ public final class AudioEngineManager {
     }
 
     private func pushParameters() {
+        effects?.apply(settings)
         if let k = inputUnit?.kernel {
-            lm_input_set_gain_db(k, inputGainDb)
+            lm_input_set_gain_db(k, settings.inputGainDb)
             lm_input_set_channel_mode(k, inputChannelMode.rawValue)
         }
         if let k = outputUnit?.kernel {
@@ -363,7 +386,7 @@ public final class AudioEngineManager {
     }
 
     private func readSession(input: AudioDevice, output: AudioDevice,
-                             inChannels: UInt32, outChannels: UInt32) -> SessionInfo {
+                             inChannels: UInt32, outChannels: UInt32, dspLatency: TimeInterval) -> SessionInfo {
         let rate = CA.get(ioDevice, CA.address(kAudioDevicePropertyNominalSampleRate), as: Float64.self) ?? 0
         let buffer = CA.get(ioDevice, CA.address(kAudioDevicePropertyBufferFrameSize), as: UInt32.self) ?? bufferSize
         // Fresh reads (the rate change may have altered latencies); take the larger of the
@@ -387,7 +410,8 @@ public final class AudioEngineManager {
             inputHardwareFrames: inHW,
             outputHardwareFrames: outHW,
             inputChannels: inChannels,
-            outputChannels: outChannels
+            outputChannels: outChannels,
+            dspLatencyFrames: UInt32((dspLatency * rate).rounded())
         )
     }
 
@@ -490,6 +514,10 @@ public final class AudioEngineManager {
     private func pollMeters() {
         if let k = inputUnit?.kernel { inputMeter = MeterReading(peak: lm_input_peak(k), rms: lm_input_rms(k)) }
         if let k = outputUnit?.kernel { outputMeter = MeterReading(peak: lm_output_peak(k), rms: lm_output_rms(k)) }
+        if let fx = effects {
+            let d = fx.readout()
+            if d != dynamics { dynamics = d }
+        }
         let s = currentStats()
         if s != stats { stats = s }
     }
@@ -529,15 +557,19 @@ public final class AudioEngineManager {
         if let s = session {
             lines.append("Route: \(s.inputName) → \(s.outputName) (\(s.usesAggregate ? "aggregate" : "direct"), drift comp: \(s.driftCompensation.map { "\($0)" } ?? "n/a"))")
             lines.append(String(format: "Rate %.0f Hz, buffer %u, ch in/out %u/%u", s.sampleRate, s.bufferFrames, s.inputChannels, s.outputChannels))
-            lines.append(String(format: "Latency est %.2f ms (2×buffer %u + in HW %u + out HW %u frames)",
-                                s.estimatedLatencyMs, 2 * s.bufferFrames, s.inputHardwareFrames, s.outputHardwareFrames))
+            lines.append(String(format: "Latency est %.2f ms (2×buffer %u + in HW %u + out HW %u + DSP %u frames)",
+                                s.estimatedLatencyMs, 2 * s.bufferFrames, s.inputHardwareFrames, s.outputHardwareFrames,
+                                s.dspLatencyFrames))
         }
         let st = stats
         lines.append(String(format: "CPU %.1f%% (peak %.1f%%), cycles %llu, discontinuities %llu, HAL overloads %llu, over-budget %llu",
                             st.cpuLoad * 100, st.cpuPeak * 100, st.renderCycles, st.discontinuities, st.overloads, st.overBudget))
         lines.append("Clips in/out: \(st.inputClips)/\(st.outputClips), IO errors: \(st.ioErrors), config changes: \(st.configChanges), auto-restarts: \(st.restarts)")
         lines.append(String(format: "Params: muted %@, master %.1f dB, input gain %.1f dB, channel %@",
-                            isMuted ? "yes" : "no", masterVolumeDb, inputGainDb, inputChannelMode.label))
+                            isMuted ? "yes" : "no", masterVolumeDb, settings.inputGainDb, inputChannelMode.label))
+        if let json = try? JSONEncoder().encode(settings), let text = String(data: json, encoding: .utf8) {
+            lines.append("Chain: \(text)")
+        }
         if let since = runningSince { lines.append(String(format: "Running for %.0f s", Date().timeIntervalSince(since))) }
         lines.append("")
         lines.append("— Devices —")

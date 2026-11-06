@@ -24,7 +24,7 @@ static inline float smoothing_coef(double sampleRate, double seconds) {
 
 // MARK: - Buffers (allocation happens only in allocate/deallocate, never while rendering)
 
-static bool inbuffer_alloc(LMInBuffer *b, uint32_t inChannels, uint32_t outChannels, uint32_t capacity) {
+bool lm_inbuffer_alloc(LMInBuffer *b, uint32_t inChannels, uint32_t outChannels, uint32_t capacity) {
     memset(b, 0, sizeof(*b));
     if (inChannels == 0 || inChannels > LM_MAX_CHANNELS || outChannels > LM_MAX_CHANNELS || capacity == 0) return false;
     uint32_t storageChannels = inChannels > outChannels ? inChannels : outChannels;
@@ -44,7 +44,7 @@ static bool inbuffer_alloc(LMInBuffer *b, uint32_t inChannels, uint32_t outChann
     return true;
 }
 
-static void inbuffer_free(LMInBuffer *b) {
+void lm_inbuffer_free(LMInBuffer *b) {
     free(b->abl);
     free(b->storage);
     memset(b, 0, sizeof(*b));
@@ -98,16 +98,16 @@ void lm_input_init(LMInputStage *s) {
 }
 
 bool lm_input_allocate(LMInputStage *s, uint32_t inChannels, uint32_t outChannels, uint32_t maxFrames, double sampleRate) {
-    inbuffer_free(&s->in);
+    lm_inbuffer_free(&s->in);
     s->sampleRate = sampleRate > 0 ? sampleRate : 48000.0;
     s->gainCoef = smoothing_coef(s->sampleRate, 0.010);
     s->gain = db_to_lin(lm_load_f(&s->gainDb));
     s->hasExpected = 0;
     s->meter.meanSquare = 0;
-    return inbuffer_alloc(&s->in, inChannels, outChannels, maxFrames);
+    return lm_inbuffer_alloc(&s->in, inChannels, outChannels, maxFrames);
 }
 
-void lm_input_deallocate(LMInputStage *s) { inbuffer_free(&s->in); }
+void lm_input_deallocate(LMInputStage *s) { lm_inbuffer_free(&s->in); }
 
 void lm_input_process(LMInputStage *s, const AudioBufferList *in, AudioBufferList *out, uint32_t frames,
                       const AudioTimeStamp *ts) {
@@ -177,17 +177,17 @@ void lm_output_init(LMOutputStage *s) {
 }
 
 bool lm_output_allocate(LMOutputStage *s, uint32_t inChannels, uint32_t outChannels, uint32_t maxFrames, double sampleRate) {
-    inbuffer_free(&s->in);
+    lm_inbuffer_free(&s->in);
     s->sampleRate = sampleRate > 0 ? sampleRate : 48000.0;
     s->volumeCoef = smoothing_coef(s->sampleRate, 0.030);
     s->muteStep = (float)(1.0 / (0.005 * s->sampleRate));  // 5 ms fade: fast but click-free
     s->volume = db_to_lin(lm_load_f(&s->volumeDb));
     s->muteGain = lm_load_i32(&s->muted) ? 0.0f : 1.0f;
     s->meter.meanSquare = 0;
-    return inbuffer_alloc(&s->in, inChannels, outChannels, maxFrames);
+    return lm_inbuffer_alloc(&s->in, inChannels, outChannels, maxFrames);
 }
 
-void lm_output_deallocate(LMOutputStage *s) { inbuffer_free(&s->in); }
+void lm_output_deallocate(LMOutputStage *s) { lm_inbuffer_free(&s->in); }
 
 void lm_output_process(LMOutputStage *s, const AudioBufferList *in, AudioBufferList *out, uint32_t frames,
                        uint64_t startTicks) {

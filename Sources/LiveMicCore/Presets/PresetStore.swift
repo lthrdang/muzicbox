@@ -1,0 +1,150 @@
+import Foundation
+import Observation
+
+public struct Preset: Codable, Equatable, Identifiable, Sendable {
+    public var name: String
+    public var version: Int = 1
+    public var settings: ChainSettings
+    public var isBuiltIn: Bool { PresetStore.builtInNames.contains(name) }
+    public var id: String { name }
+
+    public init(name: String, settings: ChainSettings) {
+        self.name = name
+        self.settings = settings
+    }
+}
+
+/// Built-in presets (read-only, in code) + user presets as JSON files in
+/// ~/Library/Application Support/LiveMic/Presets/<name>.json
+@Observable
+public final class PresetStore {
+    public private(set) var userPresets: [Preset] = []
+    public private(set) var lastError: String?
+    public let directory: URL
+
+    public var all: [Preset] { Self.builtIns + userPresets }
+
+    public init(directory: URL? = nil) {
+        self.directory = directory ?? FileManager.default
+            .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("LiveMic/Presets", isDirectory: true)
+        reload()
+    }
+
+    public func preset(named name: String) -> Preset? { all.first { $0.name == name } }
+
+    public func reload() {
+        lastError = nil
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        var loaded: [Preset] = []
+        for url in files where url.pathExtension.lowercased() == "json" {
+            do {
+                loaded.append(try Self.read(url))
+            } catch {
+                lastError = "Không đọc được \(url.lastPathComponent): \(error.localizedDescription)"
+            }
+        }
+        userPresets = loaded
+            .filter { !Self.builtInNames.contains($0.name) }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    /// Saves (or overwrites) a user preset. Built-in names are reserved.
+    @discardableResult
+    public func save(name rawName: String, settings: ChainSettings) throws -> Preset {
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { throw StoreError("Tên preset trống.") }
+        guard !Self.builtInNames.contains(name) else {
+            throw StoreError("“\(name)” là preset có sẵn — hãy đặt tên khác.")
+        }
+        let preset = Preset(name: name, settings: settings)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try encoder.encode(preset).write(to: url(for: name), options: .atomic)
+        reload()
+        return preset
+    }
+
+    public func delete(name: String) throws {
+        guard !Self.builtInNames.contains(name) else { throw StoreError("Không xoá được preset có sẵn.") }
+        try FileManager.default.removeItem(at: url(for: name))
+        reload()
+    }
+
+    /// Imports a preset JSON from anywhere (copied into the presets folder).
+    @discardableResult
+    public func importFile(_ source: URL) throws -> Preset {
+        var p = try Self.read(source)
+        if Self.builtInNames.contains(p.name) { p.name += " (nhập)" }
+        return try save(name: p.name, settings: p.settings)
+    }
+
+    public func url(for name: String) -> URL {
+        let safe = name.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+        return directory.appendingPathComponent(safe).appendingPathExtension("json")
+    }
+
+    static func read(_ url: URL) throws -> Preset {
+        let data = try Data(contentsOf: url)
+        guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw StoreError("Không phải JSON object.")
+        }
+        let name = (obj["name"] as? String) ?? url.deletingPathExtension().lastPathComponent
+        let settingsObj = obj["settings"] ?? [String: Any]()
+        let settings = try ChainSettings.decodeLenient(from: JSONSerialization.data(withJSONObject: settingsObj))
+        var p = Preset(name: name, settings: settings)
+        p.version = (obj["version"] as? Int) ?? 1
+        return p
+    }
+
+    public struct StoreError: LocalizedError {
+        let message: String
+        init(_ message: String) { self.message = message }
+        public var errorDescription: String? { message }
+    }
+
+    // MARK: - Built-ins
+
+    public static let defaultPresetName = "Nói"
+    public static var builtInNames: Set<String> { Set(builtIns.map(\.name)) }
+
+    public static let builtIns: [Preset] = [speech, karaoke, ballad]
+
+    static var speech: Preset {
+        var s = ChainSettings()
+        s.highPass = .init(enabled: true, frequency: 110)
+        s.gate = .init(enabled: true, thresholdDb: -55, rangeDb: -25, releaseMs: 250)
+        s.eq = .init(enabled: true, lowFrequency: 180, lowGainDb: -2, midFrequency: 3000, midGainDb: 2,
+                     midBandwidth: 1.2, highFrequency: 9000, highGainDb: 1.5)
+        s.compressor = .init(enabled: true, type: .liveMic, thresholdDb: -26, ratio: 3.5, kneeDb: 6, headroomDb: 8, attackMs: 8, releaseMs: 150, makeupGainDb: 4)
+        s.delay.enabled = false
+        s.reverb = .init(enabled: true, preset: .smallRoom, mixPercent: 6)
+        return Preset(name: "Nói", settings: s)
+    }
+
+    static var karaoke: Preset {
+        var s = ChainSettings()
+        s.highPass = .init(enabled: true, frequency: 90)
+        s.gate.enabled = false
+        s.eq = .init(enabled: true, lowFrequency: 150, lowGainDb: 0, midFrequency: 2500, midGainDb: 1.5,
+                     midBandwidth: 1.0, highFrequency: 10000, highGainDb: 3)
+        s.compressor = .init(enabled: true, type: .liveMic, thresholdDb: -20, ratio: 3, kneeDb: 8, headroomDb: 8, attackMs: 10, releaseMs: 200, makeupGainDb: 3)
+        s.delay = .init(enabled: true, timeMs: 180, feedbackPercent: 20, lowPassCutoff: 6000, mixPercent: 10)
+        s.reverb = .init(enabled: true, preset: .mediumHall, mixPercent: 20)
+        return Preset(name: "Karaoke", settings: s)
+    }
+
+    static var ballad: Preset {
+        var s = ChainSettings()
+        s.highPass = .init(enabled: true, frequency: 90)
+        s.gate.enabled = false
+        s.eq = .init(enabled: true, lowFrequency: 120, lowGainDb: 1, midFrequency: 3000, midGainDb: 1,
+                     midBandwidth: 1.2, highFrequency: 10000, highGainDb: 4)
+        s.compressor = .init(enabled: true, type: .liveMic, thresholdDb: -22, ratio: 2.5, kneeDb: 10, headroomDb: 6, attackMs: 12, releaseMs: 250, makeupGainDb: 3)
+        s.delay = .init(enabled: true, timeMs: 320, feedbackPercent: 28, lowPassCutoff: 5000, mixPercent: 14)
+        s.reverb = .init(enabled: true, preset: .largeHall2, mixPercent: 35)
+        return Preset(name: "Ballad nhiều reverb", settings: s)
+    }
+}

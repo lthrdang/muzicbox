@@ -9,20 +9,22 @@ struct ContentView: View {
 
     var body: some View {
         @Bindable var model = model
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             HeaderView()
             if model.permission != .granted { PermissionBanner() }
             RoutingView()
             TransportView()
             LevelsView()
             SessionInfoView()
-            HStack {
-                Toggle("Debug", isOn: $model.showDebug).toggleStyle(.switch).controlSize(.small)
-                Spacer()
-                Text("Space: bật/tắt mute • Esc: mute ngay").font(.caption).foregroundStyle(.secondary)
+            TabView(selection: $model.selectedTab) {
+                EffectsView()
+                    .tabItem { Text("Hiệu ứng") }
+                    .tag("effects")
+                DebugView()
+                    .padding(8)
+                    .tabItem { Text("Debug") }
+                    .tag("debug")
             }
-            if model.showDebug { DebugView() }
-            Spacer(minLength: 0)
         }
         .padding(18)
         // Device / buffer changes restart a running engine.
@@ -40,7 +42,8 @@ private struct HeaderView: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
             Text("LiveMic").font(.largeTitle.bold())
-            Text("Phase 1 — mic → loa trực tiếp").foregroundStyle(.secondary)
+            Text("Phase 2 — hiệu ứng & preset").foregroundStyle(.secondary)
+            Text("Space: mute • Esc: mute ngay").font(.caption).foregroundStyle(.secondary).padding(.leading, 8)
             Spacer()
             statusPill
         }
@@ -184,8 +187,8 @@ private struct LevelsView: View {
             }
             GridRow {
                 Text("Input gain").foregroundStyle(.secondary)
-                Slider(value: $engine.inputGainDb, in: -12...24, step: 0.5)
-                Text(String(format: "%+.1f dB", engine.inputGainDb)).monospacedDigit().frame(width: 64, alignment: .trailing)
+                Slider(value: $engine.settings.inputGainDb, in: -12...24, step: 0.5)
+                Text(String(format: "%+.1f dB", engine.settings.inputGainDb)).monospacedDigit().frame(width: 64, alignment: .trailing)
             }
             GridRow {
                 Text("Ra").frame(width: 80, alignment: .leading)
@@ -252,8 +255,9 @@ private struct SessionInfoView: View {
                     info("Buffer", "\(s.bufferFrames) frames (\(String(format: "%.2f", s.ms(s.bufferFrames))) ms)")
                     info("Độ trễ ước tính", String(format: "%.1f ms", s.estimatedLatencyMs),
                          highlight: s.estimatedLatencyMs < 15 ? .green : .orange)
-                    info("Chi tiết", String(format: "2×buffer %.1f + mic %.1f + loa %.1f ms",
-                                            s.ms(2 * s.bufferFrames), s.ms(s.inputHardwareFrames), s.ms(s.outputHardwareFrames)))
+                    info("Chi tiết", String(format: "2×buffer %.1f + mic %.1f + loa %.1f + DSP %.1f ms",
+                                            s.ms(2 * s.bufferFrames), s.ms(s.inputHardwareFrames), s.ms(s.outputHardwareFrames),
+                                            s.ms(s.dspLatencyFrames)))
                     info("Đồng hồ", s.usesAggregate
                          ? "Aggregate, drift comp: \(s.driftCompensation.map { $0 ? "bật" : "tắt" } ?? "?")"
                          : "Cùng thiết bị")
@@ -306,7 +310,7 @@ private struct DebugView: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(height: 120)
+                .frame(minHeight: 120, maxHeight: .infinity)
                 .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 6))
                 .onChange(of: engine.log.count) { proxy.scrollTo(engine.log.count - 1, anchor: .bottom) }
             }

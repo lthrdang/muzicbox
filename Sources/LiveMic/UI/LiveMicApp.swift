@@ -16,7 +16,8 @@ struct LiveMicApp: App {
                 .environment(appDelegate.model)
                 .environment(appDelegate.model.devices)
                 .environment(appDelegate.model.engine)
-                .frame(minWidth: 860, minHeight: 640)
+                .environment(appDelegate.model.presets)
+                .frame(minWidth: 980, minHeight: 820)
         }
         .windowResizability(.contentMinSize)
     }
@@ -27,12 +28,64 @@ struct LiveMicApp: App {
 final class AppModel {
     let devices: DeviceManager
     let engine: AudioEngineManager
+    let presets = PresetStore()
     var permission = MicPermission.current
-    var showDebug = true
+    var selectedTab = "effects"
+
+    // Presets
+    var currentPresetName = PresetStore.defaultPresetName
+    var newPresetName = ""
+    var presetMessage: String?
 
     init() {
         devices = DeviceManager()
         engine = AudioEngineManager(devices: devices)
+        if let p = presets.preset(named: currentPresetName) { engine.settings = p.settings }
+    }
+
+    var currentPreset: Preset? { presets.preset(named: currentPresetName) }
+    /// The live settings differ from the selected preset.
+    var presetModified: Bool { currentPreset.map { $0.settings != engine.settings } ?? true }
+
+    func loadPreset(_ name: String) {
+        guard let p = presets.preset(named: name) else { return }
+        currentPresetName = name
+        engine.settings = p.settings
+        presetMessage = nil
+        engine.record("Nạp preset “\(name)”")
+    }
+
+    func savePreset(as name: String) {
+        do {
+            let p = try presets.save(name: name, settings: engine.settings)
+            currentPresetName = p.name
+            newPresetName = ""
+            presetMessage = "Đã lưu “\(p.name)”"
+            engine.record("Lưu preset “\(p.name)”")
+        } catch {
+            presetMessage = error.localizedDescription
+        }
+    }
+
+    func deleteCurrentPreset() {
+        do {
+            let deleted = currentPresetName
+            try presets.delete(name: deleted)
+            loadPreset(PresetStore.defaultPresetName)
+            presetMessage = "Đã xoá “\(deleted)”"
+        } catch {
+            presetMessage = error.localizedDescription
+        }
+    }
+
+    func importPreset(from url: URL) {
+        do {
+            let p = try presets.importFile(url)
+            loadPreset(p.name)
+            presetMessage = "Đã nhập “\(p.name)”"
+        } catch {
+            presetMessage = "Không nhập được: \(error.localizedDescription)"
+        }
     }
 
     func refreshPermission() { permission = MicPermission.current }

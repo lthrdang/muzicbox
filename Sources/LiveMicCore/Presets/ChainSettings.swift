@@ -1,0 +1,146 @@
+import Foundation
+
+/// Every user-facing processing parameter of the chain, in the order of the signal path.
+/// This is exactly what a preset stores. Master volume and mute are deliberately NOT part of it:
+/// loading a preset must never make the speakers louder.
+public struct ChainSettings: Codable, Equatable, Sendable {
+    public var inputGainDb: Float = 0
+    public var highPass = HighPass()
+    public var gate = Gate()
+    /// Fixed notches learned by "Ring out" (Phase 3). Stored with the preset.
+    public var notches: [FixedNotch] = []
+    public var eq = EQ()
+    public var compressor = Compressor()
+    public var delay = Delay()
+    public var reverb = Reverb()
+    public var limiter = Limiter()
+
+    public init() {}
+
+    public struct HighPass: Codable, Equatable, Sendable {
+        public var enabled = true
+        public var frequency: Float = 100         // 60…200 Hz
+    }
+
+    public struct Gate: Codable, Equatable, Sendable {
+        public var enabled = false
+        public var thresholdDb: Float = -55       // opens above this level
+        public var rangeDb: Float = -30           // attenuation when closed
+        public var releaseMs: Float = 200
+    }
+
+    public struct FixedNotch: Codable, Equatable, Sendable {
+        public var frequency: Float
+        public var depthDb: Float
+        public var q: Float
+    }
+
+    public struct EQ: Codable, Equatable, Sendable {
+        public var enabled = true
+        public var lowFrequency: Float = 150
+        public var lowGainDb: Float = 0
+        public var midFrequency: Float = 2500
+        public var midGainDb: Float = 0
+        public var midBandwidth: Float = 1.0      // octaves
+        public var highFrequency: Float = 8000
+        public var highGainDb: Float = 0
+    }
+
+    public struct Compressor: Codable, Equatable, Sendable {
+        public var enabled = true
+        /// `.liveMic` = our zero-latency compressor (default); `.apple` = AU DynamicsProcessor (~5 ms look-ahead).
+        public var type: CompressorType = .liveMic
+        public var thresholdDb: Float = -24       // −40…0
+        public var ratio: Float = 3               // LiveMic only, 1…20
+        public var kneeDb: Float = 6              // LiveMic only
+        /// DynamicsProcessor "headroom" (Apple only): smaller = harder compression. 0.1…40 dB.
+        public var headroomDb: Float = 10
+        public var attackMs: Float = 10
+        public var releaseMs: Float = 150
+        public var makeupGainDb: Float = 3
+    }
+
+    public enum CompressorType: String, Codable, CaseIterable, Identifiable, Sendable {
+        case liveMic, apple
+        public var id: String { rawValue }
+        public var label: String { self == .liveMic ? "LiveMic (0 ms)" : "Apple DynamicsProcessor" }
+    }
+
+    public struct Delay: Codable, Equatable, Sendable {
+        public var enabled = false
+        public var timeMs: Float = 180
+        public var feedbackPercent: Float = 20    // 0…90
+        public var lowPassCutoff: Float = 6000
+        public var mixPercent: Float = 12
+    }
+
+    public struct Reverb: Codable, Equatable, Sendable {
+        public var enabled = true
+        public var preset: ReverbPreset = .smallRoom
+        public var mixPercent: Float = 10
+    }
+
+    public struct Limiter: Codable, Equatable, Sendable {
+        /// The limiter itself is always on (protects the speakers); only its timing is adjustable.
+        /// Attack is also the limiter's look-ahead latency.
+        public var attackMs: Float = 1
+        public var releaseMs: Float = 25
+    }
+}
+
+/// Mirrors AVAudioUnitReverbPreset with stable names for JSON.
+public enum ReverbPreset: String, Codable, CaseIterable, Identifiable, Sendable {
+    case smallRoom, mediumRoom, largeRoom, largeRoom2
+    case mediumHall, mediumHall2, mediumHall3, largeHall, largeHall2
+    case plate, mediumChamber, largeChamber, cathedral
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .smallRoom: return "Phòng nhỏ"
+        case .mediumRoom: return "Phòng vừa"
+        case .largeRoom: return "Phòng lớn"
+        case .largeRoom2: return "Phòng lớn 2"
+        case .mediumHall: return "Hội trường vừa"
+        case .mediumHall2: return "Hội trường vừa 2"
+        case .mediumHall3: return "Hội trường vừa 3"
+        case .largeHall: return "Hội trường lớn"
+        case .largeHall2: return "Hội trường lớn 2"
+        case .plate: return "Plate"
+        case .mediumChamber: return "Chamber vừa"
+        case .largeChamber: return "Chamber lớn"
+        case .cathedral: return "Nhà thờ"
+        }
+    }
+}
+
+// MARK: - Lenient JSON
+
+extension ChainSettings {
+    /// Decodes a preset written by any version of the app: keys missing from the JSON keep their
+    /// defaults, unknown keys are ignored. (Plain `Codable` would reject a preset missing a field.)
+    public static func decodeLenient(from data: Data) throws -> ChainSettings {
+        let defaults = try JSONSerialization.jsonObject(with: JSONEncoder().encode(ChainSettings()))
+        let stored = try JSONSerialization.jsonObject(with: data)
+        let merged = merge(defaults, stored)
+        return try JSONDecoder().decode(ChainSettings.self, from: JSONSerialization.data(withJSONObject: merged))
+    }
+
+    /// Overlays `stored` onto `base` recursively, keeping only keys that exist in `base`.
+    static func merge(_ base: Any, _ stored: Any) -> Any {
+        guard let b = base as? [String: Any], let s = stored as? [String: Any] else {
+            // Leaf or array: take the stored value if it has a compatible shape.
+            if base is [Any] { return stored is [Any] ? stored : base }
+            if base is [String: Any] { return base }
+            if (base is NSNumber) != (stored is NSNumber) { return base }
+            if (base is String) != (stored is String) { return base }
+            return stored
+        }
+        var out = b
+        for (key, value) in b {
+            if let sv = s[key] { out[key] = merge(value, sv) }
+        }
+        return out
+    }
+}

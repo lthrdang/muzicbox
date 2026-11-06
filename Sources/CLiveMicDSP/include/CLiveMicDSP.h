@@ -37,6 +37,9 @@ typedef struct {
     uint32_t capacity;         // frames
 } LMInBuffer;
 
+/// Allocates storage for max(in, out) channels × capacity frames. Not real-time.
+bool lm_inbuffer_alloc(LMInBuffer *b, uint32_t inChannels, uint32_t outChannels, uint32_t capacity);
+void lm_inbuffer_free(LMInBuffer *b);
 /// Resets `abl` to point at our storage with `frames` valid frames. NULL if frames > capacity.
 AudioBufferList *lm_inbuffer_prepare(LMInBuffer *b, uint32_t frames);
 
@@ -121,3 +124,79 @@ uint64_t lm_output_over_budget(const LMOutputStage *s);
 
 // Hardware I/O (exported through this umbrella header).
 #include "LMIO.h"
+
+// MARK: - Clean stage: high-pass (24 dB/oct Butterworth) → noise gate
+
+typedef struct {
+    float b0, b1, b2, a1, a2;
+} LMBiquadCoefs;
+
+typedef struct {
+    // Parameters (UI → audio)
+    int32_t hpfEnabled;
+    float hpfFreq;          // Hz, 20…500
+    int32_t gateEnabled;
+    float gateThresholdDb;  // dBFS where the gate opens
+    float gateRangeDb;      // attenuation when closed (negative, e.g. −30)
+    float gateReleaseMs;    // closing fade time
+    // Audio-thread state
+    double sampleRate;
+    uint32_t channels;
+    float cachedFreq;
+    int32_t hpfWasEnabled;
+    LMBiquadCoefs hpf[2];
+    float z1[2][LM_MAX_CHANNELS], z2[2][LM_MAX_CHANNELS];
+    float env;              // detector envelope (linear)
+    float gateGain;         // current gain (linear)
+    uint32_t holdLeft;      // frames to keep the gate open after the signal falls
+    int32_t gateOpenState;
+    LMInBuffer in;
+    // Readouts (audio → UI)
+    int32_t gateOpen;
+    float gateGainOut;
+} LMCleanStage;
+
+void lm_clean_init(LMCleanStage *s);
+bool lm_clean_allocate(LMCleanStage *s, uint32_t inChannels, uint32_t outChannels, uint32_t maxFrames, double sampleRate);
+void lm_clean_deallocate(LMCleanStage *s);
+AudioBufferList *lm_clean_prepare(LMCleanStage *s, uint32_t frames);
+void lm_clean_process(LMCleanStage *s, const AudioBufferList *in, AudioBufferList *out, uint32_t frames);
+
+void lm_clean_set_hpf(LMCleanStage *s, bool enabled, float freq);
+void lm_clean_set_gate(LMCleanStage *s, bool enabled, float thresholdDb, float rangeDb, float releaseMs);
+bool lm_clean_gate_open(const LMCleanStage *s);
+float lm_clean_gate_gain(const LMCleanStage *s);
+
+/// RBJ high-pass biquad (normalized). Exposed for tests.
+LMBiquadCoefs lm_biquad_highpass(double sampleRate, double freq, double q);
+
+// MARK: - Compressor: zero-latency feed-forward, stereo-linked, soft knee
+
+typedef struct {
+    // Parameters (UI → audio)
+    int32_t enabled;
+    float thresholdDb;
+    float ratio;          // 1…20
+    float kneeDb;         // soft-knee width
+    float attackMs;
+    float releaseMs;
+    float makeupDb;
+    // Audio-thread state
+    double sampleRate;
+    float envDb;          // smoothed gain reduction (dB, ≤ 0)
+    float bypassMix;      // 0 = processed, 1 = dry (click-free enable/disable)
+    LMInBuffer in;
+    // Readout (audio → UI)
+    float reductionDb;    // most negative GR in the last block
+} LMCompStage;
+
+void lm_comp_init(LMCompStage *s);
+bool lm_comp_allocate(LMCompStage *s, uint32_t inChannels, uint32_t outChannels, uint32_t maxFrames, double sampleRate);
+void lm_comp_deallocate(LMCompStage *s);
+AudioBufferList *lm_comp_prepare(LMCompStage *s, uint32_t frames);
+void lm_comp_process(LMCompStage *s, const AudioBufferList *in, AudioBufferList *out, uint32_t frames);
+void lm_comp_set(LMCompStage *s, bool enabled, float thresholdDb, float ratio, float kneeDb,
+                 float attackMs, float releaseMs, float makeupDb);
+float lm_comp_reduction_db(const LMCompStage *s);
+/// Static gain computer (dB of gain reduction for an input level). Exposed for tests.
+float lm_comp_gain_db(float levelDb, float thresholdDb, float ratio, float kneeDb);

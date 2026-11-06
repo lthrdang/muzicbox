@@ -16,8 +16,20 @@ enum StageUnits {
         componentManufacturer: manufacturer, componentFlags: 0, componentFlagsMask: 0
     )
 
+    static let cleanDescription = AudioComponentDescription(
+        componentType: kAudioUnitType_Effect, componentSubType: fourCC("lmcl"),
+        componentManufacturer: manufacturer, componentFlags: 0, componentFlagsMask: 0
+    )
+
+    static let compDescription = AudioComponentDescription(
+        componentType: kAudioUnitType_Effect, componentSubType: fourCC("lmcp"),
+        componentManufacturer: manufacturer, componentFlags: 0, componentFlagsMask: 0
+    )
+
     /// Registers the subclasses once per process.
     static let register: Void = {
+        AUAudioUnit.registerSubclass(CompStageUnit.self, as: compDescription, name: "LiveMic: Compressor", version: 1)
+        AUAudioUnit.registerSubclass(CleanStageUnit.self, as: cleanDescription, name: "LiveMic: High-pass + Gate", version: 1)
         AUAudioUnit.registerSubclass(InputStageUnit.self, as: inputDescription, name: "LiveMic: Input Stage", version: 1)
         AUAudioUnit.registerSubclass(OutputStageUnit.self, as: outputDescription, name: "LiveMic: Output Stage", version: 1)
     }()
@@ -142,6 +154,90 @@ public final class OutputStageUnit: StageUnitBase {
             let status = pull(&flags, timestamp, frameCount, 0, input)
             if status != noErr { return status }
             lm_output_process(kernel, input, outputData, frameCount, start)
+            return noErr
+        }
+    }
+}
+
+/// High-pass filter (24 dB/oct) → noise gate.
+public final class CleanStageUnit: StageUnitBase {
+    let kernel: UnsafeMutablePointer<LMCleanStage>
+
+    public override init(componentDescription: AudioComponentDescription, options: AudioComponentInstantiationOptions = []) throws {
+        kernel = .allocate(capacity: 1)
+        lm_clean_init(kernel)
+        try super.init(componentDescription: componentDescription, options: options)
+    }
+
+    deinit {
+        lm_clean_deallocate(kernel)
+        kernel.deallocate()
+    }
+
+    public override func allocateRenderResources() throws {
+        try super.allocateRenderResources()
+        let shape = busShape
+        guard lm_clean_allocate(kernel, shape.inChannels, shape.outChannels, maximumFramesToRender, shape.sampleRate) else {
+            throw Self.allocationError()
+        }
+    }
+
+    public override func deallocateRenderResources() {
+        lm_clean_deallocate(kernel)
+        super.deallocateRenderResources()
+    }
+
+    public override var internalRenderBlock: AUInternalRenderBlock {
+        let kernel = self.kernel
+        return { _, timestamp, frameCount, _, outputData, _, pullInputBlock in
+            guard let pull = pullInputBlock else { return kAudioUnitErr_NoConnection }
+            guard let input = lm_clean_prepare(kernel, frameCount) else { return kAudioUnitErr_TooManyFramesToProcess }
+            var flags = AudioUnitRenderActionFlags()
+            let status = pull(&flags, timestamp, frameCount, 0, input)
+            if status != noErr { return status }
+            lm_clean_process(kernel, input, outputData, frameCount)
+            return noErr
+        }
+    }
+}
+
+/// Zero-latency feed-forward compressor (no look-ahead).
+public final class CompStageUnit: StageUnitBase {
+    let kernel: UnsafeMutablePointer<LMCompStage>
+
+    public override init(componentDescription: AudioComponentDescription, options: AudioComponentInstantiationOptions = []) throws {
+        kernel = .allocate(capacity: 1)
+        lm_comp_init(kernel)
+        try super.init(componentDescription: componentDescription, options: options)
+    }
+
+    deinit {
+        lm_comp_deallocate(kernel)
+        kernel.deallocate()
+    }
+
+    public override func allocateRenderResources() throws {
+        try super.allocateRenderResources()
+        let shape = busShape
+        guard lm_comp_allocate(kernel, shape.inChannels, shape.outChannels, maximumFramesToRender, shape.sampleRate) else {
+            throw Self.allocationError()
+        }
+    }
+
+    public override func deallocateRenderResources() {
+        lm_comp_deallocate(kernel)
+        super.deallocateRenderResources()
+    }
+
+    public override var internalRenderBlock: AUInternalRenderBlock {
+        let kernel = self.kernel
+        return { _, timestamp, frameCount, _, outputData, _, pullInputBlock in
+            guard let pull = pullInputBlock else { return kAudioUnitErr_NoConnection }
+            guard let input = lm_comp_prepare(kernel, frameCount) else { return kAudioUnitErr_TooManyFramesToProcess }
+            var flags = AudioUnitRenderActionFlags()
+            let status = pull(&flags, timestamp, frameCount, 0, input)
+            if status != noErr { return status }
+            lm_comp_process(kernel, input, outputData, frameCount)
             return noErr
         }
     }

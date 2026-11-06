@@ -2,7 +2,7 @@
 
 App macOS đưa giọng từ mic ra loa theo thời gian thực, có hiệu ứng và chống hú. Đặc tả đầy đủ ở [SPEC.md](SPEC.md).
 
-**Trạng thái:** Phase 1: đưa mic ra loa trực tiếp (chưa có hiệu ứng), chọn thiết bị, buffer, meter, mute, độ trễ, debug overlay.
+**Trạng thái:** Phase 2: High-pass, noise gate, EQ 3 band, compressor, delay, reverb, limiter (mỗi khối có bypass) và preset JSON.
 
 ## Yêu cầu
 
@@ -40,6 +40,15 @@ open -n -W --stdout /tmp/selftest.txt build/LiveMic.app --args --selftest 60 --i
 cat /tmp/selftest.txt
 ```
 
+Thêm `--preset "Karaoke"` để chạy self-test với một preset cụ thể.
+
+### Preset
+
+- Có 3 preset sẵn: **Nói**, **Karaoke**, **Ballad nhiều reverb**. Các preset này chỉ đọc. Khi mở app, preset "Nói" được nạp.
+- Preset của bạn được lưu thành file JSON trong `~/Library/Application Support/LiveMic/Presets/` (trong app có nút "Mở thư mục"). Có thể sửa tay file JSON hoặc dùng nút "Nhập…" để nạp một file JSON từ chỗ khác.
+- Preset **không** lưu master volume và mute, nên nạp preset không bao giờ làm loa to lên.
+- File preset đọc kiểu "dễ dãi": key nào thiếu thì lấy giá trị mặc định, key lạ thì bỏ qua. Vì vậy preset cũ vẫn dùng được khi các phase sau thêm tham số mới, ví dụ notch cố định học được từ Ring out ở Phase 3.
+
 ### Liệt kê thiết bị từ dòng lệnh (không mở UI)
 
 ```bash
@@ -63,10 +72,13 @@ Sources/
     DeviceManager/        # liệt kê thiết bị Core Audio, theo dõi cắm/rút
     Permissions/          # quyền micro (TCC)
     AudioEngineManager/   # AudioEngineManager, AggregateDevice, HardwareIO (AUHAL)
-    DSP/                  # AUv3 in-process bọc các kernel C (input stage, output stage)
-    (Phase 2+) FeedbackSuppressor/, Presets/
+    DSP/                  # AUv3 in-process bọc kernel C + EffectsChain (các AU của Apple)
+    Presets/              # ChainSettings (Codable, đọc JSON dễ dãi), PresetStore
+    (Phase 3+) FeedbackSuppressor/
   CLiveMicDSP/            # code chạy trên audio thread: C/ObjC, không cấp phát, không khoá
     stages.c              # input gain/meter, master/mute/clamp/meter
+    clean.c               # high-pass 24 dB/oct + noise gate
+    compressor.c          # compressor feed-forward, không có look-ahead
     io.m                  # AUHAL render callback → AVAudioEngine manual rendering
   LiveMic/                # app SwiftUI
     LiveMicMain.swift     # entry point (+ cờ --list-devices)
@@ -81,6 +93,19 @@ Tests/LiveMicCoreTests/
 ```
 
 ## Ghi chú kỹ thuật
+
+### Chuỗi hiệu ứng (Phase 2)
+
+```
+InputStage → HPF+Gate (C) → [Chống hú: Phase 3] → EQ (AVAudioUnitEQ) → Compressor
+→ [Plugin AU: Phase 4] → Delay (AVAudioUnitDelay) → Reverb (AVAudioUnitReverb)
+→ Limiter (AU PeakLimiter, luôn bật) → OutputStage (master, mute)
+```
+
+- **Compressor:** mặc định dùng compressor tự viết bằng C. Nó không có look-ahead nên không thêm độ trễ, có soft knee, và có ratio dễ hiểu. Đổi sang **Apple DynamicsProcessor** (đúng theo SPEC) bằng ô "Loại". Lưu ý DynamicsProcessor tự báo **5,33 ms look-ahead**: với nó, độ trễ cả vòng lên khoảng 17 ms, vượt mục tiêu 15 ms.
+- **Limiter:** PeakLimiter chặn ở 0 dBFS. Thời gian attack chính là look-ahead của nó, mặc định 1 ms. Master volume nằm *sau* limiter, nên chỉ làm tín hiệu nhỏ đi, không làm to lên.
+- **Độ trễ DSP** (look-ahead của các khối đang bật) được cộng vào con số "Độ trễ ước tính". Với preset có sẵn ở buffer 128: khoảng 12,1 ms.
+- **Bypass:** khối Apple dùng `bypass` của AU. Khối C dùng cờ atomic (compressor crossfade 10 ms, gate fade 5 ms). Thông số được đẩy sang audio thread qua API tham số của AU hoặc qua atomic, không có lock.
 
 ### Đường âm thanh (Phase 1)
 
