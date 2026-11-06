@@ -31,8 +31,14 @@ enum StageUnits {
         componentManufacturer: manufacturer, componentFlags: 0, componentFlagsMask: 0
     )
 
+    static let tuneDescription = AudioComponentDescription(
+        componentType: kAudioUnitType_Effect, componentSubType: fourCC("lmat"),
+        componentManufacturer: manufacturer, componentFlags: 0, componentFlagsMask: 0
+    )
+
     /// Registers the subclasses once per process.
     static let register: Void = {
+        AUAudioUnit.registerSubclass(TuneStageUnit.self, as: tuneDescription, name: "LiveMic: Autotune", version: 1)
         AUAudioUnit.registerSubclass(FeedbackStageUnit.self, as: feedbackDescription, name: "LiveMic: Feedback Suppressor", version: 1)
         AUAudioUnit.registerSubclass(CompStageUnit.self, as: compDescription, name: "LiveMic: Compressor", version: 1)
         AUAudioUnit.registerSubclass(CleanStageUnit.self, as: cleanDescription, name: "LiveMic: High-pass + Gate", version: 1)
@@ -286,6 +292,51 @@ public final class FeedbackStageUnit: StageUnitBase {
             let status = pull(&flags, timestamp, frameCount, 0, input)
             if status != noErr { return status }
             lm_fs_process(kernel, input, outputData, frameCount)
+            return noErr
+        }
+    }
+}
+
+/// Pitch correction (YIN + pitch-synchronous delay-line shifter).
+public final class TuneStageUnit: StageUnitBase {
+    let kernel: UnsafeMutablePointer<LMTuneStage>
+
+    public override init(componentDescription: AudioComponentDescription, options: AudioComponentInstantiationOptions = []) throws {
+        kernel = .allocate(capacity: 1)
+        lm_tune_init(kernel)
+        try super.init(componentDescription: componentDescription, options: options)
+    }
+
+    deinit {
+        lm_tune_deallocate(kernel)
+        kernel.deallocate()
+    }
+
+    /// Average shifter delay while enabled (0 when off): counted in the latency estimate.
+    public override var latency: TimeInterval { TimeInterval(lm_tune_latency(kernel)) }
+
+    public override func allocateRenderResources() throws {
+        try super.allocateRenderResources()
+        let shape = busShape
+        guard lm_tune_allocate(kernel, shape.inChannels, shape.outChannels, maximumFramesToRender, shape.sampleRate) else {
+            throw Self.allocationError()
+        }
+    }
+
+    public override func deallocateRenderResources() {
+        lm_tune_deallocate(kernel)
+        super.deallocateRenderResources()
+    }
+
+    public override var internalRenderBlock: AUInternalRenderBlock {
+        let kernel = self.kernel
+        return { _, timestamp, frameCount, _, outputData, _, pullInputBlock in
+            guard let pull = pullInputBlock else { return kAudioUnitErr_NoConnection }
+            guard let input = lm_tune_prepare(kernel, frameCount) else { return kAudioUnitErr_TooManyFramesToProcess }
+            var flags = AudioUnitRenderActionFlags()
+            let status = pull(&flags, timestamp, frameCount, 0, input)
+            if status != noErr { return status }
+            lm_tune_process(kernel, input, outputData, frameCount)
             return noErr
         }
     }

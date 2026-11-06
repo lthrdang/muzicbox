@@ -256,3 +256,64 @@ void lm_fs_read(const LMFSStage *s, uint64_t from, float *dst, uint32_t count);
 
 /// RBJ peaking EQ biquad. Exposed for tests.
 LMBiquadCoefs lm_biquad_peaking(double sampleRate, double freq, double q, double gainDb);
+
+// MARK: - Autotune: YIN pitch detection → snap to scale → pitch-synchronous delay-line shifter
+//
+// Mono (channel 0 in, same signal to every output). Detection runs on a 2× decimated copy every
+// 128 decimated samples (~5 ms at 48 kHz). The shifter reads a delay line with a slowly moving tap
+// and jumps by whole pitch periods (crossfaded), so it adds only ~3–6 ms of latency.
+
+#define LM_TUNE_DEC_SIZE 2048   // decimated history (power of two)
+#define LM_TUNE_LINE 4096       // shifter delay line (power of two)
+#define LM_TUNE_WIN 512         // YIN window (decimated samples)
+#define LM_TUNE_TAU_MAX 360     // longest period searched (decimated) → ~67 Hz at 48 kHz
+
+typedef struct {
+    // Parameters (UI → audio)
+    int32_t enabled;
+    int32_t key;            // 0 = C … 11 = B
+    int32_t scaleMask;      // bit i = semitone i above the key is allowed
+    float retuneMs;         // 0 = instant ("robot"), larger = more natural
+    float amount;           // 0…1 of the correction applied
+    // Readouts (audio → UI)
+    float detectedHz;       // 0 when unvoiced
+    float targetMidi;       // −1 when none
+    float correctionCents;  // currently applied
+    float latencySeconds;   // average shifter delay
+    // Audio-thread state
+    double sampleRate;
+    LMInBuffer in;
+    float dec[LM_TUNE_DEC_SIZE];
+    uint32_t decPos;
+    uint32_t sinceHop;
+    int32_t decPhase;
+    float s1, s2;
+    float yinScratch[LM_TUNE_WIN + LM_TUNE_TAU_MAX + 4];
+    float yinD[LM_TUNE_TAU_MAX + 2];
+    float period;           // detected period in full-rate samples (0 = unvoiced)
+    float target;           // target MIDI note (−1 none)
+    float corrTarget;       // semitones
+    float corr;             // smoothed semitones
+    float line[LM_TUNE_LINE];
+    uint32_t w;
+    float d, dOther, L, xfade, xLen, dMin;
+    float wet;              // 0…1 enable crossfade
+} LMTuneStage;
+
+void lm_tune_init(LMTuneStage *s);
+bool lm_tune_allocate(LMTuneStage *s, uint32_t inChannels, uint32_t outChannels, uint32_t maxFrames, double sampleRate);
+void lm_tune_deallocate(LMTuneStage *s);
+AudioBufferList *lm_tune_prepare(LMTuneStage *s, uint32_t frames);
+void lm_tune_process(LMTuneStage *s, const AudioBufferList *in, AudioBufferList *out, uint32_t frames);
+
+void lm_tune_set(LMTuneStage *s, bool enabled, int32_t key, int32_t scaleMask, float retuneMs, float amount);
+float lm_tune_detected_hz(const LMTuneStage *s);
+float lm_tune_target_midi(const LMTuneStage *s);
+float lm_tune_correction_cents(const LMTuneStage *s);
+float lm_tune_latency(const LMTuneStage *s);
+
+/// YIN on `count` ≥ LM_TUNE_WIN + tauMax samples at `rate`. Returns frequency (Hz) or 0 if unvoiced.
+/// Exposed for tests.
+float lm_yin(const float *x, double rate, float minHz, float maxHz, float *scratchD);
+/// Nearest allowed MIDI note for `midi` (with hysteresis around `current`, −1 = none).
+float lm_tune_snap(float midi, int32_t key, int32_t scaleMask, float current);

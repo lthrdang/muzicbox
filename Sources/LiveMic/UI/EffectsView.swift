@@ -38,7 +38,24 @@ struct EffectsView: View {
                         Button("Mở phổ & Ring out →") { model.selectedTab = "feedback" }
                             .controlSize(.small).focusable(false)
                     }
-                    Block(title: "4. EQ 3 band", enabled: $engine.settings.eq.enabled) {
+                    Block(title: "4. Autotune", enabled: $engine.settings.autotune.enabled,
+                          badge: engine.settings.autotune.enabled ? tunerBadge : nil) {
+                        HStack {
+                            Picker("Giọng", selection: $engine.settings.autotune.key) {
+                                ForEach(0..<12, id: \.self) { Text(TuneScale.noteNames[$0]).tag($0) }
+                            }
+                            .frame(width: 110)
+                            Picker("Thang", selection: $engine.settings.autotune.scale) {
+                                ForEach(TuneScale.allCases) { Text($0.label).tag($0) }
+                            }
+                        }
+                        ParamSlider("Tốc độ chỉnh", value: $engine.settings.autotune.retuneMs, range: 0...400, step: 5, unit: "ms")
+                            .help("0 ms = hiệu ứng \"robot\" (T-Pain). 20–80 ms = sửa rõ nhưng tự nhiên. 150+ ms = rất nhẹ.")
+                        ParamSlider("Độ mạnh", value: $engine.settings.autotune.amountPercent, range: 0...100, step: 1, unit: "%")
+                        Text(tunerLine).font(.callout.monospacedDigit())
+                        Text("Thêm ~2–5 ms độ trễ khi bật. Hát một nốt rõ (không hợp âm).").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Block(title: "5. EQ 3 band", enabled: $engine.settings.eq.enabled) {
                         ParamSlider("Low shelf", value: $engine.settings.eq.lowGainDb, range: -12...12, step: 0.5, unit: "dB", signed: true)
                         ParamSlider("  tần số", value: $engine.settings.eq.lowFrequency, range: 60...500, step: 1, unit: "Hz", log: true)
                         ParamSlider("Mid peak", value: $engine.settings.eq.midGainDb, range: -12...12, step: 0.5, unit: "dB", signed: true)
@@ -47,7 +64,7 @@ struct EffectsView: View {
                         ParamSlider("High shelf", value: $engine.settings.eq.highGainDb, range: -12...12, step: 0.5, unit: "dB", signed: true)
                         ParamSlider("  tần số", value: $engine.settings.eq.highFrequency, range: 3000...16000, step: 50, unit: "Hz", log: true)
                     }
-                    Block(title: "5. Compressor", enabled: $engine.settings.compressor.enabled,
+                    Block(title: "6. Compressor", enabled: $engine.settings.compressor.enabled,
                           badge: engine.settings.compressor.enabled
                               ? (String(format: "GR %.1f dB", engine.dynamics.compressorReductionDb), .blue) : nil) {
                         Picker("Loại", selection: $engine.settings.compressor.type) {
@@ -66,20 +83,20 @@ struct EffectsView: View {
                         ParamSlider("Release", value: $engine.settings.compressor.releaseMs, range: 20...1000, step: 10, unit: "ms")
                         ParamSlider("Makeup gain", value: $engine.settings.compressor.makeupGainDb, range: 0...20, step: 0.5, unit: "dB")
                     }
-                    Block(title: "6. Plugin AU", enabled: .constant(false), placeholder: "Có ở Phase 4") {}
-                    Block(title: "7. Delay / Echo", enabled: $engine.settings.delay.enabled) {
+                    Block(title: "7. Plugin AU", enabled: .constant(false), placeholder: "Có ở Phase 4") {}
+                    Block(title: "8. Delay / Echo", enabled: $engine.settings.delay.enabled) {
                         ParamSlider("Thời gian", value: $engine.settings.delay.timeMs, range: 20...1000, step: 5, unit: "ms")
                         ParamSlider("Feedback", value: $engine.settings.delay.feedbackPercent, range: 0...90, step: 1, unit: "%")
                         ParamSlider("Low-pass", value: $engine.settings.delay.lowPassCutoff, range: 1000...15000, step: 100, unit: "Hz", log: true)
                         ParamSlider("Mix", value: $engine.settings.delay.mixPercent, range: 0...60, step: 1, unit: "%")
                     }
-                    Block(title: "8. Reverb", enabled: $engine.settings.reverb.enabled) {
+                    Block(title: "9. Reverb", enabled: $engine.settings.reverb.enabled) {
                         Picker("Kiểu", selection: $engine.settings.reverb.preset) {
                             ForEach(ReverbPreset.allCases) { Text($0.label).tag($0) }
                         }
                         ParamSlider("Mix", value: $engine.settings.reverb.mixPercent, range: 0...80, step: 1, unit: "%")
                     }
-                    Block(title: "9. Limiter", enabled: .constant(true), locked: true) {
+                    Block(title: "10. Limiter", enabled: .constant(true), locked: true) {
                         Text("Luôn bật — chặn đỉnh ở 0 dBFS để bảo vệ loa").font(.caption).foregroundStyle(.secondary)
                         ParamSlider("Attack", value: $engine.settings.limiter.attackMs, range: 1...30, step: 0.5, unit: "ms")
                             .help("Attack cũng là độ trễ look-ahead của limiter")
@@ -90,6 +107,24 @@ struct EffectsView: View {
             }
         }
         .padding(8)
+    }
+}
+
+extension EffectsView {
+    private var tunerBadge: (String, Color) {
+        let d = engine.dynamics
+        guard d.tuneHz > 0 else { return ("—", .secondary) }
+        return (TuneScale.name(ofMidi: d.tuneTargetMidi), abs(d.tuneCents) < 10 ? .green : .orange)
+    }
+
+    /// "Nghe A3 −38¢ → A3 (sửa +38¢)"
+    private var tunerLine: String {
+        let d = engine.dynamics
+        guard d.tuneHz > 0 else { return "Nghe: — (không có cao độ rõ)" }
+        let midi = 69 + 12 * log2f(d.tuneHz / 440)
+        let off = (midi - midi.rounded()) * 100
+        return String(format: "Nghe %@ %+.0f¢ (%.1f Hz) → %@, đang sửa %+.0f¢",
+                      TuneScale.name(ofMidi: midi), off, d.tuneHz, TuneScale.name(ofMidi: d.tuneTargetMidi), d.tuneCents)
     }
 }
 

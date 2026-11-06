@@ -575,6 +575,11 @@ public final class AudioEngineManager {
         if let fx = effects {
             let d = fx.readout()
             if d != dynamics { dynamics = d }
+            // Autotune's delay follows the sung pitch; keep the latency readout current.
+            if var info = session {
+                let frames = UInt32((fx.latency * info.sampleRate).rounded())
+                if frames != info.dspLatencyFrames { info.dspLatencyFrames = frames; session = info }
+            }
         }
         let s = currentStats()
         if s != stats { stats = s }

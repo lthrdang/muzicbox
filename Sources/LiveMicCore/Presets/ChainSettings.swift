@@ -10,6 +10,7 @@ public struct ChainSettings: Codable, Equatable, Sendable {
     public var feedback = Feedback()
     /// Fixed notches learned by "Ring out". Stored with the preset.
     public var notches: [FixedNotch] = []
+    public var autotune = AutoTune()
     public var eq = EQ()
     public var compressor = Compressor()
     public var delay = Delay()
@@ -65,6 +66,17 @@ public struct ChainSettings: Codable, Equatable, Sendable {
         public var maxFixedNotches: Int = 8
 
         public init() {}
+    }
+
+    public struct AutoTune: Codable, Equatable, Sendable {
+        public var enabled = false
+        /// 0 = C … 11 = B
+        public var key = 0
+        public var scale: TuneScale = .chromatic
+        /// 0 = instant ("robot" effect); 20–80 = noticeable but natural; 100+ = gentle.
+        public var retuneMs: Float = 40
+        /// Percentage of the correction applied.
+        public var amountPercent: Float = 100
     }
 
     public struct EQ: Codable, Equatable, Sendable {
@@ -174,5 +186,42 @@ extension ChainSettings {
             if let sv = s[key] { out[key] = merge(value, sv) }
         }
         return out
+    }
+}
+
+public enum TuneScale: String, Codable, CaseIterable, Identifiable, Sendable {
+    case chromatic, major, minor, majorPentatonic, minorPentatonic
+
+    public var id: String { rawValue }
+
+    /// Bit i = semitone i above the key is allowed.
+    public var mask: Int32 {
+        let steps: [Int]
+        switch self {
+        case .chromatic: steps = Array(0..<12)
+        case .major: steps = [0, 2, 4, 5, 7, 9, 11]
+        case .minor: steps = [0, 2, 3, 5, 7, 8, 10]
+        case .majorPentatonic: steps = [0, 2, 4, 7, 9]
+        case .minorPentatonic: steps = [0, 3, 5, 7, 10]
+        }
+        return steps.reduce(0) { $0 | (1 << $1) }
+    }
+
+    public var label: String {
+        switch self {
+        case .chromatic: return "Chromatic (mọi nốt)"
+        case .major: return "Trưởng (major)"
+        case .minor: return "Thứ (minor)"
+        case .majorPentatonic: return "Ngũ cung trưởng"
+        case .minorPentatonic: return "Ngũ cung thứ"
+        }
+    }
+
+    public static let noteNames = ["C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B"]
+
+    public static func name(ofMidi m: Float) -> String {
+        guard m >= 0 else { return "—" }
+        let n = Int(m.rounded())
+        return noteNames[((n % 12) + 12) % 12] + String(n / 12 - 1)
     }
 }

@@ -1,0 +1,271 @@
+#include "CLiveMicDSP.h"
+
+#include <math.h>
+#include <string.h>
+
+void lm_tune_init(LMTuneStage *s) {
+    memset(s, 0, sizeof(*s));
+    s->enabled = 0;
+    s->key = 0;
+    s->scaleMask = 0xFFF;
+    s->retuneMs = 40.0f;
+    s->amount = 1.0f;
+    s->sampleRate = 48000.0;
+    s->target = -1.0f;
+    s->targetMidi = -1.0f;
+}
+
+bool lm_tune_allocate(LMTuneStage *s, uint32_t inChannels, uint32_t outChannels, uint32_t maxFrames, double sampleRate) {
+    lm_inbuffer_free(&s->in);
+    s->sampleRate = sampleRate > 0 ? sampleRate : 48000.0;
+    memset(s->dec, 0, sizeof(s->dec));
+    memset(s->line, 0, sizeof(s->line));
+    s->decPos = 0; s->sinceHop = 0; s->decPhase = 0; s->s1 = s->s2 = 0;
+    s->period = 0; s->target = -1; s->corrTarget = 0; s->corr = 0;
+    s->w = 0;
+    s->dMin = (float)(0.0013 * s->sampleRate);            // ~1.3 ms safety behind the write head
+    s->L = (float)(0.005 * s->sampleRate);                // jump size until a pitch is known
+    s->d = s->dMin + 0.5f * s->L;
+    s->xfade = -1.0f;
+    s->wet = lm_load_i32(&s->enabled) ? 1.0f : 0.0f;
+    return lm_inbuffer_alloc(&s->in, inChannels, outChannels, maxFrames);
+}
+
+void lm_tune_deallocate(LMTuneStage *s) { lm_inbuffer_free(&s->in); }
+AudioBufferList *lm_tune_prepare(LMTuneStage *s, uint32_t frames) { return lm_inbuffer_prepare(&s->in, frames); }
+
+// MARK: - YIN
+
+float lm_yin(const float *x, double rate, float minHz, float maxHz, float *d) {
+    const int W = LM_TUNE_WIN;
+    int tauMin = (int)(rate / maxHz);
+    int tauMax = (int)(rate / minHz);
+    if (tauMax > LM_TUNE_TAU_MAX) tauMax = LM_TUNE_TAU_MAX;
+    if (tauMin < 2) tauMin = 2;
+
+    // Level gate: below ~−50 dBFS RMS there is nothing worth tuning.
+    float energy = 0.0f;
+    for (int j = 0; j < W; j++) energy += x[j] * x[j];
+    if (energy / W < 1e-5f) return 0.0f;
+
+    // Difference function + cumulative mean normalisation.
+    d[0] = 1.0f;
+    float running = 0.0f;
+    for (int tau = 1; tau <= tauMax; tau++) {
+        float sum = 0.0f;
+        for (int j = 0; j < W; j++) {
+            float diff = x[j] - x[j + tau];
+            sum += diff * diff;
+        }
+        running += sum;
+        d[tau] = running > 0.0f ? sum * (float)tau / running : 1.0f;
+    }
+
+    // First dip under the absolute threshold, then walk down to its local minimum.
+    int best = -1;
+    const float threshold = 0.15f;
+    for (int tau = tauMin; tau < tauMax; tau++) {
+        if (d[tau] < threshold) {
+            while (tau + 1 < tauMax && d[tau + 1] < d[tau]) tau++;
+            best = tau;
+            break;
+        }
+    }
+    if (best < 0) {
+        // No clear dip: accept the global minimum only if it is reasonably periodic.
+        float m = 1e9f;
+        for (int tau = tauMin; tau < tauMax; tau++) if (d[tau] < m) { m = d[tau]; best = tau; }
+        if (m > 0.25f) return 0.0f;
+    }
+    // Parabolic interpolation for sub-sample period.
+    float t = (float)best;
+    if (best > 1 && best < tauMax) {
+        float a = d[best - 1], b = d[best], c = d[best + 1];
+        float den = a - 2.0f * b + c;
+        if (den != 0.0f) t += 0.5f * (a - c) / den;
+    }
+    return t > 0.0f ? (float)(rate / t) : 0.0f;
+}
+
+// MARK: - Scale snapping
+
+static inline bool allowed(int note, int32_t key, int32_t mask) {
+    int pc = ((note - key) % 12 + 12) % 12;
+    return (mask >> pc) & 1;
+}
+
+float lm_tune_snap(float midi, int32_t key, int32_t mask, float current) {
+    if ((mask & 0xFFF) == 0) mask = 0xFFF;
+    int center = (int)lroundf(midi);
+    float best = -1.0f, bestDist = 1e9f;
+    for (int n = center - 7; n <= center + 7; n++) {
+        if (!allowed(n, key, mask)) continue;
+        float dist = fabsf((float)n - midi);
+        if (dist < bestDist) { bestDist = dist; best = (float)n; }
+    }
+    // Hysteresis: keep the current note unless another one is clearly closer (0.15 semitone),
+    // so a note sung between two scale steps doesn't flip back and forth.
+    if (current >= 0.0f && allowed((int)current, key, mask) && fabsf(current - midi) < bestDist + 0.15f
+        && fabsf(current - midi) < 1.5f) {
+        return current;
+    }
+    return best;
+}
+
+// MARK: - Shifter helpers
+
+static inline float tap(const LMTuneStage *s, float delay) {
+    // Cubic (Hermite) read at w − delay.
+    float pos = (float)s->w - delay;
+    while (pos < 0) pos += (float)LM_TUNE_LINE;
+    int i1 = (int)pos;
+    float f = pos - (float)i1;
+    const unsigned m = LM_TUNE_LINE - 1;
+    float y0 = s->line[(i1 - 1) & m], y1 = s->line[i1 & m], y2 = s->line[(i1 + 1) & m], y3 = s->line[(i1 + 2) & m];
+    float c1 = 0.5f * (y2 - y0);
+    float c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
+    float c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
+    return ((c3 * f + c2) * f + c1) * f + y1;
+}
+
+/// Jump size: whole pitch periods totalling ≥ 4 ms (so the jump lands on the same waveform phase).
+static inline float jump_size(const LMTuneStage *s) {
+    float minL = (float)(0.004 * s->sampleRate);
+    float maxL = (float)(0.025 * s->sampleRate);
+    if (s->period <= 0.0f) return (float)(0.005 * s->sampleRate);
+    float k = ceilf(minL / s->period);
+    float L = k * s->period;
+    return L > maxL ? s->period * floorf(maxL / s->period) : L;
+}
+
+static void analyze(LMTuneStage *s, int32_t key, int32_t mask, float amount) {
+    const unsigned m = LM_TUNE_DEC_SIZE - 1;
+    const int need = LM_TUNE_WIN + LM_TUNE_TAU_MAX + 1;
+    uint32_t start = s->decPos - (uint32_t)need;
+    for (int j = 0; j < need; j++) s->yinScratch[j] = s->dec[(start + (uint32_t)j) & m];
+    double decRate = s->sampleRate / 2.0;
+    float hz = lm_yin(s->yinScratch, decRate, 70.0f, 1000.0f, s->yinD);
+    lm_store_f(&s->detectedHz, hz);
+    if (hz <= 0.0f) {
+        s->period = 0.0f;
+        s->target = -1.0f;
+        s->corrTarget = 0.0f;
+        lm_store_f(&s->targetMidi, -1.0f);
+        return;
+    }
+    s->period = (float)(s->sampleRate / hz);
+    float midi = 69.0f + 12.0f * log2f(hz / 440.0f);
+    s->target = lm_tune_snap(midi, key, mask, s->target);
+    lm_store_f(&s->targetMidi, s->target);
+    float c = (s->target - midi) * amount;
+    if (c > 3.0f) c = 3.0f;
+    if (c < -3.0f) c = -3.0f;
+    s->corrTarget = c;
+}
+
+// MARK: - Process
+
+void lm_tune_process(LMTuneStage *s, const AudioBufferList *in, AudioBufferList *out, uint32_t frames) {
+    uint32_t inCh = in->mNumberBuffers, outCh = out->mNumberBuffers;
+    for (uint32_t c = 0; c < outCh; c++) {
+        if (out->mBuffers[c].mData == NULL && c < s->in.storageChannels)
+            out->mBuffers[c].mData = s->in.storage + (size_t)c * s->in.capacity;
+        out->mBuffers[c].mDataByteSize = frames * sizeof(float);
+    }
+    if (inCh == 0 || outCh == 0) return;
+
+    const bool enabled = lm_load_i32(&s->enabled) != 0;
+    const int32_t key = lm_load_i32(&s->key), mask = lm_load_i32(&s->scaleMask);
+    const float amount = fminf(1.0f, fmaxf(0.0f, lm_load_f(&s->amount)));
+    const float retune = lm_load_f(&s->retuneMs);
+    const float sr = (float)s->sampleRate;
+    const float coef = retune <= 0.5f ? 1.0f : 1.0f - expf(-1.0f / (retune * 0.001f * sr));
+    const float wetStep = 1.0f / (0.010f * sr);
+    const float *x = (const float *)in->mBuffers[0].mData;
+    float *y0 = (float *)out->mBuffers[0].mData;
+    const unsigned lm = LM_TUNE_LINE - 1;
+
+    if (!enabled && s->wet <= 0.0f) {
+        // Off: pass through untouched (no added latency), keep the delay line warm for a clean re-enable.
+        for (uint32_t i = 0; i < frames; i++) { s->line[s->w & lm] = x[i]; s->w++; }
+        for (uint32_t c = 0; c < outCh; c++) {
+            float *dst = (float *)out->mBuffers[c].mData;
+            if (dst != x) memcpy(dst, x, frames * sizeof(float));
+        }
+        lm_store_f(&s->detectedHz, 0.0f);
+        lm_store_f(&s->targetMidi, -1.0f);
+        lm_store_f(&s->correctionCents, 0.0f);
+        lm_store_f(&s->latencySeconds, 0.0f);
+        return;
+    }
+
+    for (uint32_t i = 0; i < frames; i++) {
+        float xi = x[i];
+
+        // 2× decimation (1-2-1 low-pass) into the detection history.
+        if (s->decPhase) {
+            s->dec[s->decPos & (LM_TUNE_DEC_SIZE - 1)] = 0.25f * s->s2 + 0.5f * s->s1 + 0.25f * xi;
+            s->decPos++;
+            if (++s->sinceHop >= 128) {
+                s->sinceHop = 0;
+                if (s->decPos >= (uint32_t)(LM_TUNE_WIN + LM_TUNE_TAU_MAX + 1)) analyze(s, key, mask, amount);
+            }
+        }
+        s->decPhase ^= 1;
+        s->s2 = s->s1;
+        s->s1 = xi;
+
+        // Retune smoothing of the correction (semitones) → read-rate ratio.
+        s->corr += (s->corrTarget - s->corr) * coef;
+        float r = exp2f(s->corr / 12.0f);
+
+        s->line[s->w & lm] = xi;
+
+        // Move the read tap(s): r > 1 reads faster (higher pitch, delay shrinks).
+        s->d -= (r - 1.0f);
+        float wetSample;
+        if (s->xfade >= 0.0f) {
+            s->dOther -= (r - 1.0f);
+            float p = s->xfade;
+            wetSample = (1.0f - p) * tap(s, s->d) + p * tap(s, s->dOther);
+            s->xfade += 1.0f / s->xLen;
+            if (s->xfade >= 1.0f) { s->d = s->dOther; s->xfade = -1.0f; }
+        } else {
+            wetSample = tap(s, s->d);
+            if (s->d < s->dMin || s->d > s->dMin + s->L) {
+                // Jump by whole periods so the other tap is in phase; crossfade over ≤ 5 ms.
+                s->L = jump_size(s);
+                s->dOther = s->d < s->dMin ? s->d + s->L : s->d - s->L;
+                if (s->dOther < s->dMin) s->dOther = s->dMin;
+                if (s->dOther > (float)(LM_TUNE_LINE - 8)) s->dOther = s->dMin + 0.5f * s->L;
+                s->xLen = fmaxf(32.0f, fminf(0.5f * s->L, 0.005f * sr));
+                s->xfade = 0.0f;
+            }
+        }
+        s->w++;
+
+        // Enable/disable crossfade between the dry (undelayed) and tuned signal.
+        if (enabled && s->wet < 1.0f) s->wet = fminf(1.0f, s->wet + wetStep);
+        else if (!enabled && s->wet > 0.0f) s->wet = fmaxf(0.0f, s->wet - wetStep);
+        y0[i] = xi + (wetSample - xi) * s->wet;
+    }
+    for (uint32_t c = 1; c < outCh; c++) {
+        float *dst = (float *)out->mBuffers[c].mData;
+        if (dst != y0) memcpy(dst, y0, frames * sizeof(float));
+    }
+    lm_store_f(&s->correctionCents, 100.0f * s->corr);
+    lm_store_f(&s->latencySeconds, (s->dMin + 0.5f * s->L) / sr);
+}
+
+void lm_tune_set(LMTuneStage *s, bool enabled, int32_t key, int32_t scaleMask, float retuneMs, float amount) {
+    lm_store_i32(&s->key, ((key % 12) + 12) % 12);
+    lm_store_i32(&s->scaleMask, scaleMask & 0xFFF);
+    lm_store_f(&s->retuneMs, retuneMs);
+    lm_store_f(&s->amount, amount);
+    lm_store_i32(&s->enabled, enabled ? 1 : 0);
+}
+
+float lm_tune_detected_hz(const LMTuneStage *s) { return lm_load_f(&s->detectedHz); }
+float lm_tune_target_midi(const LMTuneStage *s) { return lm_load_f(&s->targetMidi); }
+float lm_tune_correction_cents(const LMTuneStage *s) { return lm_load_f(&s->correctionCents); }
+float lm_tune_latency(const LMTuneStage *s) { return lm_load_f(&s->latencySeconds); }

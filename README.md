@@ -80,6 +80,7 @@ Sources/
     clean.c               # high-pass 24 dB/oct + noise gate
     compressor.c          # compressor feed-forward, không có look-ahead
     feedback.c            # 12 notch biquad + ring buffer lấy mẫu cho bộ phát hiện
+    autotune.c            # YIN + bộ dịch cao độ delay-line đồng bộ chu kỳ
     io.m                  # AUHAL render callback → AVAudioEngine manual rendering
   LiveMic/                # app SwiftUI
     LiveMicMain.swift     # entry point (+ cờ --list-devices)
@@ -94,6 +95,18 @@ Tests/LiveMicCoreTests/
 ```
 
 ## Ghi chú kỹ thuật
+
+### Autotune
+
+Khối 4 trong chuỗi, nằm sau chống hú và trước EQ. Mặc định tắt và không có trong preset có sẵn. Bật nó trong tab Hiệu ứng.
+
+- **Dò cao độ:** YIN trên tín hiệu đã giảm mẫu 2× (24 kHz), cửa sổ 21 ms, đo lại mỗi khoảng 5 ms, dải 70–1000 Hz. Tín hiệu nhỏ hơn khoảng −50 dBFS hoặc không có chu kỳ rõ thì app coi là không có cao độ, và trả hệ số chỉnh về 0.
+- **Chọn nốt đích:** nốt gần nhất trong **giọng (key) + thang âm**: chromatic, trưởng, thứ, ngũ cung trưởng, ngũ cung thứ. Có độ trễ chuyển nốt 0,15 cung (hysteresis) để nốt hát lơ lửng không bị nhảy qua lại. Mỗi lần chỉnh tối đa ±3 cung.
+- **Tốc độ chỉnh:** 0 ms là hiệu ứng "robot". 20–80 ms sửa rõ nhưng vẫn tự nhiên. 150 ms trở lên thì rất nhẹ. **Độ mạnh** 0–100 % là tỷ lệ phần chỉnh được áp dụng.
+- **Dịch cao độ:** delay line với đầu đọc chạy nhanh hoặc chậm theo tỷ lệ cao độ. Khi đầu đọc trôi quá xa, nó nhảy đúng một số nguyên chu kỳ của giọng, có crossfade, nên không lệch pha và không có tiếng click. Độ trễ thêm trung bình **khoảng 3–5 ms**. Bộ dịch cao độ dùng phase vocoder (như AVAudioUnitTimePitch) trễ 40 ms trở lên, không dùng được để hát trực tiếp.
+- Khi bật autotune, độ trễ cả vòng khoảng **15,5 ms** ở buffer 128. Muốn thấp hơn thì dùng buffer 64, khoảng 12,8 ms.
+- Chỉ dùng cho **giọng đơn** (một nốt tại một thời điểm), không dùng cho hợp âm hoặc nhạc nền.
+- Unit test (`AutotuneTests.swift`): YIN nhận đúng 150/220/440 Hz trong ±5 cent; nốt hát lệch ±35–40 cent được kéo về đúng nốt trong ±8 cent; thang C trưởng không cho ra C♯; độ mạnh 0 hoặc tắt thì không đổi cao độ và không thêm trễ; trễ < 6 ms; không có tiếng click.
 
 ### Chống hú (Phase 3)
 
@@ -130,7 +143,7 @@ Unit test dùng tín hiệu tổng hợp (`Tests/LiveMicCoreTests/FeedbackTests.
 ### Chuỗi hiệu ứng (Phase 2)
 
 ```
-InputStage → HPF+Gate (C) → Chống hú (C, 12 notch) → EQ (AVAudioUnitEQ) → Compressor
+InputStage → HPF+Gate (C) → Chống hú (C, 12 notch) → Autotune (C) → EQ (AVAudioUnitEQ) → Compressor
 → [Plugin AU: Phase 4] → Delay (AVAudioUnitDelay) → Reverb (AVAudioUnitReverb)
 → Limiter (AU PeakLimiter, luôn bật) → OutputStage (master, mute)
 ```

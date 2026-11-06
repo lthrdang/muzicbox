@@ -4,6 +4,10 @@ import CLiveMicDSP
 
 /// Live readouts of the dynamics blocks (for the UI).
 public struct DynamicsReadout: Equatable, Sendable {
+    /// Autotune: detected pitch (0 = unvoiced), target note (−1 = none), applied correction.
+    public var tuneHz: Float = 0
+    public var tuneTargetMidi: Float = -1
+    public var tuneCents: Float = 0
     public var gateOpen = true
     public var gateGainDb: Float = 0
     public var compressorReductionDb: Float = 0
@@ -23,6 +27,8 @@ final class EffectsChain {
     let feedbackKernel: UnsafeMutablePointer<LMFSStage>
     private(set) var suppressor: FeedbackSuppressor?
     private var fixedGeneration = 0
+    let tuneUnit: AVAudioUnit
+    let tuneKernel: UnsafeMutablePointer<LMTuneStage>
     let eq = AVAudioUnitEQ(numberOfBands: 3)
     let liveComp: AVAudioUnit
     let compKernel: UnsafeMutablePointer<LMCompStage>
@@ -34,11 +40,14 @@ final class EffectsChain {
 
     /// Signal order.
     /// Both compressors sit in the chain; the one not selected is bypassed.
-    var nodes: [AVAudioUnit] { [clean, feedbackUnit, eq, liveComp, compressor, delay, reverb, limiter] }
+    var nodes: [AVAudioUnit] { [clean, feedbackUnit, tuneUnit, eq, liveComp, compressor, delay, reverb, limiter] }
 
     private init(clean: AVAudioUnit, kernel: UnsafeMutablePointer<LMCleanStage>,
                  feedback: AVAudioUnit, feedbackKernel: UnsafeMutablePointer<LMFSStage>,
+                 tune: AVAudioUnit, tuneKernel: UnsafeMutablePointer<LMTuneStage>,
                  comp: AVAudioUnit, compKernel: UnsafeMutablePointer<LMCompStage>) {
+        tuneUnit = tune
+        self.tuneKernel = tuneKernel
         self.clean = clean
         cleanKernel = kernel
         feedbackUnit = feedback
@@ -59,13 +68,14 @@ final class EffectsChain {
     static func make() async throws -> EffectsChain {
         let cleanAV = try await AVAudioUnit.instantiate(with: StageUnits.cleanDescription, options: [])
         let fsAV = try await AVAudioUnit.instantiate(with: StageUnits.feedbackDescription, options: [])
+        let tuneAV = try await AVAudioUnit.instantiate(with: StageUnits.tuneDescription, options: [])
         let compAV = try await AVAudioUnit.instantiate(with: StageUnits.compDescription, options: [])
         guard let unit = cleanAV.auAudioUnit as? CleanStageUnit, let comp = compAV.auAudioUnit as? CompStageUnit,
-              let fs = fsAV.auAudioUnit as? FeedbackStageUnit else {
+              let fs = fsAV.auAudioUnit as? FeedbackStageUnit, let tune = tuneAV.auAudioUnit as? TuneStageUnit else {
             throw AudioEngineManager.Failure("Không nạp được khối High-pass/Gate/Chống hú/Compressor.")
         }
         return EffectsChain(clean: cleanAV, kernel: unit.kernel, feedback: fsAV, feedbackKernel: fs.kernel,
-                            comp: compAV, compKernel: comp.kernel)
+                            tune: tuneAV, tuneKernel: tune.kernel, comp: compAV, compKernel: comp.kernel)
     }
 
     static func appleEffect(_ subType: OSType) -> AudioComponentDescription {
@@ -90,6 +100,9 @@ final class EffectsChain {
                 suppressor.setFixed(s.notches, generation: fixedGeneration)
             }
         }
+
+        let t = s.autotune
+        lm_tune_set(tuneKernel, t.enabled, Int32(t.key), t.scale.mask, t.retuneMs, t.amountPercent / 100)
 
         eq.bypass = !s.eq.enabled
         eq.bands[0].frequency = s.eq.lowFrequency
@@ -152,6 +165,9 @@ final class EffectsChain {
     func readout() -> DynamicsReadout {
         var r = DynamicsReadout()
         r.gateOpen = lm_clean_gate_open(cleanKernel)
+        r.tuneHz = lm_tune_detected_hz(tuneKernel)
+        r.tuneTargetMidi = lm_tune_target_midi(tuneKernel)
+        r.tuneCents = lm_tune_correction_cents(tuneKernel)
         let g = lm_clean_gate_gain(cleanKernel)
         r.gateGainDb = g > 0 ? 20 * log10f(g) : -90
         r.compressorReductionDb = lm_comp_reduction_db(compKernel)
@@ -171,7 +187,7 @@ final class EffectsChain {
     }
 
     var latencyBreakdown: String {
-        let names = ["HPF/Gate", "Chống hú", "EQ", "Comp LiveMic", "Comp Apple", "Delay", "Reverb", "Limiter"]
+        let names = ["HPF/Gate", "Chống hú", "Autotune", "EQ", "Comp LiveMic", "Comp Apple", "Delay", "Reverb", "Limiter"]
         return zip(names, nodes).map { name, node in
             String(format: "%@ %.2f ms%@", name, node.auAudioUnit.latency * 1000,
                    node.auAudioUnit.shouldBypassEffect ? " (bypass)" : "")
