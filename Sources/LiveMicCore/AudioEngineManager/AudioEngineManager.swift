@@ -1,0 +1,566 @@
+import AVFoundation
+import AudioToolbox
+import CLiveMicDSP
+import CoreAudio
+import Foundation
+import Observation
+import os
+
+public enum InputChannelMode: Int32, CaseIterable, Identifiable, Sendable {
+    case left = 0, right = 1, mix = 2
+    public var id: Int32 { rawValue }
+    public var label: String {
+        switch self {
+        case .left: return "Kênh 1 (L)"
+        case .right: return "Kênh 2 (R)"
+        case .mix: return "Trộn L+R"
+        }
+    }
+}
+
+public struct MeterReading: Equatable, Sendable {
+    public var peakDb: Float
+    public var rmsDb: Float
+    public static let floorDb: Float = -90
+    public static let silent = MeterReading(peakDb: floorDb, rmsDb: floorDb)
+
+    init(peak: Float, rms: Float) {
+        peakDb = Self.toDb(peak)
+        rmsDb = Self.toDb(rms)
+    }
+
+    init(peakDb: Float, rmsDb: Float) {
+        self.peakDb = peakDb
+        self.rmsDb = rmsDb
+    }
+
+    static func toDb(_ lin: Float) -> Float { lin > 0 ? max(floorDb, 20 * log10f(lin)) : floorDb }
+}
+
+public struct EngineStats: Equatable, Sendable {
+    /// Fraction of the buffer period the processing chain takes (1.0 = 100 % = dropout).
+    public var cpuLoad: Float = 0
+    public var cpuPeak: Float = 0
+    /// Gaps/overlaps in the input timeline seen by our input stage (= audible dropouts).
+    public var discontinuities: UInt64 = 0
+    /// kAudioDeviceProcessorOverload notifications from the HAL (= the IO thread missed its deadline).
+    public var overloads: UInt64 = 0
+    /// Render cycles where our chain took longer than one buffer period.
+    public var overBudget: UInt64 = 0
+    public var inputClips: UInt64 = 0
+    public var outputClips: UInt64 = 0
+    /// Mic read or engine render failures inside the IO callback.
+    public var ioErrors: UInt64 = 0
+    public var renderCycles: UInt64 = 0
+    public var configChanges = 0
+    public var restarts = 0
+}
+
+/// What is actually running, read back from the hardware after start.
+public struct SessionInfo: Equatable, Sendable {
+    public var inputName: String
+    public var outputName: String
+    public var usesAggregate: Bool
+    public var driftCompensation: Bool?
+    public var sampleRate: Double
+    public var bufferFrames: UInt32
+    public var inputHardwareFrames: UInt32
+    public var outputHardwareFrames: UInt32
+    public var inputChannels: UInt32
+    public var outputChannels: UInt32
+
+    /// Round trip: one input buffer + one output buffer + hardware/driver latency on both sides.
+    public var estimatedLatencyFrames: UInt32 { 2 * bufferFrames + inputHardwareFrames + outputHardwareFrames }
+    public var estimatedLatencyMs: Double { sampleRate > 0 ? Double(estimatedLatencyFrames) / sampleRate * 1000 : 0 }
+    public func ms(_ frames: UInt32) -> Double { sampleRate > 0 ? Double(frames) / sampleRate * 1000 : 0 }
+}
+
+/// Owns the AVAudioEngine graph: mic → InputStage → OutputStage → main mixer → output.
+/// Main-thread only; the audio thread only ever sees the C kernels.
+@MainActor
+@Observable
+public final class AudioEngineManager {
+    public enum RunState: Equatable {
+        case stopped, starting, running
+        case failed(String)
+    }
+
+    public static let bufferSizes: [UInt32] = [64, 128, 256, 512]
+    public static let preferredSampleRate: Double = 48_000
+
+    public private(set) var runState: RunState = .stopped
+    public var isRunning: Bool { runState == .running }
+    public var isBusy: Bool { runState == .starting }
+
+    // MARK: Parameters (pushed to the kernels immediately)
+
+    /// The app always launches muted.
+    public var isMuted = true {
+        didSet { if let k = outputUnit?.kernel { lm_output_set_muted(k, isMuted) } }
+    }
+    public var masterVolumeDb: Float = -30 {
+        didSet { if let k = outputUnit?.kernel { lm_output_set_volume_db(k, masterVolumeDb) } }
+    }
+    public var inputGainDb: Float = 0 {
+        didSet { if let k = inputUnit?.kernel { lm_input_set_gain_db(k, inputGainDb) } }
+    }
+    public var inputChannelMode: InputChannelMode = .left {
+        didSet { if let k = inputUnit?.kernel { lm_input_set_channel_mode(k, inputChannelMode.rawValue) } }
+    }
+    /// Takes effect on (re)start; the UI calls `applyRouting()` after changing it.
+    public var bufferSize: UInt32 = 128
+    /// Self-test only: run even without mic permission (macOS then delivers silence as input).
+    public var requiresMicPermission = true
+
+    // MARK: Readouts
+
+    public private(set) var inputMeter = MeterReading.silent
+    public private(set) var outputMeter = MeterReading.silent
+    public private(set) var stats = EngineStats()
+    public private(set) var session: SessionInfo?
+    public private(set) var log: [String] = []
+    public private(set) var runningSince: Date?
+
+    // MARK: Internals
+
+    private let devices: DeviceManager
+    private var engine: AVAudioEngine?
+    private var hardware: HardwareIO?
+    private var deviceListeners: [(AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
+    private var aggregate: AggregateDevice?
+    private var inputUnit: InputStageUnit?
+    private var outputUnit: OutputStageUnit?
+    private var ioDevice = AudioDeviceID(kAudioObjectUnknown)
+    private var activeInputUID: String?
+    private var activeOutputUID: String?
+    private var meterTimer: Timer?
+    private var overloadListener: AudioObjectPropertyListenerBlock?
+    private var overloads: UInt64 = 0
+    private var carried = EngineStats()  // counters from previous engine instances (auto-restarts)
+    private var restartTask: Task<Void, Never>?
+    private var recentRestarts: [Date] = []
+    private var generation = 0
+    private let logger = Logger(subsystem: "local.livemic.LiveMic", category: "engine")
+
+    public init(devices: DeviceManager) {
+        self.devices = devices
+        devices.onDevicesChanged = { [weak self] in
+            MainActor.assumeIsolated { self?.devicesChanged() }
+        }
+    }
+
+    // MARK: - Transport
+
+    public func toggleRunning() async {
+        if runState == .running || runState == .starting { stop() } else { await start() }
+    }
+
+    public func toggleMute() { isMuted.toggle() }
+
+    /// Emergency mute (Esc). The output stage fades to silence within 5 ms.
+    public func panicMute() {
+        if !isMuted { record("MUTE khẩn cấp") }
+        isMuted = true
+    }
+
+    public func start() async {
+        guard runState != .running, runState != .starting else { return }
+        carried = EngineStats()
+        recentRestarts.removeAll()
+        await startEngine()
+    }
+
+    public func stop() {
+        restartTask?.cancel()
+        generation += 1
+        teardown()
+        runState = .stopped
+        record("Đã dừng")
+    }
+
+    /// Call after the user changes device or buffer size: restarts only if currently running.
+    public func applyRouting() async {
+        guard runState == .running else { return }
+        record("Đổi cấu hình → khởi động lại")
+        teardown()
+        await startEngine()
+    }
+
+    public func resetStats() {
+        carried = EngineStats()
+        // Live counters belong to the audio thread; subtract their current values instead of zeroing.
+        if let k = inputUnit?.kernel { carried.inputClips = 0 &- lm_input_clips(k) }
+        if let o = outputUnit?.kernel { carried.outputClips = 0 &- lm_output_clips(o) }
+        if let io = hardware?.io {
+            carried.renderCycles = 0 &- lm_io_cycles(io)
+            carried.discontinuities = 0 &- lm_io_discontinuities(io)
+            carried.overBudget = 0 &- lm_io_over_budget(io)
+            carried.ioErrors = 0 &- (lm_io_input_errors(io) &+ lm_io_render_errors(io))
+        }
+        overloads = 0
+        stats = EngineStats()
+        record("Reset bộ đếm")
+    }
+
+    // MARK: - Start / teardown
+
+    private func startEngine() async {
+        runState = .starting
+        generation += 1
+        let myGeneration = generation
+
+        do {
+            guard let input = devices.selectedInput else { throw Failure("Chưa chọn input (mic).") }
+            guard let output = devices.selectedOutput else { throw Failure("Chưa chọn output (loa).") }
+            guard !requiresMicPermission || MicPermission.current == .granted else {
+                throw Failure("Chưa có quyền micro (System Settings → Privacy & Security → Microphone).")
+            }
+            _ = StageUnits.register
+
+            record("Start: \(input.name) → \(output.name), buffer \(bufferSize)")
+
+            // 1. Unify the sample rate at 48 kHz when both devices support it.
+            await unifySampleRate(input: input, output: output)
+
+            // 2. One clock domain: same device directly, otherwise a private aggregate.
+            if input.id == output.id {
+                ioDevice = input.id
+                record("Input và output cùng thiết bị → dùng trực tiếp")
+            } else {
+                let agg = try AggregateDevice.create(inputUID: input.uid, outputUID: output.uid)
+                aggregate = agg
+                try await agg.waitUntilReady()
+                ioDevice = agg.id
+                setNominalRate(agg.id, Self.preferredSampleRate)
+                record("Aggregate [\(agg.id)] sub-devices: \(agg.subDeviceUIDs.joined(separator: ", "))")
+                record("Drift compensation cho mic: \(agg.inputDriftCompensationEnabled.map { $0 ? "BẬT" : "TẮT" } ?? "không đọc được")")
+            }
+            guard myGeneration == generation else { return }
+
+            // 3. IO buffer size (set on the device; the AUHAL follows it).
+            let bufStatus = CA.set(ioDevice, CA.address(kAudioDevicePropertyBufferFrameSize), bufferSize)
+            if bufStatus != noErr { record("Không đặt được buffer \(bufferSize) (OSStatus \(bufStatus))") }
+
+            // 4. Hardware I/O on our device. In an aggregate the output device is the first sub-device,
+            //    so its input channels (if any) come first; the mic's channels follow.
+            let micOffset = aggregate != nil ? UInt32(output.inputChannels) : 0
+            let micChannels = UInt32(min(2, max(1, input.inputChannels)))
+            let hardware = try HardwareIO(device: ioDevice, micOffset: micOffset, micChannels: micChannels)
+            self.hardware = hardware
+            let rate = hardware.sampleRate
+            record("I/O: device \(ioDevice), \(hardware.deviceInputChannels) in / \(hardware.deviceOutputChannels) out @ \(Int(rate)) Hz, mic = kênh \(micOffset + 1)–\(micOffset + micChannels)")
+
+            // 5. AVAudioEngine in manual-rendering realtime mode, driven by the AUHAL callback.
+            let stereo = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2)!
+            let micFormat = AVAudioFormat(standardFormatWithSampleRate: rate, channels: micChannels)!
+            let engine = AVAudioEngine()
+            self.engine = engine
+            try engine.enableManualRenderingMode(.realtime, format: stereo, maximumFrameCount: HardwareIO.maxFrames)
+            try hardware.bind(engine: engine, micFormat: micFormat)
+
+            let inAV = try await AVAudioUnit.instantiate(with: StageUnits.inputDescription, options: [])
+            let outAV = try await AVAudioUnit.instantiate(with: StageUnits.outputDescription, options: [])
+            guard myGeneration == generation else { return }
+            guard let inStage = inAV.auAudioUnit as? InputStageUnit,
+                  let outStage = outAV.auAudioUnit as? OutputStageUnit else {
+                throw Failure("Không nạp được DSP stage nội bộ.")
+            }
+            inputUnit = inStage
+            outputUnit = outStage
+            pushParameters()
+
+            engine.attach(inAV)
+            engine.attach(outAV)
+            engine.connect(engine.inputNode, to: inAV, format: micFormat)
+            engine.connect(inAV, to: outAV, format: stereo)
+            engine.connect(outAV, to: engine.mainMixerNode, format: stereo)
+            engine.mainMixerNode.outputVolume = 1
+
+            engine.prepare()
+            try engine.start()
+            try hardware.start()
+
+            activeInputUID = input.uid
+            activeOutputUID = output.uid
+            installObservers()
+            session = readSession(input: input, output: output, inChannels: micChannels,
+                                  outChannels: hardware.deviceOutputChannels)
+            if let s = session {
+                record(String(format: "Đang chạy: %.0f Hz, buffer %u, độ trễ ước tính %.2f ms",
+                              s.sampleRate, s.bufferFrames, s.estimatedLatencyMs))
+            }
+            runningSince = Date()
+            runState = .running
+        } catch {
+            let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            record("LỖI: \(message)")
+            teardown()
+            if myGeneration == generation { runState = .failed(message) }
+        }
+    }
+
+    private func teardown() {
+        meterTimer?.invalidate()
+        meterTimer = nil
+        removeOverloadListener()
+
+        // Keep counters across auto-restarts (read before the kernels go away).
+        carried = currentStats()
+        overloads = 0
+        removeDeviceListeners()
+        hardware?.dispose()  // stop the hardware callback before tearing down the engine
+        hardware = nil
+        engine?.stop()
+        engine = nil
+        inputUnit = nil
+        outputUnit = nil
+        aggregate?.destroy()
+        aggregate = nil
+        ioDevice = AudioDeviceID(kAudioObjectUnknown)
+        activeInputUID = nil
+        activeOutputUID = nil
+        session = nil
+        runningSince = nil
+        inputMeter = .silent
+        outputMeter = .silent
+    }
+
+    private func pushParameters() {
+        if let k = inputUnit?.kernel {
+            lm_input_set_gain_db(k, inputGainDb)
+            lm_input_set_channel_mode(k, inputChannelMode.rawValue)
+        }
+        if let k = outputUnit?.kernel {
+            lm_output_set_volume_db(k, masterVolumeDb)
+            lm_output_set_muted(k, isMuted)
+        }
+    }
+
+    // MARK: - Hardware helpers
+
+    private func unifySampleRate(input: AudioDevice, output: AudioDevice) async {
+        let rate = Self.preferredSampleRate
+        guard input.supports(sampleRate: rate), output.supports(sampleRate: rate) else {
+            record("Không phải cả hai thiết bị hỗ trợ 48 kHz — để nguyên (\(input.nominalSampleRate) / \(output.nominalSampleRate))")
+            return
+        }
+        for device in [input, output] where device.nominalSampleRate != rate {
+            setNominalRate(device.id, rate)
+        }
+        // Rate changes are asynchronous in the HAL.
+        for _ in 0..<50 {
+            let a = CA.get(input.id, CA.address(kAudioDevicePropertyNominalSampleRate), as: Float64.self)
+            let b = CA.get(output.id, CA.address(kAudioDevicePropertyNominalSampleRate), as: Float64.self)
+            if a == rate, b == rate { return }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        record("Cảnh báo: sample rate chưa về 48 kHz sau 1 s")
+    }
+
+    private func setNominalRate(_ device: AudioDeviceID, _ rate: Double) {
+        let status = CA.set(device, CA.address(kAudioDevicePropertyNominalSampleRate), Float64(rate))
+        if status != noErr { record("Không đặt được sample rate cho device \(device) (OSStatus \(status))") }
+    }
+
+    private func readSession(input: AudioDevice, output: AudioDevice,
+                             inChannels: UInt32, outChannels: UInt32) -> SessionInfo {
+        let rate = CA.get(ioDevice, CA.address(kAudioDevicePropertyNominalSampleRate), as: Float64.self) ?? 0
+        let buffer = CA.get(ioDevice, CA.address(kAudioDevicePropertyBufferFrameSize), as: UInt32.self) ?? bufferSize
+        // Fresh reads (the rate change may have altered latencies); take the larger of the
+        // sub-device and aggregate figures so the estimate never under-reports.
+        let freshIn = AudioDevice.load(input.id) ?? input
+        let freshOut = AudioDevice.load(output.id) ?? output
+        var inHW = freshIn.inputHardwareLatency
+        var outHW = freshOut.outputHardwareLatency
+        if aggregate != nil, let agg = AudioDevice.load(ioDevice) {
+            record("HW latency (frames) — mic: \(inHW), loa: \(outHW), aggregate báo in/out: \(agg.inputHardwareLatency)/\(agg.outputHardwareLatency)")
+            inHW = max(inHW, agg.inputHardwareLatency)
+            outHW = max(outHW, agg.outputHardwareLatency)
+        }
+        return SessionInfo(
+            inputName: input.name,
+            outputName: output.name,
+            usesAggregate: aggregate != nil,
+            driftCompensation: aggregate?.inputDriftCompensationEnabled,
+            sampleRate: rate,
+            bufferFrames: buffer,
+            inputHardwareFrames: inHW,
+            outputHardwareFrames: outHW,
+            inputChannels: inChannels,
+            outputChannels: outChannels
+        )
+    }
+
+    // MARK: - Observers
+
+    private func installObservers() {
+        // HAL missed its deadline.
+        var address = CA.address(kAudioDeviceProcessorOverload)
+        let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.overloads += 1 }
+        }
+        if AudioObjectAddPropertyListenerBlock(ioDevice, &address, DispatchQueue.main, block) == noErr {
+            overloadListener = block
+        }
+
+        // The device changed underneath us (rate, channel layout, died) → rebuild.
+        let watched: [(AudioObjectPropertySelector, String)] = [
+            (kAudioDevicePropertyNominalSampleRate, "sample rate"),
+            (kAudioDevicePropertyStreamConfiguration, "cấu hình kênh"),
+            (kAudioDevicePropertyDeviceIsAlive, "thiết bị không còn hoạt động"),
+        ]
+        for (selector, label) in watched {
+            var a = CA.address(selector, kAudioObjectPropertyScopeWildcard)
+            let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.configurationChanged(label) }
+            }
+            if AudioObjectAddPropertyListenerBlock(ioDevice, &a, DispatchQueue.main, listener) == noErr {
+                deviceListeners.append((a, listener))
+            }
+        }
+
+        let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.pollMeters() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        meterTimer = timer
+    }
+
+    private func removeDeviceListeners() {
+        for (address, block) in deviceListeners {
+            var a = address
+            AudioObjectRemovePropertyListenerBlock(ioDevice, &a, DispatchQueue.main, block)
+        }
+        deviceListeners.removeAll()
+    }
+
+    private func removeOverloadListener() {
+        guard let block = overloadListener, ioDevice != kAudioObjectUnknown else { return }
+        var address = CA.address(kAudioDeviceProcessorOverload)
+        AudioObjectRemovePropertyListenerBlock(ioDevice, &address, DispatchQueue.main, block)
+        overloadListener = nil
+    }
+
+    private func configurationChanged(_ what: String) {
+        carried.configChanges += 1
+        record("Thiết bị đổi cấu hình: \(what) → khởi động lại")
+        scheduleRestart()
+    }
+
+    /// A selected device that is in use disappeared: stop and stay muted rather than silently
+    /// re-routing to another device (which could start feedback through different speakers).
+    private func devicesChanged() {
+        guard runState == .running || runState == .starting else { return }
+        let present = Set(devices.devices.map(\.uid))
+        var lost: [String] = []
+        if let uid = activeInputUID, !present.contains(uid) { lost.append("mic") }
+        if let uid = activeOutputUID, !present.contains(uid) { lost.append("loa") }
+        guard !lost.isEmpty else { return }
+        restartTask?.cancel()
+        generation += 1
+        isMuted = true
+        teardown()
+        let message = "Mất thiết bị (\(lost.joined(separator: " + "))) — đã dừng và MUTE."
+        record(message)
+        runState = .failed(message)
+    }
+
+    private func scheduleRestart() {
+        restartTask?.cancel()
+        restartTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled, let self else { return }
+            let now = Date()
+            self.recentRestarts = self.recentRestarts.filter { now.timeIntervalSince($0) < 10 } + [now]
+            if self.recentRestarts.count > 5 {
+                self.generation += 1
+                self.teardown()
+                self.runState = .failed("Thiết bị liên tục đổi cấu hình — đã dừng. Bấm START để thử lại.")
+                self.record("Quá nhiều lần khởi động lại trong 10 s — dừng")
+                return
+            }
+            self.carried.restarts += 1
+            self.teardown()
+            await self.startEngine()
+        }
+    }
+
+    // MARK: - Meters
+
+    private func pollMeters() {
+        if let k = inputUnit?.kernel { inputMeter = MeterReading(peak: lm_input_peak(k), rms: lm_input_rms(k)) }
+        if let k = outputUnit?.kernel { outputMeter = MeterReading(peak: lm_output_peak(k), rms: lm_output_rms(k)) }
+        let s = currentStats()
+        if s != stats { stats = s }
+    }
+
+    private func currentStats() -> EngineStats {
+        var s = carried
+        if let k = inputUnit?.kernel { s.inputClips &+= lm_input_clips(k) }
+        if let k = outputUnit?.kernel { s.outputClips &+= lm_output_clips(k) }
+        if let io = hardware?.io {
+            s.renderCycles &+= lm_io_cycles(io)
+            s.discontinuities &+= lm_io_discontinuities(io)
+            s.overBudget &+= lm_io_over_budget(io)
+            s.ioErrors &+= lm_io_input_errors(io) &+ lm_io_render_errors(io)
+            s.cpuLoad = lm_io_cpu_load(io)
+            s.cpuPeak = lm_io_cpu_peak(io)
+        } else {
+            s.cpuLoad = 0
+            s.cpuPeak = 0
+        }
+        s.overloads = carried.overloads &+ overloads
+        return s
+    }
+
+    // MARK: - Log
+
+    public func record(_ message: String) {
+        let stamp = Self.timeFormatter.string(from: Date())
+        log.append("\(stamp) \(message)")
+        if log.count > 300 { log.removeFirst(log.count - 300) }
+        logger.info("\(message, privacy: .public)")
+    }
+
+    /// Everything needed for a bug report, as plain text.
+    public func debugReport() -> String {
+        var lines = ["LiveMic debug report — \(Date())"]
+        lines.append("State: \(runState)")
+        if let s = session {
+            lines.append("Route: \(s.inputName) → \(s.outputName) (\(s.usesAggregate ? "aggregate" : "direct"), drift comp: \(s.driftCompensation.map { "\($0)" } ?? "n/a"))")
+            lines.append(String(format: "Rate %.0f Hz, buffer %u, ch in/out %u/%u", s.sampleRate, s.bufferFrames, s.inputChannels, s.outputChannels))
+            lines.append(String(format: "Latency est %.2f ms (2×buffer %u + in HW %u + out HW %u frames)",
+                                s.estimatedLatencyMs, 2 * s.bufferFrames, s.inputHardwareFrames, s.outputHardwareFrames))
+        }
+        let st = stats
+        lines.append(String(format: "CPU %.1f%% (peak %.1f%%), cycles %llu, discontinuities %llu, HAL overloads %llu, over-budget %llu",
+                            st.cpuLoad * 100, st.cpuPeak * 100, st.renderCycles, st.discontinuities, st.overloads, st.overBudget))
+        lines.append("Clips in/out: \(st.inputClips)/\(st.outputClips), IO errors: \(st.ioErrors), config changes: \(st.configChanges), auto-restarts: \(st.restarts)")
+        lines.append(String(format: "Params: muted %@, master %.1f dB, input gain %.1f dB, channel %@",
+                            isMuted ? "yes" : "no", masterVolumeDb, inputGainDb, inputChannelMode.label))
+        if let since = runningSince { lines.append(String(format: "Running for %.0f s", Date().timeIntervalSince(since))) }
+        lines.append("")
+        lines.append("— Devices —")
+        lines.append(DeviceManager.describe(devices.devices))
+        lines.append("")
+        lines.append("— Log —")
+        lines.append(contentsOf: log.suffix(80))
+        return lines.joined(separator: "\n")
+    }
+
+    private static let timeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss.SSS"
+        return f
+    }()
+
+    static func describe(_ f: AVAudioFormat) -> String {
+        "\(f.channelCount) ch @ \(Int(f.sampleRate)) Hz"
+    }
+
+    struct Failure: LocalizedError {
+        let message: String
+        init(_ message: String) { self.message = message }
+        var errorDescription: String? { message }
+    }
+}

@@ -1,0 +1,66 @@
+import AppKit
+import Foundation
+import LiveMicCore
+
+/// `LiveMic --selftest [seconds] [--in <name>] [--out <name>] [--buffer <frames>]`
+///
+/// Runs the real engine headless and ALWAYS MUTED (the output stage writes silence), printing
+/// meters and glitch counters once a second. Lets the pipeline be checked without making sound.
+/// Run it through the app bundle so macOS attributes mic permission to LiveMic:
+///   open -W --stdout /tmp/selftest.txt build/LiveMic.app --args --selftest 30
+@MainActor
+enum SelfTest {
+    static func run(arguments: [String]) -> Never {
+        setvbuf(stdout, nil, _IOLBF, 0)
+        // Headless: no Dock icon (otherwise a window-less app looks hung and gets force-quit).
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        signal(SIGTERM) { _ in print("SELFTEST: nhận SIGTERM — bị dừng từ bên ngoài"); exit(2) }
+        func value(after flag: String) -> String? {
+            guard let i = arguments.firstIndex(of: flag), i + 1 < arguments.count else { return nil }
+            return arguments[i + 1]
+        }
+        let seconds = value(after: "--selftest").flatMap(Int.init) ?? 20
+        let devices = DeviceManager()
+        if let name = value(after: "--in"),
+           let d = devices.inputDevices.first(where: { $0.name.localizedCaseInsensitiveContains(name) }) {
+            devices.selectedInputUID = d.uid
+        }
+        if let name = value(after: "--out"),
+           let d = devices.outputDevices.first(where: { $0.name.localizedCaseInsensitiveContains(name) }) {
+            devices.selectedOutputUID = d.uid
+        }
+        let engine = AudioEngineManager(devices: devices)
+        engine.isMuted = true
+        engine.requiresMicPermission = false
+        if let b = value(after: "--buffer").flatMap(UInt32.init) { engine.bufferSize = b }
+
+        print("SELFTEST (muted) \(seconds)s — mic permission: \(MicPermission.current)")
+        if MicPermission.current != .granted { print("WARNING: no mic permission → input will be silence; engine/clock checks still valid") }
+        print("in:  \(devices.selectedInput?.name ?? "none")")
+        print("out: \(devices.selectedOutput?.name ?? "none")")
+
+        Task { @MainActor in
+            await engine.start()
+            guard engine.isRunning else {
+                print("FAILED: \(engine.runState)")
+                engine.log.forEach { print("  \($0)") }
+                exit(1)
+            }
+            for t in 1...seconds {
+                try? await Task.sleep(for: .seconds(1))
+                engine.isMuted = true  // belt and braces
+                let s = engine.stats
+                print(String(format: "t=%3ds in pk %6.1f rms %6.1f | out pk %6.1f | cpu %5.2f%% pk %5.2f%% | disc %llu ovl %llu over %llu | cycles %llu | restarts %d",
+                             t, engine.inputMeter.peakDb, engine.inputMeter.rmsDb, engine.outputMeter.peakDb,
+                             s.cpuLoad * 100, s.cpuPeak * 100, s.discontinuities, s.overloads, s.overBudget,
+                             s.renderCycles, s.restarts))
+            }
+            print("")
+            print(engine.debugReport())
+            engine.stop()
+            exit(0)
+        }
+        RunLoop.main.run()
+        exit(0)
+    }
+}

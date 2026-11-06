@@ -14,8 +14,12 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/LiveMic"
 cp Support/Info.plist "$APP/Contents/Info.plist"
 
-# Ad-hoc signature (no Apple developer account needed).
-codesign --force --sign - --entitlements Support/LiveMic.entitlements "$APP"
+# Ad-hoc signature (no Apple developer account needed). The explicit designated requirement
+# (bundle identifier instead of the default per-build cdhash) lets macOS keep the microphone
+# permission across rebuilds instead of asking again after every build.
+codesign --force --sign - \
+  -r='designated => identifier "local.livemic.LiveMic"' \
+  --entitlements Support/LiveMic.entitlements "$APP"
 echo "Built $APP"
 
 if [[ "${2:-}" == "--run" ]]; then

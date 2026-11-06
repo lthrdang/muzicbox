@@ -1,0 +1,148 @@
+import AVFoundation
+import AudioToolbox
+import CLiveMicDSP
+
+/// In-process AUv3 effects wrapping the C kernels. The render blocks capture only a raw
+/// pointer to the kernel struct, so nothing is retained/released or allocated on the audio thread.
+enum StageUnits {
+    static let manufacturer = fourCC("LvMc")
+
+    static let inputDescription = AudioComponentDescription(
+        componentType: kAudioUnitType_Effect, componentSubType: fourCC("lmin"),
+        componentManufacturer: manufacturer, componentFlags: 0, componentFlagsMask: 0
+    )
+    static let outputDescription = AudioComponentDescription(
+        componentType: kAudioUnitType_Effect, componentSubType: fourCC("lmou"),
+        componentManufacturer: manufacturer, componentFlags: 0, componentFlagsMask: 0
+    )
+
+    /// Registers the subclasses once per process.
+    static let register: Void = {
+        AUAudioUnit.registerSubclass(InputStageUnit.self, as: inputDescription, name: "LiveMic: Input Stage", version: 1)
+        AUAudioUnit.registerSubclass(OutputStageUnit.self, as: outputDescription, name: "LiveMic: Output Stage", version: 1)
+    }()
+
+    static func fourCC(_ s: String) -> FourCharCode {
+        s.utf8.reduce(0) { ($0 << 8) | FourCharCode($1) }
+    }
+}
+
+/// Shared bus plumbing for both stages.
+public class StageUnitBase: AUAudioUnit {
+    private var inBusArray: AUAudioUnitBusArray!
+    private var outBusArray: AUAudioUnitBusArray!
+
+    public override init(componentDescription: AudioComponentDescription, options: AudioComponentInstantiationOptions = []) throws {
+        try super.init(componentDescription: componentDescription, options: options)
+        let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
+        let inBus = try AUAudioUnitBus(format: format)
+        let outBus = try AUAudioUnitBus(format: format)
+        inBus.maximumChannelCount = AUAudioChannelCount(LM_MAX_CHANNELS)
+        outBus.maximumChannelCount = AUAudioChannelCount(LM_MAX_CHANNELS)
+        inBusArray = AUAudioUnitBusArray(audioUnit: self, busType: .input, busses: [inBus])
+        outBusArray = AUAudioUnitBusArray(audioUnit: self, busType: .output, busses: [outBus])
+        maximumFramesToRender = 4096
+    }
+
+    public override var inputBusses: AUAudioUnitBusArray { inBusArray }
+    public override var outputBusses: AUAudioUnitBusArray { outBusArray }
+    /// Any input channel count → any output channel count.
+    public override var channelCapabilities: [NSNumber]? { [-1, -2] }
+
+    var busShape: (inChannels: UInt32, outChannels: UInt32, sampleRate: Double) {
+        (inputBusses[0].format.channelCount, outputBusses[0].format.channelCount, outputBusses[0].format.sampleRate)
+    }
+
+    static func allocationError() -> NSError {
+        NSError(domain: NSOSStatusErrorDomain, code: Int(kAudioUnitErr_FailedInitialization))
+    }
+}
+
+/// Mic channel select → input gain → input meter; also watches the input timeline for dropouts.
+public final class InputStageUnit: StageUnitBase {
+    let kernel: UnsafeMutablePointer<LMInputStage>
+
+    public override init(componentDescription: AudioComponentDescription, options: AudioComponentInstantiationOptions = []) throws {
+        kernel = .allocate(capacity: 1)
+        lm_input_init(kernel)
+        try super.init(componentDescription: componentDescription, options: options)
+    }
+
+    deinit {
+        lm_input_deallocate(kernel)
+        kernel.deallocate()
+    }
+
+    public override func allocateRenderResources() throws {
+        try super.allocateRenderResources()
+        let shape = busShape
+        guard lm_input_allocate(kernel, shape.inChannels, shape.outChannels, maximumFramesToRender, shape.sampleRate) else {
+            throw Self.allocationError()
+        }
+    }
+
+    public override func deallocateRenderResources() {
+        lm_input_deallocate(kernel)
+        super.deallocateRenderResources()
+    }
+
+    public override var internalRenderBlock: AUInternalRenderBlock {
+        let kernel = self.kernel
+        return { _, timestamp, frameCount, _, outputData, _, pullInputBlock in
+            guard let pull = pullInputBlock else { return kAudioUnitErr_NoConnection }
+            guard let input = lm_input_prepare(kernel, frameCount) else {
+                return kAudioUnitErr_TooManyFramesToProcess
+            }
+            var flags = AudioUnitRenderActionFlags()
+            let status = pull(&flags, timestamp, frameCount, 0, input)
+            if status != noErr { return status }
+            lm_input_process(kernel, input, outputData, frameCount, timestamp)
+            return noErr
+        }
+    }
+}
+
+/// Master volume → mute ramp → safety clamp → output meter; measures chain CPU load.
+public final class OutputStageUnit: StageUnitBase {
+    let kernel: UnsafeMutablePointer<LMOutputStage>
+
+    public override init(componentDescription: AudioComponentDescription, options: AudioComponentInstantiationOptions = []) throws {
+        kernel = .allocate(capacity: 1)
+        lm_output_init(kernel)
+        try super.init(componentDescription: componentDescription, options: options)
+    }
+
+    deinit {
+        lm_output_deallocate(kernel)
+        kernel.deallocate()
+    }
+
+    public override func allocateRenderResources() throws {
+        try super.allocateRenderResources()
+        let shape = busShape
+        guard lm_output_allocate(kernel, shape.inChannels, shape.outChannels, maximumFramesToRender, shape.sampleRate) else {
+            throw Self.allocationError()
+        }
+    }
+
+    public override func deallocateRenderResources() {
+        lm_output_deallocate(kernel)
+        super.deallocateRenderResources()
+    }
+
+    public override var internalRenderBlock: AUInternalRenderBlock {
+        let kernel = self.kernel
+        return { _, timestamp, frameCount, _, outputData, _, pullInputBlock in
+            let start = lm_now()
+            guard let pull = pullInputBlock else { return kAudioUnitErr_NoConnection }
+            guard let input = lm_output_prepare(kernel, frameCount) else {
+                return kAudioUnitErr_TooManyFramesToProcess
+            }
+            var flags = AudioUnitRenderActionFlags()
+            let status = pull(&flags, timestamp, frameCount, 0, input)
+            if status != noErr { return status }
+            lm_output_process(kernel, input, outputData, frameCount, start)
+            return noErr
+        }
+    }
+}

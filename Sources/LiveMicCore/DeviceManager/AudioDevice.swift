@@ -19,7 +19,13 @@ public struct AudioDevice: Identifiable, Hashable, Sendable {
     public let outputLatencyFrames: UInt32
     public let inputSafetyOffset: UInt32
     public let outputSafetyOffset: UInt32
+    public let inputStreamLatency: UInt32
+    public let outputStreamLatency: UInt32
     public let isHidden: Bool
+
+    /// Hardware-side latency in frames for one direction: device latency + safety offset + stream latency.
+    public var inputHardwareLatency: UInt32 { inputLatencyFrames + inputSafetyOffset + inputStreamLatency }
+    public var outputHardwareLatency: UInt32 { outputLatencyFrames + outputSafetyOffset + outputStreamLatency }
 
     public var hasInput: Bool { inputChannels > 0 }
     public var hasOutput: Bool { outputChannels > 0 }
@@ -113,6 +119,8 @@ extension AudioDevice {
             outputLatencyFrames: CA.get(id, CA.address(kAudioDevicePropertyLatency, outScope), as: UInt32.self) ?? 0,
             inputSafetyOffset: CA.get(id, CA.address(kAudioDevicePropertySafetyOffset, inScope), as: UInt32.self) ?? 0,
             outputSafetyOffset: CA.get(id, CA.address(kAudioDevicePropertySafetyOffset, outScope), as: UInt32.self) ?? 0,
+            inputStreamLatency: CA.streamLatency(id, scope: inScope),
+            outputStreamLatency: CA.streamLatency(id, scope: outScope),
             isHidden: hidden
         )
     }

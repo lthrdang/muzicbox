@@ -42,6 +42,31 @@ enum CA {
         }
     }
 
+    /// Writes a fixed-size property. Returns the OSStatus.
+    @discardableResult
+    static func set<T>(_ object: AudioObjectID, _ address: AudioObjectPropertyAddress, _ value: T) -> OSStatus {
+        var a = address
+        return withUnsafePointer(to: value) {
+            AudioObjectSetPropertyData(object, &a, 0, nil, UInt32(MemoryLayout<T>.size), $0)
+        }
+    }
+
+    /// Largest kAudioStreamPropertyLatency among the device's streams in one direction (frames).
+    static func streamLatency(_ device: AudioDeviceID, scope: AudioObjectPropertyScope) -> UInt32 {
+        let streams = getArray(device, address(kAudioDevicePropertyStreams, scope), of: AudioStreamID.self)
+        return streams.compactMap { get($0, address(kAudioStreamPropertyLatency), as: UInt32.self) }.max() ?? 0
+    }
+
+    static func getStringArray(_ object: AudioObjectID, _ address: AudioObjectPropertyAddress) -> [String] {
+        var a = address
+        guard AudioObjectHasProperty(object, &a) else { return [] }
+        var value: Unmanaged<CFArray>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFArray>?>.size)
+        let status = withUnsafeMutablePointer(to: &value) { AudioObjectGetPropertyData(object, &a, 0, nil, &size, $0) }
+        guard status == noErr, let v = value else { return [] }
+        return (v.takeRetainedValue() as? [String]) ?? []
+    }
+
     static func getString(_ object: AudioObjectID, _ address: AudioObjectPropertyAddress) -> String? {
         var a = address
         guard AudioObjectHasProperty(object, &a) else { return nil }

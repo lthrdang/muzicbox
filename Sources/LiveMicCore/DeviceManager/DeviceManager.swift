@@ -61,8 +61,11 @@ public final class DeviceManager {
             CA.address(kAudioHardwarePropertyDevices),
             of: AudioDeviceID.self
         )
-        return ids.compactMap(AudioDevice.load)
+        // Our own private aggregate is an implementation detail — never list it.
+        return ids.compactMap(AudioDevice.load).filter { !$0.uid.hasPrefix(AggregateDevice.uidPrefix) }
     }
+
+    public func device(uid: String?) -> AudioDevice? { devices.first { $0.uid == uid } }
 
     public static func defaultDevice(input: Bool) -> AudioDeviceID {
         let selector = input ? kAudioHardwarePropertyDefaultInputDevice : kAudioHardwarePropertyDefaultOutputDevice
@@ -104,7 +107,7 @@ public final class DeviceManager {
             lines.append("    rate: \(AudioDevice.khz(d.nominalSampleRate)) (supports \(d.sampleRateSummary))")
             let range = d.bufferFrameSizeRange.map { "\($0.lowerBound)–\($0.upperBound)" } ?? "?"
             lines.append("    buffer: \(d.bufferFrameSize) frames (range \(range))")
-            lines.append("    latency in/out: \(d.inputLatencyFrames)/\(d.outputLatencyFrames) frames, safety in/out: \(d.inputSafetyOffset)/\(d.outputSafetyOffset)")
+            lines.append("    latency in/out: \(d.inputLatencyFrames)/\(d.outputLatencyFrames) frames, safety in/out: \(d.inputSafetyOffset)/\(d.outputSafetyOffset), stream in/out: \(d.inputStreamLatency)/\(d.outputStreamLatency)")
         }
         return lines.joined(separator: "\n")
     }
