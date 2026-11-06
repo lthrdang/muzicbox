@@ -106,6 +106,8 @@ Khối 4 trong chuỗi, nằm sau chống hú và trước EQ. Mặc định t�
 - **Dịch cao độ:** delay line với đầu đọc chạy nhanh hoặc chậm theo tỷ lệ cao độ. Khi đầu đọc trôi quá xa, nó nhảy đúng một số nguyên chu kỳ của giọng, có crossfade, nên không lệch pha và không có tiếng click. Độ trễ thêm trung bình **khoảng 3–5 ms**. Bộ dịch cao độ dùng phase vocoder (như AVAudioUnitTimePitch) trễ 40 ms trở lên, không dùng được để hát trực tiếp.
 - Khi bật autotune, độ trễ cả vòng khoảng **15,5 ms** ở buffer 128. Muốn thấp hơn thì dùng buffer 64, khoảng 12,8 ms.
 - Chỉ dùng cho **giọng đơn** (một nốt tại một thời điểm), không dùng cho hợp âm hoặc nhạc nền.
+- **Hard tune (rap):** nhận cao độ dễ hơn (YIN dip 0,25, aperiodicity tới 0,45, mức tối thiểu −60 dBFS). App giữ nguyên phần chỉnh khoảng 80 ms qua phụ âm và hơi thở, ép tốc độ chỉnh = 0, và chống nhảy quãng tám (×2, ×½ so với cao độ vừa nghe trong vòng 100 ms). Nên dùng chung với **Ngũ cung thứ** theo giọng của beat. Chế độ này có thể chỉnh cả hơi thở hoặc tiếng ồn, nên mặc định tắt.
+- Độ trễ của autotune tăng khi giọng trầm: app nhảy theo đúng một chu kỳ giọng, giọng 100 Hz có chu kỳ 10 ms. Giọng nam rap khoảng 100–150 Hz thêm khoảng 5–7 ms.
 - Unit test (`AutotuneTests.swift`): YIN nhận đúng 150/220/440 Hz trong ±5 cent; nốt hát lệch ±35–40 cent được kéo về đúng nốt trong ±8 cent; thang C trưởng không cho ra C♯; độ mạnh 0 hoặc tắt thì không đổi cao độ và không thêm trễ; trễ < 6 ms; không có tiếng click.
 
 ### Chống hú (Phase 3)

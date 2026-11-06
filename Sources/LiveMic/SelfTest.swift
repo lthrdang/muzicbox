@@ -36,7 +36,11 @@ enum SelfTest {
         let presetName = value(after: "--preset") ?? PresetStore.defaultPresetName
         if let p = PresetStore().preset(named: presetName) { engine.settings = p.settings }
         if arguments.contains("--autotune") { engine.settings.autotune.enabled = true }
-        print("preset: \(presetName)\(engine.settings.autotune.enabled ? " + autotune" : "")")
+        if arguments.contains("--hardtune") {
+            engine.settings.autotune.enabled = true
+            engine.settings.autotune.hardTune = true
+        }
+        print("preset: \(presetName)\(engine.settings.autotune.enabled ? " + autotune" : "")\(engine.settings.autotune.hardTune ? " (hard)" : "")")
 
         print("SELFTEST (muted) \(seconds)s — mic permission: \(MicPermission.current)")
         if MicPermission.current != .granted { print("WARNING: no mic permission → input will be silence; engine/clock checks still valid") }

@@ -77,6 +77,9 @@ public struct ChainSettings: Codable, Equatable, Sendable {
         public var retuneMs: Float = 40
         /// Percentage of the correction applied.
         public var amountPercent: Float = 100
+        /// Hard tune for rap/speech: catches rougher voicing, holds the correction through consonants,
+        /// and forces instant retune. May also tune breaths/noise, so it is off by default.
+        public var hardTune = false
     }
 
     public struct EQ: Codable, Equatable, Sendable {

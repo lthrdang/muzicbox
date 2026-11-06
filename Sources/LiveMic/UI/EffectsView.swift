@@ -49,8 +49,15 @@ struct EffectsView: View {
                                 ForEach(TuneScale.allCases) { Text($0.label).tag($0) }
                             }
                         }
+                        Toggle("Hard tune (rap)", isOn: $engine.settings.autotune.hardTune)
+                            .help("Bắt cả giọng nói/khàn/nhỏ, giữ hiệu ứng qua phụ âm, tốc độ chỉnh = 0. Có thể chỉnh cả hơi thở/tiếng ồn.")
                         ParamSlider("Tốc độ chỉnh", value: $engine.settings.autotune.retuneMs, range: 0...400, step: 5, unit: "ms")
                             .help("0 ms = hiệu ứng \"robot\" (T-Pain). 20–80 ms = sửa rõ nhưng tự nhiên. 150+ ms = rất nhẹ.")
+                            .disabled(engine.settings.autotune.hardTune)
+                        if engine.settings.autotune.hardTune && engine.settings.autotune.scale == .chromatic {
+                            Text("Mẹo: chọn Ngũ cung thứ theo giọng của beat để giọng bị bẻ rõ hơn.")
+                                .font(.caption).foregroundStyle(.orange)
+                        }
                         ParamSlider("Độ mạnh", value: $engine.settings.autotune.amountPercent, range: 0...100, step: 1, unit: "%")
                         Text(tunerLine).font(.callout.monospacedDigit())
                         Text("Thêm ~2–5 ms độ trễ khi bật. Hát một nốt rõ (không hợp âm).").font(.caption).foregroundStyle(.secondary)

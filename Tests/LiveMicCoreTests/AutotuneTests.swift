@@ -17,9 +17,10 @@ import Testing
         let input: AVAudioPCMBuffer
         let output: AVAudioPCMBuffer
         var phase = 0.0
-        init(key: Int32 = 0, mask: Int32 = 0xFFF, retuneMs: Float = 0, amount: Float = 1, enabled: Bool = true) {
+        init(key: Int32 = 0, mask: Int32 = 0xFFF, retuneMs: Float = 0, amount: Float = 1, enabled: Bool = true,
+             hard: Bool = false) {
             lm_tune_init(s)
-            lm_tune_set(s, enabled, key, mask, retuneMs, amount)
+            lm_tune_set(s, enabled, key, mask, retuneMs, amount, hard)
             _ = lm_tune_allocate(s, 2, 2, 4096, AutotuneTests.rate)
             let f = AVAudioFormat(standardFormatWithSampleRate: AutotuneTests.rate, channels: 2)!
             input = AVAudioPCMBuffer(pcmFormat: f, frameCapacity: AVAudioFrameCount(block))!
@@ -29,8 +30,15 @@ import Testing
         }
         deinit { lm_tune_deallocate(s); s.deallocate() }
 
+        var noiseState: UInt64 = 99
+        func noise() -> Float {
+            noiseState = noiseState &* 6364136223846793005 &+ 1442695040888963407
+            return Float(Int64(bitPattern: noiseState) >> 11) / Float(1 << 52)
+        }
+
         /// Runs a voice-like tone (fundamental + 4 harmonics) for `seconds`; returns the last second of output.
-        func run(hz: Double, seconds: Double, vibrato: Double = 0) -> [Float] {
+        /// `noise` adds breathiness; `level` scales the tone (0 = silence).
+        func run(hz: Double, seconds: Double, vibrato: Double = 0, noise noiseLevel: Float = 0, level: Double = 0.2) -> [Float] {
             var tail: [Float] = []
             let blocks = Int(seconds * AutotuneTests.rate) / block
             var t = 0.0
@@ -40,8 +48,9 @@ import Testing
                     phase += 2 * .pi * f / AutotuneTests.rate
                     var v = 0.0
                     for h in 1...5 { v += sin(Double(h) * phase) / Double(h) }
-                    input.floatChannelData![0][i] = Float(0.2 * v)
-                    input.floatChannelData![1][i] = Float(0.2 * v)
+                    let x = Float(level * v) + noiseLevel * noise()
+                    input.floatChannelData![0][i] = x
+                    input.floatChannelData![1][i] = x
                     t += 1 / AutotuneTests.rate
                 }
                 lm_tune_process(s, input.audioBufferList, output.mutableAudioBufferList, UInt32(block))
@@ -68,6 +77,58 @@ import Testing
     }
 
     static func cents(_ a: Double, _ b: Double) -> Double { 1200 * log2(a / b) }
+
+    /// Like `pitch(of:)` but tolerant of noise (for measuring breathy signals).
+    static func roughPitch(of x: [Float]) -> Double {
+        var d = [Float](repeating: 0, count: Int(LM_TUNE_TAU_MAX) + 2)
+        var found: [Double] = []
+        var i = 0
+        let need = Int(LM_TUNE_WIN) + Int(LM_TUNE_TAU_MAX) + 1
+        while i + need <= x.count {
+            let hz = x.withUnsafeBufferPointer { lm_yin_ex($0.baseAddress! + i, rate, 140, 1000, 0.3, 0.6, 1e-7, &d) }
+            if hz > 0 { found.append(Double(hz)) }
+            i += 480
+        }
+        return found.isEmpty ? 0 : found.sorted()[found.count / 2]
+    }
+
+    // MARK: Hard tune
+
+    @Test func hardTuneCatchesBreathyVoiceThatNormalModeMisses() {
+        // Husky rap voice: tone at −20 dBFS buried in noise at roughly the same level, 40 cents flat of A3.
+        let sung = Self.midiHz(57 - 0.4)
+        let normal = Rig(mask: Self.chromatic, retuneMs: 0)
+        let outNormal = normal.run(hz: sung, seconds: 2, noise: 0.1, level: 0.06)
+        let hard = Rig(mask: Self.chromatic, retuneMs: 0, hard: true)
+        let outHard = hard.run(hz: sung, seconds: 2, noise: 0.1, level: 0.06)
+        let cNormal = Self.cents(Self.roughPitch(of: outNormal), 220)
+        let cHard = Self.cents(Self.roughPitch(of: outHard), 220)
+        #expect(abs(cHard) < 12, "hard tune should land on A3, got \(cHard)¢")
+        #expect(abs(cNormal) > abs(cHard) + 15, "normal \(cNormal)¢ vs hard \(cHard)¢")
+    }
+
+    @Test func hardTuneHoldsCorrectionThroughConsonantGap() {
+        let sung = Self.midiHz(57 - 0.4)
+        for (hard, expectHeld) in [(false, false), (true, true)] {
+            let rig = Rig(mask: Self.chromatic, retuneMs: 0, hard: hard)
+            _ = rig.run(hz: sung, seconds: 1)
+            _ = rig.run(hz: sung, seconds: 0.05, level: 0)   // 50 ms consonant/silence
+            let cents = lm_tune_correction_cents(rig.s)
+            if expectHeld {
+                // The last window straddles tone + silence, so the held value is ~35–40¢ rather than exactly 40.
+                #expect(cents > 25, "hard tune should hold the correction through the gap, got \(cents)")
+            } else {
+                #expect(abs(cents) < 3, "normal mode releases in gaps, got \(cents)")
+            }
+        }
+    }
+
+    @Test func hardTuneForcesInstantRetune() {
+        // Even with a slow retune setting, hard tune corrects immediately.
+        let rig = Rig(mask: Self.chromatic, retuneMs: 400, hard: true)
+        _ = rig.run(hz: Self.midiHz(57 - 0.4), seconds: 0.3)
+        #expect(abs(lm_tune_correction_cents(rig.s) - 40) < 3)
+    }
 
     @Test func yinFindsVoicePitch() {
         for hz in [150.0, 220.0, 440.0] {

@@ -275,6 +275,7 @@ typedef struct {
     int32_t scaleMask;      // bit i = semitone i above the key is allowed
     float retuneMs;         // 0 = instant ("robot"), larger = more natural
     float amount;           // 0…1 of the correction applied
+    int32_t hard;           // Hard tune (rap): looser voicing, hold across consonants, instant retune
     // Readouts (audio → UI)
     float detectedHz;       // 0 when unvoiced
     float targetMidi;       // −1 when none
@@ -294,6 +295,9 @@ typedef struct {
     float target;           // target MIDI note (−1 none)
     float corrTarget;       // semitones
     float corr;             // smoothed semitones
+    uint32_t holdHops;      // hard mode: hops left to keep the last correction through unvoiced gaps
+    float lastHz;           // last voiced pitch (octave-jump guard)
+    uint32_t sinceVoiced;   // hops since lastHz
     float line[LM_TUNE_LINE];
     uint32_t w;
     float d, dOther, L, xfade, xLen, dMin;
@@ -306,7 +310,7 @@ void lm_tune_deallocate(LMTuneStage *s);
 AudioBufferList *lm_tune_prepare(LMTuneStage *s, uint32_t frames);
 void lm_tune_process(LMTuneStage *s, const AudioBufferList *in, AudioBufferList *out, uint32_t frames);
 
-void lm_tune_set(LMTuneStage *s, bool enabled, int32_t key, int32_t scaleMask, float retuneMs, float amount);
+void lm_tune_set(LMTuneStage *s, bool enabled, int32_t key, int32_t scaleMask, float retuneMs, float amount, bool hard);
 float lm_tune_detected_hz(const LMTuneStage *s);
 float lm_tune_target_midi(const LMTuneStage *s);
 float lm_tune_correction_cents(const LMTuneStage *s);
@@ -315,5 +319,9 @@ float lm_tune_latency(const LMTuneStage *s);
 /// YIN on `count` ≥ LM_TUNE_WIN + tauMax samples at `rate`. Returns frequency (Hz) or 0 if unvoiced.
 /// Exposed for tests.
 float lm_yin(const float *x, double rate, float minHz, float maxHz, float *scratchD);
+/// YIN with explicit voicing rules: dip `threshold`, accept a global minimum up to `maxAperiodicity`,
+/// mean-square level gate `minEnergy`.
+float lm_yin_ex(const float *x, double rate, float minHz, float maxHz, float threshold, float maxAperiodicity,
+                float minEnergy, float *scratchD);
 /// Nearest allowed MIDI note for `midi` (with hysteresis around `current`, −1 = none).
 float lm_tune_snap(float midi, int32_t key, int32_t scaleMask, float current);

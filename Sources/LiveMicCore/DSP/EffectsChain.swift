@@ -102,7 +102,7 @@ final class EffectsChain {
         }
 
         let t = s.autotune
-        lm_tune_set(tuneKernel, t.enabled, Int32(t.key), t.scale.mask, t.retuneMs, t.amountPercent / 100)
+        lm_tune_set(tuneKernel, t.enabled, Int32(t.key), t.scale.mask, t.retuneMs, t.amountPercent / 100, t.hardTune)
 
         eq.bypass = !s.eq.enabled
         eq.bands[0].frequency = s.eq.lowFrequency

@@ -37,6 +37,11 @@ AudioBufferList *lm_tune_prepare(LMTuneStage *s, uint32_t frames) { return lm_in
 // MARK: - YIN
 
 float lm_yin(const float *x, double rate, float minHz, float maxHz, float *d) {
+    return lm_yin_ex(x, rate, minHz, maxHz, 0.15f, 0.25f, 1e-5f, d);
+}
+
+float lm_yin_ex(const float *x, double rate, float minHz, float maxHz, float threshold, float maxAperiodicity,
+                float minEnergy, float *d) {
     const int W = LM_TUNE_WIN;
     int tauMin = (int)(rate / maxHz);
     int tauMax = (int)(rate / minHz);
@@ -46,7 +51,7 @@ float lm_yin(const float *x, double rate, float minHz, float maxHz, float *d) {
     // Level gate: below ~−50 dBFS RMS there is nothing worth tuning.
     float energy = 0.0f;
     for (int j = 0; j < W; j++) energy += x[j] * x[j];
-    if (energy / W < 1e-5f) return 0.0f;
+    if (energy / W < minEnergy) return 0.0f;
 
     // Difference function + cumulative mean normalisation.
     d[0] = 1.0f;
@@ -63,7 +68,6 @@ float lm_yin(const float *x, double rate, float minHz, float maxHz, float *d) {
 
     // First dip under the absolute threshold, then walk down to its local minimum.
     int best = -1;
-    const float threshold = 0.15f;
     for (int tau = tauMin; tau < tauMax; tau++) {
         if (d[tau] < threshold) {
             while (tau + 1 < tauMax && d[tau + 1] < d[tau]) tau++;
@@ -75,7 +79,7 @@ float lm_yin(const float *x, double rate, float minHz, float maxHz, float *d) {
         // No clear dip: accept the global minimum only if it is reasonably periodic.
         float m = 1e9f;
         for (int tau = tauMin; tau < tauMax; tau++) if (d[tau] < m) { m = d[tau]; best = tau; }
-        if (m > 0.25f) return 0.0f;
+        if (m > maxAperiodicity) return 0.0f;
     }
     // Parabolic interpolation for sub-sample period.
     float t = (float)best;
@@ -138,14 +142,31 @@ static inline float jump_size(const LMTuneStage *s) {
     return L > maxL ? s->period * floorf(maxL / s->period) : L;
 }
 
-static void analyze(LMTuneStage *s, int32_t key, int32_t mask, float amount) {
+static void analyze(LMTuneStage *s, int32_t key, int32_t mask, float amount, bool hard) {
     const unsigned m = LM_TUNE_DEC_SIZE - 1;
     const int need = LM_TUNE_WIN + LM_TUNE_TAU_MAX + 1;
     uint32_t start = s->decPos - (uint32_t)need;
     for (int j = 0; j < need; j++) s->yinScratch[j] = s->dec[(start + (uint32_t)j) & m];
     double decRate = s->sampleRate / 2.0;
-    float hz = lm_yin(s->yinScratch, decRate, 70.0f, 1000.0f, s->yinD);
+    // Hard tune accepts rougher, quieter voicing (rap/speech): dip 0.25, aperiodicity ≤ 0.45, level −60 dBFS.
+    float hz = hard ? lm_yin_ex(s->yinScratch, decRate, 70.0f, 1000.0f, 0.25f, 0.45f, 1e-6f, s->yinD)
+                    : lm_yin(s->yinScratch, decRate, 70.0f, 1000.0f, s->yinD);
+    if (s->sinceVoiced < 1000000) s->sinceVoiced++;
+    if (hz > 0.0f && hard && s->lastHz > 0.0f && s->sinceVoiced <= 20) {
+        // Looser voicing makes octave errors likelier: a sudden ×2 / ×½ jump from a pitch heard within
+        // the last ~100 ms is folded back to that octave.
+        float oct = log2f(hz / s->lastHz);
+        float r = roundf(oct);
+        if (r != 0.0f && fabsf(oct - r) < 0.08f) hz /= exp2f(r);
+    }
+    if (hz > 0.0f) { s->lastHz = hz; s->sinceVoiced = 0; }
     lm_store_f(&s->detectedHz, hz);
+    if (hz <= 0.0f && hard && s->holdHops > 0) {
+        // Hard tune: keep the last note's correction through short consonants/breaths so the effect
+        // stays locked instead of flickering back to the natural pitch between syllables.
+        s->holdHops--;
+        return;
+    }
     if (hz <= 0.0f) {
         s->period = 0.0f;
         s->target = -1.0f;
@@ -161,6 +182,7 @@ static void analyze(LMTuneStage *s, int32_t key, int32_t mask, float amount) {
     if (c > 3.0f) c = 3.0f;
     if (c < -3.0f) c = -3.0f;
     s->corrTarget = c;
+    s->holdHops = (uint32_t)(0.080 * s->sampleRate / 256.0);  // ~80 ms
 }
 
 // MARK: - Process
@@ -177,7 +199,8 @@ void lm_tune_process(LMTuneStage *s, const AudioBufferList *in, AudioBufferList 
     const bool enabled = lm_load_i32(&s->enabled) != 0;
     const int32_t key = lm_load_i32(&s->key), mask = lm_load_i32(&s->scaleMask);
     const float amount = fminf(1.0f, fmaxf(0.0f, lm_load_f(&s->amount)));
-    const float retune = lm_load_f(&s->retuneMs);
+    const bool hard = lm_load_i32(&s->hard) != 0;
+    const float retune = hard ? 0.0f : lm_load_f(&s->retuneMs);
     const float sr = (float)s->sampleRate;
     const float coef = retune <= 0.5f ? 1.0f : 1.0f - expf(-1.0f / (retune * 0.001f * sr));
     const float wetStep = 1.0f / (0.010f * sr);
@@ -208,7 +231,7 @@ void lm_tune_process(LMTuneStage *s, const AudioBufferList *in, AudioBufferList 
             s->decPos++;
             if (++s->sinceHop >= 128) {
                 s->sinceHop = 0;
-                if (s->decPos >= (uint32_t)(LM_TUNE_WIN + LM_TUNE_TAU_MAX + 1)) analyze(s, key, mask, amount);
+                if (s->decPos >= (uint32_t)(LM_TUNE_WIN + LM_TUNE_TAU_MAX + 1)) analyze(s, key, mask, amount, hard);
             }
         }
         s->decPhase ^= 1;
@@ -257,7 +280,8 @@ void lm_tune_process(LMTuneStage *s, const AudioBufferList *in, AudioBufferList 
     lm_store_f(&s->latencySeconds, (s->dMin + 0.5f * s->L) / sr);
 }
 
-void lm_tune_set(LMTuneStage *s, bool enabled, int32_t key, int32_t scaleMask, float retuneMs, float amount) {
+void lm_tune_set(LMTuneStage *s, bool enabled, int32_t key, int32_t scaleMask, float retuneMs, float amount, bool hard) {
+    lm_store_i32(&s->hard, hard ? 1 : 0);
     lm_store_i32(&s->key, ((key % 12) + 12) % 12);
     lm_store_i32(&s->scaleMask, scaleMask & 0xFFF);
     lm_store_f(&s->retuneMs, retuneMs);
