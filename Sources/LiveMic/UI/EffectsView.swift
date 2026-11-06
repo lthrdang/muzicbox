@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 /// Preset bar + one card per block, in signal order.
 struct EffectsView: View {
     @Environment(AudioEngineManager.self) private var engine
+    @Environment(AppModel.self) private var model
 
     var body: some View {
         @Bindable var engine = engine
@@ -26,7 +27,17 @@ struct EffectsView: View {
                         ParamSlider("Mức giảm khi đóng", value: $engine.settings.gate.rangeDb, range: -60...(-6), step: 1, unit: "dB")
                         ParamSlider("Release", value: $engine.settings.gate.releaseMs, range: 50...1000, step: 10, unit: "ms")
                     }
-                    Block(title: "3. Chống hú", enabled: .constant(false), placeholder: "Có ở Phase 3") {}
+                    Block(title: "3. Chống hú", enabled: $engine.settings.feedback.enabled,
+                          badge: engine.isLearning ? ("ĐANG HỌC", .red) : nil) {
+                        let notches = engine.feedback.notches
+                        let fixed = notches.filter(\.isFixed).count
+                        Text("\(fixed) notch cố định • \(notches.count - fixed) notch động")
+                            .font(.callout.monospacedDigit())
+                        Text("Preset hiện có \(engine.settings.notches.count) notch cố định đã lưu")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Button("Mở phổ & Ring out →") { model.selectedTab = "feedback" }
+                            .controlSize(.small).focusable(false)
+                    }
                     Block(title: "4. EQ 3 band", enabled: $engine.settings.eq.enabled) {
                         ParamSlider("Low shelf", value: $engine.settings.eq.lowGainDb, range: -12...12, step: 0.5, unit: "dB", signed: true)
                         ParamSlider("  tần số", value: $engine.settings.eq.lowFrequency, range: 60...500, step: 1, unit: "Hz", log: true)

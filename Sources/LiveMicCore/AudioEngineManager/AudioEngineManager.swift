@@ -129,6 +129,15 @@ public final class AudioEngineManager {
     public private(set) var outputMeter = MeterReading.silent
     public private(set) var stats = EngineStats()
     public private(set) var dynamics = DynamicsReadout.idle
+    public private(set) var feedback = FeedbackSnapshot.empty
+
+    /// "Ring out / Learn": notches placed while on become fixed (saved with the preset).
+    public var isLearning = false {
+        didSet {
+            effects?.suppressor?.setLearning(isLearning)
+            if isLearning != oldValue { record(isLearning ? "Ring out: BẮT ĐẦU học" : "Ring out: dừng học (\(settings.notches.count) notch cố định)") }
+        }
+    }
     public private(set) var session: SessionInfo?
     public private(set) var log: [String] = []
     public private(set) var runningSince: Date?
@@ -184,6 +193,7 @@ public final class AudioEngineManager {
     }
 
     public func stop() {
+        isLearning = false
         restartTask?.cancel()
         generation += 1
         teardown()
@@ -286,6 +296,7 @@ public final class AudioEngineManager {
             pushParameters()
 
             // mic → input stage → HPF/gate → EQ → comp → delay → reverb → limiter → output stage → mixer
+            // (HPF/gate → feedback suppressor → EQ → …, see EffectsChain.nodes)
             let chain: [AVAudioNode] = [inAV] + fx.nodes + [outAV]
             chain.forEach(engine.attach)
             engine.connect(engine.inputNode, to: inAV, format: micFormat)
@@ -298,6 +309,9 @@ public final class AudioEngineManager {
             engine.prepare()
             try engine.start()
             try hardware.start()
+            fx.startAnalysis(sampleRate: rate, settings: settings, learning: isLearning) { [weak self] snap in
+                DispatchQueue.main.async { self?.receive(snap) }
+            }
 
             activeInputUID = input.uid
             activeOutputUID = output.uid
@@ -328,6 +342,7 @@ public final class AudioEngineManager {
         carried = currentStats()
         overloads = 0
         removeDeviceListeners()
+        effects?.stopAnalysis()  // detector thread off before its kernel can be freed
         hardware?.dispose()  // stop the hardware callback before tearing down the engine
         hardware = nil
         engine?.stop()
@@ -336,6 +351,7 @@ public final class AudioEngineManager {
         outputUnit = nil
         effects = nil
         dynamics = .idle
+        feedback = .empty
         aggregate?.destroy()
         aggregate = nil
         ioDevice = AudioDeviceID(kAudioObjectUnknown)
@@ -506,6 +522,33 @@ public final class AudioEngineManager {
             self.carried.restarts += 1
             self.teardown()
             await self.startEngine()
+        }
+    }
+
+    // MARK: - Feedback suppressor
+
+    private func receive(_ snap: FeedbackSnapshot) {
+        guard let fx = effects else { return }
+        feedback = snap
+        // Learned fixed notches flow back into the settings (→ saved with the preset), but only when
+        // the snapshot reflects the latest set we sent — otherwise a stale snapshot could undo a preset load.
+        if snap.fixedGeneration == fx.currentFixedGeneration, snap.fixed != settings.notches {
+            settings.notches = snap.fixed
+        }
+    }
+
+    /// Clears live notches; with `includeFixed`, the learned fixed notches too.
+    public func resetNotches(includeFixed: Bool) {
+        effects?.suppressor?.reset(includeFixed: includeFixed)
+        if includeFixed { settings.notches = [] }
+        record(includeFixed ? "Reset tất cả notch" : "Reset notch động")
+    }
+
+    public func removeNotch(slot: Int) {
+        if let n = feedback.notches.first(where: { $0.slot == slot }), n.isFixed {
+            settings.notches.removeAll { $0.frequency == n.frequency }
+        } else {
+            effects?.suppressor?.remove(slot: slot)
         }
     }
 

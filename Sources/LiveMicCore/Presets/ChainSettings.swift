@@ -7,7 +7,8 @@ public struct ChainSettings: Codable, Equatable, Sendable {
     public var inputGainDb: Float = 0
     public var highPass = HighPass()
     public var gate = Gate()
-    /// Fixed notches learned by "Ring out" (Phase 3). Stored with the preset.
+    public var feedback = Feedback()
+    /// Fixed notches learned by "Ring out". Stored with the preset.
     public var notches: [FixedNotch] = []
     public var eq = EQ()
     public var compressor = Compressor()
@@ -33,6 +34,34 @@ public struct ChainSettings: Codable, Equatable, Sendable {
         public var frequency: Float
         public var depthDb: Float
         public var q: Float
+
+        public init(frequency: Float, depthDb: Float, q: Float) {
+            self.frequency = frequency
+            self.depthDb = depthDb
+            self.q = q
+        }
+    }
+
+    /// Feedback suppressor detection + notch parameters.
+    public struct Feedback: Codable, Equatable, Sendable {
+        public var enabled = true
+        /// Peak must stand this far above the surrounding spectrum.
+        public var paprDb: Float = 15
+        /// …continuously for this long.
+        public var persistenceMs: Float = 300
+        /// …with its frequency moving less than this (voice vibrato moves more).
+        public var stabilityHz: Float = 4
+        /// Reject peaks that sit in a harmonic series (singing/speech).
+        public var rejectHarmonics = true
+        /// Ignore peaks quieter than this (dBFS).
+        public var minLevelDb: Float = -60
+        public var q: Float = 30
+        public var stepDb: Float = 3
+        public var maxDepthDb: Float = 18
+        /// Live notches start releasing after this long without feedback.
+        public var liveReleaseSeconds: Float = 15
+
+        public init() {}
     }
 
     public struct EQ: Codable, Equatable, Sendable {

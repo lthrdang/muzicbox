@@ -2,7 +2,7 @@
 
 App macOS đưa giọng từ mic ra loa theo thời gian thực, có hiệu ứng và chống hú. Đặc tả đầy đủ ở [SPEC.md](SPEC.md).
 
-**Trạng thái:** Phase 2: High-pass, noise gate, EQ 3 band, compressor, delay, reverb, limiter (mỗi khối có bypass) và preset JSON.
+**Trạng thái:** Phase 3: spectrum analyzer, chống hú (12 notch tự động), Ring out / Learn. Hoàn thành trên nền Phase 2 (chuỗi hiệu ứng, preset).
 
 ## Yêu cầu
 
@@ -74,11 +74,12 @@ Sources/
     AudioEngineManager/   # AudioEngineManager, AggregateDevice, HardwareIO (AUHAL)
     DSP/                  # AUv3 in-process bọc kernel C + EffectsChain (các AU của Apple)
     Presets/              # ChainSettings (Codable, đọc JSON dễ dãi), PresetStore
-    (Phase 3+) FeedbackSuppressor/
+    FeedbackSuppressor/   # FeedbackDetector (FFT vDSP), NotchBank (logic notch), FeedbackSuppressor (thread)
   CLiveMicDSP/            # code chạy trên audio thread: C/ObjC, không cấp phát, không khoá
     stages.c              # input gain/meter, master/mute/clamp/meter
     clean.c               # high-pass 24 dB/oct + noise gate
     compressor.c          # compressor feed-forward, không có look-ahead
+    feedback.c            # 12 notch biquad + ring buffer lấy mẫu cho bộ phát hiện
     io.m                  # AUHAL render callback → AVAudioEngine manual rendering
   LiveMic/                # app SwiftUI
     LiveMicMain.swift     # entry point (+ cờ --list-devices)
@@ -94,10 +95,40 @@ Tests/LiveMicCoreTests/
 
 ## Ghi chú kỹ thuật
 
+### Chống hú (Phase 3)
+
+```
+audio thread:  HPF/Gate → [FeedbackStage: 12 notch biquad] → EQ → …
+                              │ ghi tín hiệu vào (sau HPF) vào ring buffer lock-free
+detector thread (5 ms/lần):   ▼
+               FFT 4096, hop 512, Hann (vDSP) → tìm đỉnh → theo dõi theo thời gian
+               → NotchBank quyết định → ghi độ sâu notch (atomic) → audio thread ramp 3 dB/30 ms
+```
+
+Một đỉnh chỉ bị coi là hú khi thoả **tất cả** điều kiện sau. Mỗi ngưỡng đều chỉnh được ở tab "Phổ & chống hú".
+1. Cao hơn trung bình phổ xung quanh (±4…40 bin) ≥ **PAPR** (mặc định 15 dB).
+2. Tồn tại liên tục ≥ **300 ms**.
+3. Tần số dao động ≤ **4 Hz** trong khoảng đó. Tần số được tính chính xác dưới 1 bin bằng nội suy parabol. Giọng có vibrato ±5 Hz dao động khoảng 10 Hz nên không bị cắt.
+4. **Không nằm trong chuỗi hài.** App tìm đỉnh rõ ở 2×, 3×, ½, ⅓ tần số, sai lệch ≤ 1,5 % và không nhỏ hơn quá 20 dB. Giọng hát luôn có hài, tiếng hú thường chỉ có một tần số.
+5. Biên độ đang **tăng hoặc giữ** (không đang tắt dần).
+
+Notch:
+- Tối đa 12 notch, Q 30. Mỗi lần phát hiện cắt sâu thêm **−3 dB**, tối đa **−18 dB**. Hai lần cắt cùng một tần số cách nhau ít nhất khoảng 85 ms.
+- **Notch động** (màu cam) tự nhả +3 dB mỗi 2 s, sau 15 s không còn hú.
+- **Notch cố định** (màu tím) do Ring out tạo ra. Notch này không tự nhả và được lưu trong preset (`notches`).
+- **Ring out / Learn:** bấm nút, tăng Master từ từ. Mỗi lần hú, app đặt một notch cố định. Bấm DỪNG HỌC, rồi lưu preset.
+
+Unit test dùng tín hiệu tổng hợp (`Tests/LiveMicCoreTests/FeedbackTests.swift`):
+- sine tăng dần ở 315 Hz / 1,23 kHz / 4,2 kHz → phải có notch trong phạm vi ±3 Hz;
+- giọng giả (8 hài, vibrato ±5 Hz) ở 110/220/330 Hz trong 2 s → không có notch;
+- nốt hát đứng yên, không vibrato → không có notch (nhờ kiểm tra chuỗi hài);
+- tiếng ồn trắng 3 s → không có notch;
+- **vòng lặp kín**: mô phỏng một phòng hú ở 2 kHz (trễ 5 ms, loop gain > 1). App phải đặt notch gần 2 kHz và dập được tiếng hú.
+
 ### Chuỗi hiệu ứng (Phase 2)
 
 ```
-InputStage → HPF+Gate (C) → [Chống hú: Phase 3] → EQ (AVAudioUnitEQ) → Compressor
+InputStage → HPF+Gate (C) → Chống hú (C, 12 notch) → EQ (AVAudioUnitEQ) → Compressor
 → [Plugin AU: Phase 4] → Delay (AVAudioUnitDelay) → Reverb (AVAudioUnitReverb)
 → Limiter (AU PeakLimiter, luôn bật) → OutputStage (master, mute)
 ```

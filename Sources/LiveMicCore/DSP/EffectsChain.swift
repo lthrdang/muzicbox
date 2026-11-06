@@ -19,6 +19,10 @@ public struct DynamicsReadout: Equatable, Sendable {
 final class EffectsChain {
     let clean: AVAudioUnit
     let cleanKernel: UnsafeMutablePointer<LMCleanStage>
+    let feedbackUnit: AVAudioUnit
+    let feedbackKernel: UnsafeMutablePointer<LMFSStage>
+    private(set) var suppressor: FeedbackSuppressor?
+    private var fixedGeneration = 0
     let eq = AVAudioUnitEQ(numberOfBands: 3)
     let liveComp: AVAudioUnit
     let compKernel: UnsafeMutablePointer<LMCompStage>
@@ -30,12 +34,15 @@ final class EffectsChain {
 
     /// Signal order.
     /// Both compressors sit in the chain; the one not selected is bypassed.
-    var nodes: [AVAudioUnit] { [clean, eq, liveComp, compressor, delay, reverb, limiter] }
+    var nodes: [AVAudioUnit] { [clean, feedbackUnit, eq, liveComp, compressor, delay, reverb, limiter] }
 
     private init(clean: AVAudioUnit, kernel: UnsafeMutablePointer<LMCleanStage>,
+                 feedback: AVAudioUnit, feedbackKernel: UnsafeMutablePointer<LMFSStage>,
                  comp: AVAudioUnit, compKernel: UnsafeMutablePointer<LMCompStage>) {
         self.clean = clean
         cleanKernel = kernel
+        feedbackUnit = feedback
+        self.feedbackKernel = feedbackKernel
         liveComp = comp
         self.compKernel = compKernel
         eq.bands[0].filterType = .lowShelf
@@ -51,11 +58,14 @@ final class EffectsChain {
 
     static func make() async throws -> EffectsChain {
         let cleanAV = try await AVAudioUnit.instantiate(with: StageUnits.cleanDescription, options: [])
+        let fsAV = try await AVAudioUnit.instantiate(with: StageUnits.feedbackDescription, options: [])
         let compAV = try await AVAudioUnit.instantiate(with: StageUnits.compDescription, options: [])
-        guard let unit = cleanAV.auAudioUnit as? CleanStageUnit, let comp = compAV.auAudioUnit as? CompStageUnit else {
-            throw AudioEngineManager.Failure("Không nạp được khối High-pass/Gate/Compressor.")
+        guard let unit = cleanAV.auAudioUnit as? CleanStageUnit, let comp = compAV.auAudioUnit as? CompStageUnit,
+              let fs = fsAV.auAudioUnit as? FeedbackStageUnit else {
+            throw AudioEngineManager.Failure("Không nạp được khối High-pass/Gate/Chống hú/Compressor.")
         }
-        return EffectsChain(clean: cleanAV, kernel: unit.kernel, comp: compAV, compKernel: comp.kernel)
+        return EffectsChain(clean: cleanAV, kernel: unit.kernel, feedback: fsAV, feedbackKernel: fs.kernel,
+                            comp: compAV, compKernel: comp.kernel)
     }
 
     static func appleEffect(_ subType: OSType) -> AudioComponentDescription {
@@ -71,6 +81,15 @@ final class EffectsChain {
 
         lm_clean_set_hpf(cleanKernel, s.highPass.enabled, s.highPass.frequency)
         lm_clean_set_gate(cleanKernel, s.gate.enabled, s.gate.thresholdDb, s.gate.rangeDb, s.gate.releaseMs)
+
+        lm_fs_set_enabled(feedbackKernel, s.feedback.enabled)
+        if let suppressor {
+            suppressor.setParams(s.feedback)
+            if previous?.notches != s.notches {
+                fixedGeneration += 1
+                suppressor.setFixed(s.notches, generation: fixedGeneration)
+            }
+        }
 
         eq.bypass = !s.eq.enabled
         eq.bands[0].frequency = s.eq.lowFrequency
@@ -109,6 +128,27 @@ final class EffectsChain {
         setParam(limiter, kLimiterParam_DecayTime, s.limiter.releaseMs / 1000)
     }
 
+    /// Starts the detector thread (after the engine has allocated the stage at `sampleRate`).
+    func startAnalysis(sampleRate: Double, settings: ChainSettings, learning: Bool,
+                       onSnapshot: @escaping @Sendable (FeedbackSnapshot) -> Void) {
+        stopAnalysis()
+        fixedGeneration += 1
+        let fs = FeedbackSuppressor(kernel: feedbackKernel, sampleRate: sampleRate, params: settings.feedback,
+                                    fixed: settings.notches, fixedGeneration: fixedGeneration, onSnapshot: onSnapshot)
+        fs.setLearning(learning)
+        fs.start()
+        suppressor = fs
+    }
+
+    /// Synchronous; must run before the chain's audio units are released.
+    func stopAnalysis() {
+        suppressor?.stop()
+        suppressor = nil
+    }
+
+    /// Generation of the last fixed-notch set handed to the detector.
+    var currentFixedGeneration: Int { fixedGeneration }
+
     func readout() -> DynamicsReadout {
         var r = DynamicsReadout()
         r.gateOpen = lm_clean_gate_open(cleanKernel)
@@ -131,7 +171,7 @@ final class EffectsChain {
     }
 
     var latencyBreakdown: String {
-        let names = ["HPF/Gate", "EQ", "Comp LiveMic", "Comp Apple", "Delay", "Reverb", "Limiter"]
+        let names = ["HPF/Gate", "Chống hú", "EQ", "Comp LiveMic", "Comp Apple", "Delay", "Reverb", "Limiter"]
         return zip(names, nodes).map { name, node in
             String(format: "%@ %.2f ms%@", name, node.auAudioUnit.latency * 1000,
                    node.auAudioUnit.shouldBypassEffect ? " (bypass)" : "")

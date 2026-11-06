@@ -200,3 +200,59 @@ void lm_comp_set(LMCompStage *s, bool enabled, float thresholdDb, float ratio, f
 float lm_comp_reduction_db(const LMCompStage *s);
 /// Static gain computer (dB of gain reduction for an input level). Exposed for tests.
 float lm_comp_gain_db(float levelDb, float thresholdDb, float ratio, float kneeDb);
+
+// MARK: - Feedback suppressor stage: 12 notch filters + analysis tap
+//
+// Audio thread: applies up to 12 peaking-cut biquads (gain ramps smoothly toward each slot's target)
+// and copies its INPUT (post high-pass) into a lock-free single-producer ring for the detector.
+// Detector thread (non-real-time): reads the ring, runs the FFT, and writes slot targets.
+
+#define LM_FS_SLOTS 12
+#define LM_FS_RING 32768   // power of two, ~0.68 s at 48 kHz
+
+typedef struct {
+    float freq;
+    float targetDb;        // ≤ 0; 0 = inactive once the ramp reaches it
+    float q;
+    int32_t assignment;    // bumped (release) whenever the slot gets a new frequency
+} LMNotchSlot;
+
+typedef struct {
+    // Control (detector/UI → audio)
+    int32_t enabled;
+    LMNotchSlot slots[LM_FS_SLOTS];
+    // Audio-thread state
+    double sampleRate;
+    int32_t seenAssignment[LM_FS_SLOTS];
+    float freq[LM_FS_SLOTS], q[LM_FS_SLOTS], currentDb[LM_FS_SLOTS], coefDb[LM_FS_SLOTS];
+    LMBiquadCoefs coefs[LM_FS_SLOTS];
+    float z1[LM_FS_SLOTS][2], z2[LM_FS_SLOTS][2];
+    LMInBuffer in;
+    // Readout (audio → UI)
+    float currentDbOut[LM_FS_SLOTS];
+    // Analysis ring (audio writes, detector reads)
+    uint64_t writePos;     // total frames written (release/acquire)
+    float ring[LM_FS_RING];
+} LMFSStage;
+
+void lm_fs_init(LMFSStage *s);
+bool lm_fs_allocate(LMFSStage *s, uint32_t inChannels, uint32_t outChannels, uint32_t maxFrames, double sampleRate);
+void lm_fs_deallocate(LMFSStage *s);
+AudioBufferList *lm_fs_prepare(LMFSStage *s, uint32_t frames);
+void lm_fs_process(LMFSStage *s, const AudioBufferList *in, AudioBufferList *out, uint32_t frames);
+
+// Control side (any non-RT thread).
+void lm_fs_set_enabled(LMFSStage *s, bool enabled);
+/// Gives `slot` a new notch (filter state restarts from 0 dB and ramps to targetDb).
+void lm_fs_assign(LMFSStage *s, int32_t slot, float freq, float targetDb, float q);
+/// Changes only the depth of an existing notch (smooth ramp, filter state kept).
+void lm_fs_set_target(LMFSStage *s, int32_t slot, float targetDb);
+float lm_fs_current_db(const LMFSStage *s, int32_t slot);
+
+// Analysis ring (detector thread).
+uint64_t lm_fs_write_pos(const LMFSStage *s);
+/// Copies `count` frames starting at absolute position `from` (caller keeps from ≥ writePos − LM_FS_RING).
+void lm_fs_read(const LMFSStage *s, uint64_t from, float *dst, uint32_t count);
+
+/// RBJ peaking EQ biquad. Exposed for tests.
+LMBiquadCoefs lm_biquad_peaking(double sampleRate, double freq, double q, double gainDb);

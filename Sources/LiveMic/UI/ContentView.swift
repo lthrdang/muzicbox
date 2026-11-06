@@ -20,6 +20,9 @@ struct ContentView: View {
                 EffectsView()
                     .tabItem { Text("Hiệu ứng") }
                     .tag("effects")
+                FeedbackView()
+                    .tabItem { Text("Phổ & chống hú") }
+                    .tag("feedback")
                 DebugView()
                     .padding(8)
                     .tabItem { Text("Debug") }
@@ -42,7 +45,7 @@ private struct HeaderView: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
             Text("LiveMic").font(.largeTitle.bold())
-            Text("Phase 2 — hiệu ứng & preset").foregroundStyle(.secondary)
+            Text("Phase 3 — phổ & chống hú").foregroundStyle(.secondary)
             Text("Space: mute • Esc: mute ngay").font(.caption).foregroundStyle(.secondary).padding(.leading, 8)
             Spacer()
             statusPill

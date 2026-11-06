@@ -53,11 +53,12 @@ enum SelfTest {
                 try? await Task.sleep(for: .seconds(1))
                 engine.isMuted = true  // belt and braces
                 let s = engine.stats
-                print(String(format: "t=%3ds in pk %6.1f rms %6.1f | out pk %6.1f | gate %@ comp GR %5.1f | cpu %5.2f%% pk %5.2f%% | disc %llu ovl %llu over %llu io-err %llu | cycles %llu | restarts %d",
+                print(String(format: "t=%3ds in pk %6.1f rms %6.1f | out pk %6.1f | gate %@ comp GR %5.1f | cpu %5.2f%% pk %5.2f%% | disc %llu ovl %llu over %llu io-err %llu | cycles %llu | restarts %d | fs: %d notch, %d det, spectrum max %.0f dB @ %.0f Hz",
                              t, engine.inputMeter.peakDb, engine.inputMeter.rmsDb, engine.outputMeter.peakDb,
                              engine.dynamics.gateOpen ? "open  " : "closed", engine.dynamics.compressorReductionDb,
                              s.cpuLoad * 100, s.cpuPeak * 100, s.discontinuities, s.overloads, s.overBudget, s.ioErrors,
-                             s.renderCycles, s.restarts))
+                             s.renderCycles, s.restarts, engine.feedback.notches.count, engine.feedback.detections,
+                             engine.feedback.spectrum.max() ?? -120, Self.peakHz(engine.feedback.spectrum)))
             }
             print("")
             print(engine.debugReport())
@@ -66,5 +67,10 @@ enum SelfTest {
         }
         RunLoop.main.run()
         exit(0)
+    }
+
+    static func peakHz(_ s: [Float]) -> Double {
+        guard let i = s.indices.max(by: { s[$0] < s[$1] }) else { return 0 }
+        return FeedbackSnapshot.frequency(ofPoint: i)
     }
 }
