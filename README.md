@@ -89,6 +89,20 @@ Trộn nhạc nền / video (Spotify, YouTube trên Chrome/Safari, Apple Music�
 - Đổi nguồn khi đang chạy sẽ khởi động lại engine (~1,5 s mất tiếng).
 - Trình duyệt phát tiếng qua tiến trình phụ: Chrome = "Google Chrome" (helper), Safari = "Safari / WebKit".
 
+## EQ kiểu Yamaha (PEQ 4 band) — kênh mic và bus MAIN
+
+- **CH 1 (mic)** và **MAIN** đều dùng PEQ 4 band bố trí như EQ trên console số Yamaha (CL/QL/Rivage, TF): **LOW / LOW-MID / HIGH-MID / HIGH**, mặc định **125 Hz / 1 kHz / 4 kHz / 10 kHz**.
+- Tần số 20 Hz–20 kHz theo **bước 1/12 octave** (dãy số ưu tiên ISO R40: …, 100, 106, 112, 118, 125, 132, 140, …), gain **±18 dB** bước 0,1 dB, **Q 0.10–16**.
+- LOW: **SHELF / PEAK / HPF**; HIGH: **SHELF / PEAK / LPF**; LOW-MID và HIGH-MID: PEAK.
+- Kéo điểm trên đồ thị (ngang = tần số, dọc = gain) hoặc vặn núm FREQ/GAIN/Q. Có trên cả Mac và web.
+- **MAIN EQ** nằm trên tổng mix (mic + app), trước limiter — cấp cho cả loa chính và sub (giống sub lấy từ matrix sau EQ stereo bus). Là thiết lập hệ thống: không nằm trong preset, được nhớ giữa các lần mở app.
+- Preset cũ (EQ 3 band) tự chuyển sang 4 band khi nạp: low shelf → LOW, mid → LOW-MID (< 1,5 kHz) hoặc HIGH-MID, high shelf → HIGH; đáp tuyến giữ gần như nguyên.
+
+## Mute đầu ra
+
+- **MUTE ALL** (Space): tắt tất cả (loa chính + sub). **PANIC** (Esc): như MUTE ALL, ngay lập tức.
+- **MAIN OUT**: chỉ tắt loa chính (sub vẫn chạy). **SUB OUT**: chỉ tắt sub (loa chính vẫn chạy). Đều có ramp 5–10 ms, không lách tách.
+
 ## SUB — ngõ ra loa sub riêng
 
 - Strip **SUB** (Mac và web): chọn **thiết bị ra cho sub** (bất kỳ thiết bị ra nào khác ngõ ra chính, ví dụ "USB Audio Device"), ON, Ø (đảo pha), MUTE, fader level + meter. Trang **SUB** có đồ thị đáp tuyến và đủ tham số.

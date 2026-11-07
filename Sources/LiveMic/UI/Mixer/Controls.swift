@@ -50,6 +50,8 @@ struct Knob: View {
     var color: Color = .white
     var size: CGFloat = 38
     var format: ((Float) -> String)?
+    /// Custom quantization (e.g. the 1/12-octave frequency grid); replaces `step`.
+    var snap: ((Float) -> Float)?
 
     private var id: String { "knob.\(label).\(unit).\(range)" }
 
@@ -106,7 +108,7 @@ struct Knob: View {
     private func set(position p: Float) {
         var v = log ? exp2(log2(range.lowerBound) + p * (log2(range.upperBound) - log2(range.lowerBound)))
                     : range.lowerBound + p * (range.upperBound - range.lowerBound)
-        if step > 0 { v = (v / step).rounded() * step }
+        if let snap { v = snap(v) } else if step > 0 { v = (v / step).rounded() * step }
         value = min(range.upperBound, max(range.lowerBound, v))
     }
 
@@ -126,6 +128,14 @@ enum Fmt {
         case ":1": return String(format: "%.1f:1", v)
         default: return String(format: "%.1f%@", v, unit)
         }
+    }
+
+    /// Frequency the way Yamaha consoles show it: 3 significant figures (e.g. 125, 1.00k, 10.0k).
+    static func peqHz(_ f: Float) -> String {
+        if f >= 10_000 { return String(format: "%.1fk", f / 1000) }
+        if f >= 1000 { return String(format: "%.2fk", f / 1000) }
+        if f >= 100 { return String(format: "%.0f", f) }
+        return String(format: "%.1f", f)
     }
 
     static func hz(_ f: Float) -> String { f >= 1000 ? String(format: "%.2f kHz", f / 1000) : String(format: "%.0f Hz", f) }

@@ -4,7 +4,7 @@ import SwiftUI
 
 /// Pages of the console's screen.
 enum MixerPage: String, CaseIterable, Identifiable {
-    case setup, input, preamp, feedback, tune, eq, comp, insert, delay, reverb, sub, main, presets, debug
+    case setup, input, preamp, feedback, tune, eq, comp, insert, delay, reverb, sub, mainEQ, main, presets, debug
     var id: String { rawValue }
 
     var title: String {
@@ -20,6 +20,7 @@ enum MixerPage: String, CaseIterable, Identifiable {
         case .delay: return "DELAY"
         case .reverb: return "REVERB"
         case .sub: return "SUB"
+        case .mainEQ: return "MAIN EQ"
         case .main: return "MAIN"
         case .presets: return "PRESET"
         case .debug: return "DEBUG"
@@ -39,6 +40,7 @@ enum MixerPage: String, CaseIterable, Identifiable {
         case .delay: return Console.delay
         case .reverb: return Console.reverb
         case .sub: return Console.sub
+        case .mainEQ: return Console.main
         case .main: return Console.main
         case .presets: return Color.white
         case .debug: return Color.gray
@@ -253,7 +255,8 @@ private struct ChannelStrip: View {
                     engine.settings.autotune.enabled.toggle()
                 }
                 row("EQ", s.eq.enabled, Console.eq,
-                    String(format: "%+.0f %+.0f %+.0f", s.eq.lowGainDb, s.eq.midGainDb, s.eq.highGainDb), page: .eq) {
+                    s.eq.bands.map { $0.usesGain ? String(format: "%+.0f", $0.gainDb) : ($0.type == .highPass ? "HP" : "LP") }
+                        .joined(separator: " "), page: .eq) {
                     engine.settings.eq.enabled.toggle()
                 }
                 row("COMP", s.compressor.enabled, Console.comp,
@@ -485,11 +488,19 @@ private struct MainStrip: View {
                 Knob(label: "RELEASE", value: $engine.settings.limiter.releaseMs, range: 1...60, defaultValue: 25,
                      unit: "ms", step: 1, color: Console.main, size: 32)
             }
-            LitButton(title: engine.isMuted ? "MUTED (Space)" : "MUTE (Space)", lit: engine.isMuted, color: .red, height: 40) {
+            LitButton(title: engine.isMuted ? "MUTED ALL (Space)" : "MUTE ALL (Space)", lit: engine.isMuted, color: .red, height: 36) {
                 engine.toggleMute()
+            }
+            .help("Tắt tất cả: loa chính và sub")
+            HStack(spacing: 4) {
+                LitButton(title: "MAIN OUT", lit: engine.mainOutMuted, color: .red) { engine.mainOutMuted.toggle() }
+                    .help("Mute riêng loa chính (sub vẫn chạy)")
+                LitButton(title: "SUB OUT", lit: engine.sub.muted, color: .red) { engine.sub.muted.toggle() }
+                    .help("Mute riêng sub (loa chính vẫn chạy)")
             }
             LitButton(title: "PANIC (Esc)", lit: false, color: .red) { engine.panicMute() }
                 .help("Mute ngay lập tức")
+            LitButton(title: "MAIN EQ", lit: model.page == .mainEQ, color: Console.main) { model.page = .mainEQ }
             HStack(alignment: .bottom, spacing: 3) {
                 Fader(id: "main", value: $engine.masterVolumeDb, taper: .master, color: Console.main)
                 VMeter(reading: engine.outputMeter, width: 9)

@@ -12,7 +12,8 @@ public struct ChainSettings: Codable, Equatable, Sendable {
     /// Fixed notches learned by "Ring out". Stored with the preset.
     public var notches: [FixedNotch] = []
     public var autotune = AutoTune()
-    public var eq = EQ()
+    /// Mic channel EQ: 4-band PEQ (Yamaha-style).
+    public var eq = PEQ()
     public var compressor = Compressor()
     public var delay = Delay()
     public var reverb = Reverb()
@@ -101,6 +102,8 @@ public struct ChainSettings: Codable, Equatable, Sendable {
         public var hardTune = false
     }
 
+    /// Simple 3-band EQ (low shelf, mid peak, high shelf). Used by CH 2 (app audio); also the format of
+    /// the mic EQ in presets saved before the 4-band PEQ.
     public struct EQ: Codable, Equatable, Sendable {
         public var enabled = true
         public var lowFrequency: Float = 150
@@ -188,7 +191,12 @@ extension ChainSettings {
     /// defaults, unknown keys are ignored. (Plain `Codable` would reject a preset missing a field.)
     public static func decodeLenient(from data: Data) throws -> ChainSettings {
         let defaults = try JSONSerialization.jsonObject(with: JSONEncoder().encode(ChainSettings()))
-        let stored = try JSONSerialization.jsonObject(with: data)
+        var stored = try JSONSerialization.jsonObject(with: data)
+        // Presets from before the 4-band PEQ store the mic EQ as 3 bands: convert it.
+        if var d = stored as? [String: Any], let old = d["eq"], let new = PEQ.migrateJSON(old) {
+            d["eq"] = new
+            stored = d
+        }
         let merged = merge(defaults, stored)
         return try JSONDecoder().decode(ChainSettings.self, from: JSONSerialization.data(withJSONObject: merged))
     }

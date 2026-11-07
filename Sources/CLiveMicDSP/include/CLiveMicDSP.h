@@ -178,6 +178,7 @@ typedef struct {
     LMSubEQBand eq[2];
     float levelDb;          // ≤ −90 = −∞
     int32_t muted;
+    int32_t mainMuted;      // MAIN OUT mute (main L/R only; the sub keeps playing)
     // Audio-thread state
     double sampleRate;
     float cXover, cSubsonic, cEq[2][3], cRate;   // parameter cache for coefficient updates
@@ -187,6 +188,7 @@ typedef struct {
     float ring[LM_SUB_DELAY_MAX];
     uint32_t ringPos;
     float gain, mainMix;    // smoothed sub gain; 0 = main dry … 1 = main high-passed
+    float mainGain;         // smoothed MAIN OUT gain (mute ramp)
     // Meter (audio → UI)
     LMMeter meter;
 } LMSubStage;
@@ -194,12 +196,13 @@ typedef struct {
 void lm_sub_init(LMSubStage *s);
 /// Resets filter/delay state for a new run at `sampleRate`. Not real-time.
 void lm_sub_reset(LMSubStage *s, double sampleRate);
-/// `main` = 2 channels (modified in place when the main high-pass is on); `subOut` = up to 2 channels
-/// (NULL entries skipped), each gets the same mono sub signal.
+/// `main` = 2 channels (modified in place: main high-pass when there is a sub output, MAIN OUT mute);
+/// `subOut` = up to 2 channels (NULL entries skipped), each gets the same mono sub signal.
 void lm_sub_process(LMSubStage *s, float *mainL, float *mainR, float *subA, float *subB, uint32_t frames);
 void lm_sub_set(LMSubStage *s, bool enabled, float crossoverHz, bool mainHighPass, bool subsonicOn, float subsonicHz,
                 bool invert, float delayMs, float levelDb, bool muted);
 void lm_sub_set_eq(LMSubStage *s, int32_t band, float freq, float gainDb, float q);
+void lm_sub_set_main_muted(LMSubStage *s, bool muted);
 float lm_sub_peak(const LMSubStage *s);
 float lm_sub_rms(const LMSubStage *s);
 uint64_t lm_sub_clips(const LMSubStage *s);

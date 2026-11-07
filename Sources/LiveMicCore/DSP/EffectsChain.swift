@@ -30,7 +30,7 @@ final class EffectsChain {
     private var fixedGeneration = 0
     let tuneUnit: AVAudioUnit
     let tuneKernel: UnsafeMutablePointer<LMTuneStage>
-    let eq = AVAudioUnitEQ(numberOfBands: 3)
+    let eq = EffectsChain.makePEQ()
     let liveComp: AVAudioUnit
     let compKernel: UnsafeMutablePointer<LMCompStage>
     let compressor = AVAudioUnitEffect(audioComponentDescription: EffectsChain.appleEffect(kAudioUnitSubType_DynamicsProcessor))
@@ -55,11 +55,6 @@ final class EffectsChain {
         self.feedbackKernel = feedbackKernel
         liveComp = comp
         self.compKernel = compKernel
-        eq.bands[0].filterType = .lowShelf
-        eq.bands[1].filterType = .parametric
-        eq.bands[2].filterType = .highShelf
-        for band in eq.bands { band.bypass = false }
-        eq.globalGain = 0
         // Disable the DynamicsProcessor's downward expander: the gate does that job.
         setParam(compressor, kDynamicsProcessorParam_ExpansionRatio, 1)
         setParam(compressor, kDynamicsProcessorParam_ExpansionThreshold, -100)
@@ -146,6 +141,33 @@ final class EffectsChain {
         for band in e.bands { band.bypass = false }
         e.globalGain = 0
         return e
+    }
+
+    /// 4-band AVAudioUnitEQ for a PEQ (mic channel, main bus).
+    static func makePEQ() -> AVAudioUnitEQ {
+        let e = AVAudioUnitEQ(numberOfBands: 4)
+        e.globalGain = 0
+        configure(e, PEQ())
+        return e
+    }
+
+    static func configure(_ eq: AVAudioUnitEQ, _ s: PEQ) {
+        eq.bypass = !s.enabled
+        for (i, b) in s.bands.enumerated() {
+            let band = eq.bands[i]
+            switch b.type {
+            case .lowShelf: band.filterType = .lowShelf
+            case .highShelf: band.filterType = .highShelf
+            case .peak: band.filterType = .parametric
+            case .highPass: band.filterType = .highPass
+            case .lowPass: band.filterType = .lowPass
+            }
+            band.frequency = b.frequency
+            band.gain = b.usesGain ? b.gainDb : 0
+            band.bandwidth = PEQ.octaves(fromQ: b.q)
+            // A flat peak/shelf is a no-op; bypass it so it costs nothing.
+            band.bypass = b.usesGain && b.gainDb == 0
+        }
     }
 
     static func configure(_ eq: AVAudioUnitEQ, _ s: ChainSettings.EQ) {

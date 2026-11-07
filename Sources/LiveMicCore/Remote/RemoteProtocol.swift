@@ -10,7 +10,8 @@ import Foundation
 //         "channelDb": −90…10, "channelMuted": bool, "preset": "name",
 //         "action": "panic" | "start" | "stop" | "learn" | "stopLearn" | "resetNotches",
 //         "appSource": "off" | "all" | "bundle:<id>", "appDb": −90…10, "appMuted": bool,
-//         "sub": {…partial SubOutSettings…}, "subDevice": "<device UID>" | ""}
+//         "sub": {…partial SubOutSettings…}, "subDevice": "<device UID>" | "",
+//         "mainEQ": {…partial PEQ…}, "mainOutMuted": bool}
 
 /// Full state pushed to remotes whenever it changes.
 public struct RemoteState: Codable, Equatable, Sendable {
@@ -41,6 +42,9 @@ public struct RemoteState: Codable, Equatable, Sendable {
         public var choices: [[String]] = []
         public init() {}
     }
+    /// MAIN bus EQ and MAIN OUT mute (L/R only).
+    public var mainEQ = PEQ()
+    public var mainOutMuted = false
     /// Sub out.
     public var sub = Sub()
     public struct Sub: Codable, Equatable, Sendable {
@@ -95,6 +99,8 @@ public struct RemoteCommand: Equatable {
     public var appDb: Float?
     public var appMuted: Bool?
     public var subPatch: [String: Any]?
+    public var mainEQPatch: [String: Any]?
+    public var mainOutMuted: Bool?
     public var subDevice: String?
 
     public static let actions: Set<String> = ["panic", "start", "stop", "learn", "stopLearn", "resetNotches"]
@@ -107,6 +113,8 @@ public struct RemoteCommand: Equatable {
             && a.channelMuted == b.channelMuted && a.preset == b.preset && a.action == b.action
             && a.appSource == b.appSource && a.appDb == b.appDb && a.appMuted == b.appMuted && a.subDevice == b.subDevice
             && (a.subPatch.map { NSDictionary(dictionary: $0) } == b.subPatch.map { NSDictionary(dictionary: $0) })
+            && (a.mainEQPatch.map { NSDictionary(dictionary: $0) } == b.mainEQPatch.map { NSDictionary(dictionary: $0) })
+            && a.mainOutMuted == b.mainOutMuted
             && (a.settingsPatch.map { NSDictionary(dictionary: $0) } == b.settingsPatch.map { NSDictionary(dictionary: $0) })
     }
 
@@ -146,6 +154,11 @@ public struct RemoteCommand: Equatable {
             guard let d = v as? [String: Any] else { throw Invalid(description: "sub must be an object") }
             c.subPatch = d
         }
+        if let v = obj["mainEQ"] {
+            guard let d = v as? [String: Any] else { throw Invalid(description: "mainEQ must be an object") }
+            c.mainEQPatch = d
+        }
+        c.mainOutMuted = try bool("mainOutMuted")
         if let v = obj["subDevice"] {
             guard let s = v as? String else { throw Invalid(description: "subDevice must be a string") }
             c.subDevice = s
@@ -189,13 +202,7 @@ extension ChainSettings {
         s.autotune.key = min(11, max(0, s.autotune.key))
         c(&s.autotune.retuneMs, 0...400)
         c(&s.autotune.amountPercent, 0...100)
-        c(&s.eq.lowGainDb, -12...12)
-        c(&s.eq.lowFrequency, 60...500)
-        c(&s.eq.midGainDb, -12...12)
-        c(&s.eq.midFrequency, 250...8000)
-        c(&s.eq.midBandwidth, 0.2...3)
-        c(&s.eq.highGainDb, -12...12)
-        c(&s.eq.highFrequency, 3000...16000)
+        s.eq = s.eq.clamped()
         c(&s.compressor.thresholdDb, -40...0)
         c(&s.compressor.ratio, 1...20)
         c(&s.compressor.kneeDb, 0...18)

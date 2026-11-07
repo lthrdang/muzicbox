@@ -5,19 +5,19 @@ import Testing
 @Suite struct RemoteTests {
     @Test func patchChangesOnlyGivenKeysAndClamps() throws {
         var base = ChainSettings()
-        base.eq.lowGainDb = -2
-        let s = try base.applying(patch: ["eq": ["midGainDb": 4], "inputGainDb": 99, "bogus": 1,
+        base.eq.low.gainDb = -2
+        let s = try base.applying(patch: ["eq": ["lowMid": ["gainDb": 4]], "inputGainDb": 99, "bogus": 1,
                                           "preampComp": ["enabled": true, "amountPercent": 150]])
-        #expect(s.eq.midGainDb == 4)
-        #expect(s.eq.lowGainDb == -2, "untouched key kept")
+        #expect(s.eq.lowMid.gainDb == 4)
+        #expect(s.eq.low.gainDb == -2, "untouched key kept")
         #expect(s.inputGainDb == 24, "clamped to the UI range")
         #expect(s.preampComp.enabled && s.preampComp.amountPercent == 100)
     }
 
     @Test func patchWithWrongTypeIsIgnoredOrRejected() throws {
         // A string where a number belongs keeps the old value (lenient merge).
-        let s = try ChainSettings().applying(patch: ["eq": ["midGainDb": "loud"]])
-        #expect(s.eq.midGainDb == ChainSettings().eq.midGainDb)
+        let s = try ChainSettings().applying(patch: ["eq": ["lowMid": ["gainDb": "loud"]]])
+        #expect(s.eq.lowMid.gainDb == ChainSettings().eq.lowMid.gainDb)
         // An unknown enum value cannot be decoded.
         #expect(throws: (any Error).self) { try ChainSettings().applying(patch: ["reverb": ["preset": "stadium"]]) }
     }

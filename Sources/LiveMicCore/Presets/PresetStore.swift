@@ -116,8 +116,8 @@ public final class PresetStore {
         var s = ChainSettings()
         s.highPass = .init(enabled: true, frequency: 110)
         s.gate = .init(enabled: true, thresholdDb: -55, rangeDb: -25, releaseMs: 250)
-        s.eq = .init(enabled: true, lowFrequency: 180, lowGainDb: -2, midFrequency: 3000, midGainDb: 2,
-                     midBandwidth: 1.2, highFrequency: 9000, highGainDb: 1.5)
+        s.eq = PEQ.migrated(from: .init(enabled: true, lowFrequency: 180, lowGainDb: -2, midFrequency: 3000, midGainDb: 2,
+                                        midBandwidth: 1.2, highFrequency: 9000, highGainDb: 1.5))
         s.compressor = .init(enabled: true, type: .liveMic, thresholdDb: -26, ratio: 3.5, kneeDb: 6, headroomDb: 8, attackMs: 8, releaseMs: 150, makeupGainDb: 4)
         s.delay.enabled = false
         s.reverb = .init(enabled: true, preset: .smallRoom, mixPercent: 6)
@@ -128,8 +128,8 @@ public final class PresetStore {
         var s = ChainSettings()
         s.highPass = .init(enabled: true, frequency: 90)
         s.gate.enabled = false
-        s.eq = .init(enabled: true, lowFrequency: 150, lowGainDb: 0, midFrequency: 2500, midGainDb: 1.5,
-                     midBandwidth: 1.0, highFrequency: 10000, highGainDb: 3)
+        s.eq = PEQ.migrated(from: .init(enabled: true, lowFrequency: 150, lowGainDb: 0, midFrequency: 2500, midGainDb: 1.5,
+                                        midBandwidth: 1.0, highFrequency: 10000, highGainDb: 3))
         s.compressor = .init(enabled: true, type: .liveMic, thresholdDb: -20, ratio: 3, kneeDb: 8, headroomDb: 8, attackMs: 10, releaseMs: 200, makeupGainDb: 3)
         s.delay = .init(enabled: true, timeMs: 180, feedbackPercent: 20, lowPassCutoff: 6000, mixPercent: 10)
         s.reverb = .init(enabled: true, preset: .mediumHall, mixPercent: 20)
@@ -140,8 +140,8 @@ public final class PresetStore {
         var s = ChainSettings()
         s.highPass = .init(enabled: true, frequency: 90)
         s.gate.enabled = false
-        s.eq = .init(enabled: true, lowFrequency: 120, lowGainDb: 1, midFrequency: 3000, midGainDb: 1,
-                     midBandwidth: 1.2, highFrequency: 10000, highGainDb: 4)
+        s.eq = PEQ.migrated(from: .init(enabled: true, lowFrequency: 120, lowGainDb: 1, midFrequency: 3000, midGainDb: 1,
+                                        midBandwidth: 1.2, highFrequency: 10000, highGainDb: 4))
         s.compressor = .init(enabled: true, type: .liveMic, thresholdDb: -22, ratio: 2.5, kneeDb: 10, headroomDb: 6, attackMs: 12, releaseMs: 250, makeupGainDb: 3)
         s.delay = .init(enabled: true, timeMs: 320, feedbackPercent: 28, lowPassCutoff: 5000, mixPercent: 14)
         s.reverb = .init(enabled: true, preset: .largeHall2, mixPercent: 35)

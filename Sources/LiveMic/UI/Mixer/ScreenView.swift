@@ -35,6 +35,7 @@ struct ScreenView: View {
                 case .delay: DelayPage()
                 case .reverb: ReverbPage()
                 case .sub: SubPage()
+                case .mainEQ: MainEQPage()
                 case .main: MainPage()
                 case .presets: PresetPage()
                 case .debug: DebugView().padding(10)
@@ -303,7 +304,7 @@ private struct CentsNeedle: View {
     }
 }
 
-// MARK: - EQ
+// MARK: - EQ (4-band PEQ, Yamaha-style)
 
 private struct EQPage: View {
     @Environment(AudioEngineManager.self) private var engine
@@ -311,133 +312,180 @@ private struct EQPage: View {
     var body: some View {
         @Bindable var engine = engine
         let s = engine.settings
-        VStack(alignment: .leading, spacing: 10) {
-            PageHeader(title: "EQ 3 BAND", color: Console.eq, enabled: $engine.settings.eq.enabled,
-                       note: "Kéo các điểm trên đồ thị: ngang = tần số, dọc = gain. Đường mờ: HPF + notch chống hú.")
-            EQGraph().frame(minHeight: 190, maxHeight: .infinity)
-            HStack(alignment: .top, spacing: 10) {
-                band("LOW SHELF", Console.eq) {
-                    Knob(label: "GAIN", value: $engine.settings.eq.lowGainDb, range: -12...12, defaultValue: 0, unit: "dB", step: 0.5, color: Console.eq)
-                    Knob(label: "TẦN SỐ", value: $engine.settings.eq.lowFrequency, range: 60...500, defaultValue: 150, unit: "Hz", log: true, step: 1, color: Console.eq)
+        let notches = engine.feedback.notches.map { (frequency: $0.frequency, depthDb: $0.depthDb, q: $0.q) }
+        PEQEditor(title: "CH 1 · PEQ 4 BAND", color: Console.eq, eq: $engine.settings.eq,
+                  note: "Kéo điểm trên đồ thị (ngang = tần số theo bước 1/12 oct, dọc = gain). Nét mờ: tổng gồm HPF + notch chống hú.",
+                  extra: { f in Response.highPassDb(s.highPass, at: f) + Response.notchesDb(notches, at: f) },
+                  marker: s.highPass.enabled ? ("HPF", Double(s.highPass.frequency), Console.hpf) : nil) {
+            peqGroup("HPF", Console.hpf) {
+                LitButton(title: s.highPass.enabled ? "ON" : "OFF", lit: s.highPass.enabled, color: Console.hpf, width: 40) {
+                    engine.settings.highPass.enabled.toggle()
                 }
-                band("MID PEAK", Console.eq) {
-                    Knob(label: "GAIN", value: $engine.settings.eq.midGainDb, range: -12...12, defaultValue: 0, unit: "dB", step: 0.5, color: Console.eq)
-                    Knob(label: "TẦN SỐ", value: $engine.settings.eq.midFrequency, range: 250...8000, defaultValue: 2500, unit: "Hz", log: true, step: 10, color: Console.eq)
-                    Knob(label: "ĐỘ RỘNG", value: $engine.settings.eq.midBandwidth, range: 0.2...3, defaultValue: 1, unit: " oct", step: 0.05, color: Console.eq,
-                         format: { String(format: "%.2f oct", $0) })
-                }
-                band("HIGH SHELF", Console.eq) {
-                    Knob(label: "GAIN", value: $engine.settings.eq.highGainDb, range: -12...12, defaultValue: 0, unit: "dB", step: 0.5, color: Console.eq)
-                    Knob(label: "TẦN SỐ", value: $engine.settings.eq.highFrequency, range: 3000...16000, defaultValue: 8000, unit: "Hz", log: true, step: 50, color: Console.eq)
-                }
-                band("HPF", Console.hpf) {
-                    LitButton(title: s.highPass.enabled ? "ON" : "OFF", lit: s.highPass.enabled, color: Console.hpf, width: 40) {
-                        engine.settings.highPass.enabled.toggle()
-                    }
-                    Knob(label: "TẦN SỐ", value: $engine.settings.highPass.frequency, range: 60...200, defaultValue: 100, unit: "Hz", log: true, step: 1, color: Console.hpf)
-                }
-                Spacer()
+                Knob(label: "TẦN SỐ", value: $engine.settings.highPass.frequency, range: 60...200, defaultValue: 100,
+                     unit: "Hz", log: true, step: 1, color: Console.hpf, size: 34)
+            }
+        }
+    }
+}
+
+private struct MainEQPage: View {
+    @Environment(AudioEngineManager.self) private var engine
+
+    var body: some View {
+        @Bindable var engine = engine
+        PEQEditor(title: "MAIN · PEQ 4 BAND", color: Console.main, eq: $engine.mainEQ,
+                  note: "EQ hệ thống trên tổng mix (mic + app), trước limiter, cấp cho cả loa chính và sub. Không lưu theo preset.",
+                  extra: nil, marker: nil) { EmptyView() }
+    }
+}
+
+/// Graph with draggable band points + one column per band (type, frequency, gain, Q), as on a Yamaha
+/// console's PEQ screen. Used for the mic channel and the MAIN bus.
+struct PEQEditor<Extra: View>: View {
+    let title: String
+    let color: Color
+    @Binding var eq: PEQ
+    let note: String
+    /// Added to the EQ for the faint "total" curve (e.g. HPF + notches). nil = no total curve.
+    let extra: ((Double) -> Double)?
+    let marker: (String, Double, Color)?
+    @ViewBuilder var trailing: () -> Extra
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                PageHeader(title: title, color: color, enabled: $eq.enabled, note: note)
                 Button("Flat") {
-                    engine.settings.eq.lowGainDb = 0
-                    engine.settings.eq.midGainDb = 0
-                    engine.settings.eq.highGainDb = 0
+                    for k in PEQ.bandKeys { eq[keyPath: k].gainDb = 0 }
                 }
                 .controlSize(.small).focusable(false)
+            }
+            PEQGraph(eq: $eq, color: color, extra: extra, marker: marker)
+                .frame(minHeight: 150, maxHeight: .infinity)
+            // Wraps to two rows when the screen is narrow.
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 128), spacing: 6, alignment: .top)], alignment: .leading, spacing: 6) {
+                ForEach(0..<4, id: \.self) { i in bandColumn(i) }
+                trailing()
             }
         }
         .padding(12)
     }
 
-    private func band<C: View>(_ title: String, _ color: Color, @ViewBuilder _ content: () -> C) -> some View {
-        VStack(spacing: 4) {
-            Text(title).font(.system(size: 9, weight: .heavy)).foregroundStyle(color)
-            HStack(spacing: 4, content: content)
+    private func bandColumn(_ i: Int) -> some View {
+        let key = PEQ.bandKeys[i]
+        let b = eq[keyPath: key]
+        let band = Binding(get: { eq[keyPath: key] }, set: { eq[keyPath: key] = $0 })
+        let types = PEQ.types(forBand: i)
+        return peqGroup(PEQ.bandNames[i], color) {
+            VStack(spacing: 4) {
+                if types.count > 1 {
+                    HStack(spacing: 2) {
+                        ForEach(types, id: \.self) { t in
+                            LitButton(title: t.label, lit: b.type == t, color: color, width: 36, height: 18) { band.wrappedValue.type = t }
+                        }
+                    }
+                } else {
+                    Text("PEAK").font(.system(size: 9, weight: .bold)).foregroundStyle(Console.label).frame(height: 18)
+                }
+                HStack(spacing: 2) {
+                    Knob(label: "FREQ", value: band.frequency, range: PEQ.frequencyRange,
+                         defaultValue: PEQ().bands[i].frequency, unit: "Hz", log: true, color: color, size: 30,
+                         format: { Fmt.peqHz($0) }, snap: { PEQ.snapFrequency($0) })
+                    Knob(label: "GAIN", value: band.gainDb, range: PEQ.gainRange, defaultValue: 0, unit: "dB", step: 0.1,
+                         color: color, size: 30, format: { String(format: "%+.1f", $0) })
+                        .opacity(b.usesGain ? 1 : 0.3).allowsHitTesting(b.usesGain)
+                    Knob(label: "Q", value: band.q, range: PEQ.qRange, defaultValue: 0.7, unit: "", log: true, color: color, size: 30,
+                         format: { String(format: $0 < 1 ? "%.2f" : "%.1f", $0) }, snap: { ($0 * 100).rounded() / 100 })
+                        .opacity(b.usesQ ? 1 : 0.3).allowsHitTesting(b.usesQ)
+                }
+            }
         }
-        .padding(6)
-        .background(RoundedRectangle(cornerRadius: 5).fill(Color.white.opacity(0.04)))
     }
+
 }
 
-/// EQ curve with draggable band handles, plus the HPF and the feedback notches as a faint "total" curve.
-private struct EQGraph: View {
-    @Environment(AudioEngineManager.self) private var engine
-    private let range = 15.0
+func peqGroup<C: View>(_ title: String, _ color: Color, @ViewBuilder _ content: () -> C) -> some View {
+    VStack(spacing: 4) {
+        Text(title).font(.system(size: 9, weight: .heavy)).foregroundStyle(color)
+        HStack(spacing: 4, content: content)
+    }
+    .padding(6)
+    .background(RoundedRectangle(cornerRadius: 5).fill(Color.white.opacity(0.04)))
+}
+
+private struct PEQGraph: View {
+    @Binding var eq: PEQ
+    let color: Color
+    let extra: ((Double) -> Double)?
+    let marker: (String, Double, Color)?
+    private let range = 18.0
+    private static let labels = ["L", "LM", "HM", "H"]
 
     var body: some View {
-        let eq = engine.settings.eq
-        let hp = engine.settings.highPass
-        let notches = engine.feedback.notches.map { (frequency: $0.frequency, depthDb: $0.depthDb, q: $0.q) }
+        let e = eq
         GeometryReader { geo in
             let size = geo.size
             Canvas { ctx, size in
-                FreqGrid.draw(ctx, size, dbRange: range, labelEvery: 5)
+                FreqGrid.draw(ctx, size, dbRange: range, labelEvery: 6)
                 func y(_ db: Double) -> CGFloat { size.height / 2 - CGFloat(max(-range, min(range, db)) / range) * size.height / 2 }
                 var total = Path(), eqPath = Path(), fill = Path()
                 fill.move(to: CGPoint(x: 0, y: y(0)))
                 for i in 0...300 {
                     let x = size.width * CGFloat(i) / 300
                     let f = FreqGrid.f(x, size.width)
-                    let e = Response.eqDb(eq, at: f)
-                    let t = e + Response.highPassDb(hp, at: f) + Response.notchesDb(notches, at: f)
-                    let pe = CGPoint(x: x, y: y(e)), pt = CGPoint(x: x, y: y(t))
-                    if i == 0 { eqPath.move(to: pe); total.move(to: pt) } else { eqPath.addLine(to: pe); total.addLine(to: pt) }
+                    let d = Response.peqDb(e, at: f)
+                    let pe = CGPoint(x: x, y: y(d))
+                    if i == 0 { eqPath.move(to: pe) } else { eqPath.addLine(to: pe) }
                     fill.addLine(to: pe)
+                    if let extra {
+                        let pt = CGPoint(x: x, y: y(d + extra(f)))
+                        if i == 0 { total.move(to: pt) } else { total.addLine(to: pt) }
+                    }
                 }
                 fill.addLine(to: CGPoint(x: size.width, y: y(0)))
                 fill.closeSubpath()
-                ctx.stroke(total, with: .color(.white.opacity(0.35)), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                ctx.fill(fill, with: .color(Console.eq.opacity(eq.enabled ? 0.18 : 0.05)))
-                ctx.stroke(eqPath, with: .color(Console.eq.opacity(eq.enabled ? 1 : 0.35)), lineWidth: 2)
-                for (i, h) in handles(eq).enumerated() {
-                    let c = CGPoint(x: FreqGrid.x(h.f, size.width), y: y(h.g))
-                    ctx.fill(Path(ellipseIn: CGRect(x: c.x - 8, y: c.y - 8, width: 16, height: 16)), with: .color(Console.eq))
-                    ctx.draw(Text(["L", "M", "H"][i]).font(.system(size: 10, weight: .heavy)).foregroundStyle(.black), at: c)
+                if extra != nil { ctx.stroke(total, with: .color(.white.opacity(0.35)), style: StrokeStyle(lineWidth: 1, dash: [3, 3])) }
+                ctx.fill(fill, with: .color(color.opacity(e.enabled ? 0.18 : 0.05)))
+                ctx.stroke(eqPath, with: .color(color.opacity(e.enabled ? 1 : 0.35)), lineWidth: 2)
+                for (i, b) in e.bands.enumerated() {
+                    let c = CGPoint(x: FreqGrid.x(Double(b.frequency), size.width), y: y(b.usesGain ? Double(b.gainDb) : 0))
+                    ctx.fill(Path(ellipseIn: CGRect(x: c.x - 9, y: c.y - 9, width: 18, height: 18)), with: .color(color.opacity(e.enabled ? 1 : 0.5)))
+                    ctx.draw(Text(Self.labels[i]).font(.system(size: 9, weight: .heavy)).foregroundStyle(.black), at: c)
                 }
-                let hx = FreqGrid.x(Double(hp.frequency), size.width)
-                ctx.draw(Text("HPF").font(.system(size: 9, weight: .bold)).foregroundStyle(Console.hpf.opacity(hp.enabled ? 1 : 0.4)),
-                         at: CGPoint(x: hx, y: 10))
+                if let (label, f, mc) = marker {
+                    ctx.draw(Text(label).font(.system(size: 9, weight: .bold)).foregroundStyle(mc),
+                             at: CGPoint(x: FreqGrid.x(f, size.width), y: 10))
+                }
             }
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { g in drag(g, size: size) }
-                    .onEnded { _ in DragMemory.start["eq.band"] = nil }
+                    .onEnded { _ in DragMemory.start["peq.band"] = nil }
             )
         }
         .background(RoundedRectangle(cornerRadius: 4).fill(Color.black.opacity(0.35)))
     }
 
-    private func handles(_ eq: ChainSettings.EQ) -> [(f: Double, g: Double)] {
-        [(Double(eq.lowFrequency), Double(eq.lowGainDb)), (Double(eq.midFrequency), Double(eq.midGainDb)),
-         (Double(eq.highFrequency), Double(eq.highGainDb))]
-    }
-
     private func drag(_ g: DragGesture.Value, size: CGSize) {
-        let eq = engine.settings.eq
         let band: Int
-        if let b = DragMemory.start["eq.band"] {
+        if let b = DragMemory.start["peq.band"] {
             band = Int(b)
         } else {
-            // Pick the handle nearest to where the drag began.
-            let hs = handles(eq)
-            band = hs.indices.min { a, b in
-                abs(FreqGrid.x(hs[a].f, size.width) - g.startLocation.x) < abs(FreqGrid.x(hs[b].f, size.width) - g.startLocation.x)
+            let bs = eq.bands
+            func y(_ db: Double) -> CGFloat { size.height / 2 - CGFloat(db / range) * size.height / 2 }
+            band = bs.indices.min { a, b in
+                hypot(FreqGrid.x(Double(bs[a].frequency), size.width) - g.startLocation.x, y(Double(bs[a].gainDb)) - g.startLocation.y)
+                    < hypot(FreqGrid.x(Double(bs[b].frequency), size.width) - g.startLocation.x, y(Double(bs[b].gainDb)) - g.startLocation.y)
             } ?? 1
-            DragMemory.start["eq.band"] = Float(band)
+            DragMemory.start["peq.band"] = Float(band)
         }
+        let key = PEQ.bandKeys[band]
         let f = Float(FreqGrid.f(min(size.width, max(0, g.location.x)), size.width))
-        let gain = Float(((size.height / 2 - g.location.y) / (size.height / 2)) * CGFloat(range))
-        let gdb = min(12, max(-12, (gain * 2).rounded() / 2))
-        switch band {
-        case 0:
-            engine.settings.eq.lowFrequency = min(500, max(60, f.rounded()))
-            engine.settings.eq.lowGainDb = gdb
-        case 1:
-            engine.settings.eq.midFrequency = min(8000, max(250, (f / 10).rounded() * 10))
-            engine.settings.eq.midGainDb = gdb
-        default:
-            engine.settings.eq.highFrequency = min(16000, max(3000, (f / 50).rounded() * 50))
-            engine.settings.eq.highGainDb = gdb
+        eq[keyPath: key].frequency = PEQ.snapFrequency(f)
+        if eq[keyPath: key].usesGain {
+            let gain = Float(((size.height / 2 - g.location.y) / (size.height / 2)) * CGFloat(range))
+            eq[keyPath: key].gainDb = min(18, max(-18, (gain * 10).rounded() / 10))
         }
     }
 }

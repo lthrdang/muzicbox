@@ -240,7 +240,7 @@ function knob(parent, o) {
     kv.textContent = fmt(v);
   };
   const commit = v => {
-    if (o.step) v = Math.round(v / o.step) * o.step;
+    if (o.snap) v = o.snap(v); else if (o.step) v = Math.round(v / o.step) * o.step;
     v = clamp(v, o.min, o.max);
     if (v === cur) return;
     cur = v; draw(v); writer(o)(v);
@@ -353,6 +353,69 @@ function btn(parent, label, c, isLit, onTap, cls) {
 }
 const toggle = path => () => setting(path, !(S && get(S.settings, path)));
 
+// ---------- PEQ (Yamaha-style 4 band) ----------
+const R40 = [1.00,1.06,1.12,1.18,1.25,1.32,1.40,1.50,1.60,1.70,1.80,1.90,2.00,2.12,2.24,2.36,2.50,2.65,2.80,3.00,3.15,3.35,3.55,3.75,
+             4.00,4.25,4.50,4.75,5.00,5.30,5.60,6.00,6.30,6.70,7.10,7.50,8.00,8.50,9.00,9.50];
+const GRID = (() => { const g = []; [10, 100, 1000, 10000].forEach(d => R40.forEach(m => { const f = Math.round(m * d * 100) / 100; if (f >= 20 && f <= 20000) g.push(f); })); if (g[g.length - 1] !== 20000) g.push(20000); return g; })();
+const snapF = f => { const t = Math.log2(clamp(f, 20, 20000)); let best = GRID[0]; for (const x of GRID) if (Math.abs(Math.log2(x) - t) < Math.abs(Math.log2(best) - t)) best = x; return best; };
+const peqHz = f => f >= 10000 ? (f / 1000).toFixed(1) + "k" : f >= 1000 ? (f / 1000).toFixed(2) + "k" : f >= 100 ? Math.round(f) + "" : f.toFixed(1);
+const BAND_KEYS = ["low", "lowMid", "highMid", "high"], BAND_NAMES = ["LOW", "LOW-MID", "HIGH-MID", "HIGH"];
+const BAND_DEF = [125, 1000, 4000, 10000];
+const BAND_TYPES = [["lowShelf", "peak", "highPass"], ["peak"], ["peak"], ["highShelf", "peak", "lowPass"]];
+const TYPE_LABEL = {lowShelf: "SHELF", highShelf: "SHELF", peak: "PEAK", highPass: "HPF", lowPass: "LPF"};
+const usesGain = b => b.type !== "highPass" && b.type !== "lowPass";
+const bandBiquad = (b, sr) => b.type === "lowShelf" ? biq("ls", b.frequency, b.gainDb, 0, sr) : b.type === "highShelf" ? biq("hs", b.frequency, b.gainDb, 0, sr)
+  : b.type === "peak" ? biq("peak", b.frequency, b.gainDb, b.q, sr) : b.type === "highPass" ? biq("hp", b.frequency, 0, Math.SQRT1_2, sr) : biq("lp", b.frequency, 0, Math.SQRT1_2, sr);
+
+/// One PEQ editor (graph with draggable points + 4 band columns). getEq(s) → PEQ, patch(obj) sends a partial PEQ.
+function peqEditor(el, c, getEq, patch, extra) {
+  const cv = h("canvas", "graph"); el.appendChild(cv);
+  const cols = h("div", "pknobs"); cols.style.alignItems = "flex-start"; el.appendChild(cols);
+  BAND_KEYS.forEach((k, i) => {
+    const col = h("div", ""); col.style.cssText = "display:flex;flex-direction:column;align-items:center;gap:4px;background:#ffffff08;border-radius:6px;padding:6px";
+    col.appendChild(h("div", "", `<b style="font-size:9px;color:${c}">${BAND_NAMES[i]}</b>`));
+    const tr = h("div", "btnrow"); col.appendChild(tr);
+    if (BAND_TYPES[i].length > 1) BAND_TYPES[i].forEach(t => { const b = btn(tr, TYPE_LABEL[t], c, s => getEq(s)[k].type === t, () => patch({[k]: {type: t}})); b.style.cssText += ";padding:4px 5px;font-size:9px"; });
+    else tr.appendChild(h("div", "small", "PEAK"));
+    const kr = h("div", "knobs"); kr.style.flexWrap = "nowrap"; col.appendChild(kr);
+    const get = f => s => getEq(s)[k][f], set = f => v => patch({[k]: {[f]: v}});
+    knob(kr, {label: "FREQ", min: 20, max: 20000, def: BAND_DEF[i], taper: logT(20, 20000), snap: snapF, c, fmt: peqHz, w: 36, get: get("frequency"), set: set("frequency")});
+    const gk = knob(kr, {label: "GAIN", min: -18, max: 18, step: 0.1, def: 0, c, fmt: v => (v > 0 ? "+" : "") + v.toFixed(1), bipolar: true, w: 36, get: get("gainDb"), set: set("gainDb")});
+    const qk = knob(kr, {label: "Q", min: 0.1, max: 16, def: 0.7, taper: logT(0.1, 16), snap: v => Math.round(v * 100) / 100, c, fmt: v => v < 1 ? v.toFixed(2) : v.toFixed(1), w: 36, get: get("q"), set: set("q")});
+    controls.push({apply: s => { const b = getEq(s)[k]; gk.style.opacity = usesGain(b) ? 1 : .3; gk.style.pointerEvents = usesGain(b) ? "" : "none"; qk.style.opacity = b.type === "peak" ? 1 : .3; qk.style.pointerEvents = b.type === "peak" ? "" : "none"; }});
+    cols.appendChild(col);
+  });
+  const fl = h("div", "btnrow"); el.appendChild(fl);
+  btn(fl, "FLAT (gain về 0)", c, null, () => patch(Object.fromEntries(BAND_KEYS.map(k => [k, {gainDb: 0}]))));
+  const draw = () => S && drawPEQ(cv, getEq(S), c, extra ? extra(S) : null);
+  controls.push({apply: draw});
+  // Drag the points on the graph: horizontal = frequency (1/12-oct grid), vertical = gain.
+  let band = -1;
+  const R = 18, pos = e => { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top, r.width, r.height]; };
+  cv.style.touchAction = "none";
+  cv.addEventListener("pointerdown", e => {
+    if (!S) return;
+    const [x, y, W, H] = pos(e), eq = getEq(S);
+    const fx = f => Math.log(f / 20) / Math.log(1000) * W, fy = d => H / 2 - d / R * (H / 2 - 6);
+    let best = 1e9; band = -1;
+    BAND_KEYS.forEach((k, i) => { const b = eq[k]; const d = Math.hypot(fx(b.frequency) - x, fy(usesGain(b) ? b.gainDb : 0) - y); if (d < best) { best = d; band = i; } });
+    if (best > 40) { band = -1; return; }
+    cv.setPointerCapture(e.pointerId); e.preventDefault();
+  });
+  cv.addEventListener("pointermove", e => {
+    if (band < 0 || !cv.hasPointerCapture(e.pointerId) || !S) return;
+    const [x, y, W, H] = pos(e), k = BAND_KEYS[band], b = getEq(S)[k];
+    const f = snapF(20 * Math.pow(1000, clamp(x, 0, W) / W));
+    const p = {frequency: f};
+    if (usesGain(b)) p.gainDb = Math.round(clamp((H / 2 - y) / (H / 2 - 6) * R, -18, 18) * 10) / 10;
+    Object.assign(b, p); draw();
+    patch({[k]: p});
+  });
+  const end = () => band = -1;
+  cv.addEventListener("pointerup", end); cv.addEventListener("pointercancel", end);
+  return draw;
+}
+
 // ---------- screen pages ----------
 const PAGES = [];
 let page = localStorage.getItem("livemic.page") || "eq";
@@ -410,7 +473,7 @@ const rowReadouts = [];
   row("PRE COMP", "var(--pre)", "preampComp.enabled", "pre", (s, m) => s.settings.preampComp.enabled ? (m[4] || 0).toFixed(1) : "—");
   row("CHỐNG HÚ", "var(--fb)", "feedback.enabled", "fb", (s, m) => s.learning ? "HỌC" : (m[13] || 0) + "+" + (m[14] || 0));
   row("TUNE", "var(--tune)", "autotune.enabled", "tune", (s, m) => !s.settings.autotune.enabled ? (s.settings.autotune.hardTune ? "HARD" : "—") : (m[7] > 0 ? noteName(m[8]) : "—"));
-  row("EQ", "var(--eq)", "eq.enabled", "eq", s => [s.settings.eq.lowGainDb, s.settings.eq.midGainDb, s.settings.eq.highGainDb].map(v => (v > 0 ? "+" : "") + v.toFixed(0)).join(" "));
+  row("EQ", "var(--eq)", "eq.enabled", "eq", s => BAND_KEYS.map(k => { const b = s.settings.eq[k]; return b.type === "highPass" ? "HP" : b.type === "lowPass" ? "LP" : (b.gainDb > 0 ? "+" : "") + b.gainDb.toFixed(0); }).join(" "));
   row("COMP", "var(--comp)", "compressor.enabled", "comp", (s, m) => s.settings.compressor.enabled ? (m[5] || 0).toFixed(1) : "—");
   st.appendChild(h("div", "cap", "FX SEND"));
   const sk = h("div", "knobs"); st.appendChild(sk);
@@ -515,30 +578,31 @@ const subGet = k => s => get(s.sub.settings, k);
 {
   const st = h("div", "strip mn"); bank.appendChild(st);
   const sc = h("div", "scrib", `<b>MAIN</b><span>LOA</span>`); sc.style.background = "var(--main)"; st.appendChild(sc);
-  const mu = btn(st, "MUTE", "#f33", s => s.muted, () => send({muted: !(S && S.muted)}));
+  const mu = btn(st, "MUTE ALL", "#f33", s => s.muted, () => send({muted: !(S && S.muted)}));
   mu.style.padding = "12px 2px";
-  controls.push({apply: s => mu.textContent = s.muted ? "MUTED" : "MUTE"});
+  controls.push({apply: s => mu.textContent = s.muted ? "MUTED ALL" : "MUTE ALL"});
+  const outs = h("div", "btnrow"); st.appendChild(outs);
+  btn(outs, "MAIN OUT", "#f33", s => s.mainOutMuted, () => send({mainOutMuted: !(S && S.mainOutMuted)})).style.fontSize = "8px";
+  btn(outs, "SUB OUT", "#f33", s => s.sub && s.sub.settings.muted, () => subSet("muted", !(S && S.sub.settings.muted))).style.fontSize = "8px";
   const pn = btn(st, "PANIC", "#f33", null, () => send({action: "panic"})); pn.style.background = "#5a1a1f"; pn.style.color = "#fbb";
-  btn(st, "LIMITER", "var(--main)", null, () => selectPage("main"));
+  const lb = h("div", "btnrow"); st.appendChild(lb);
+  btn(lb, "EQ", "var(--main)", s => s.mainEQ && s.mainEQ.enabled && BAND_KEYS.some(k => !usesGain(s.mainEQ[k]) || s.mainEQ[k].gainDb !== 0), () => selectPage("meq")).style.fontSize = "9px";
+  btn(lb, "LIM", "var(--main)", null, () => selectPage("main")).style.fontSize = "9px";
   fader(st, {min: -60, max: 0, step: 0.5, taper: MA_T, c: "var(--main)", get: s => s.masterDb, set: v => send({masterDb: v}),
     marks: [[0,"0"],[-10,"10"],[-20,"20"],[-30,"30"],[-40,"40"],[-60,"60"]], meters: [() => [M[2] ?? -90, M[3] ?? -90], () => [M[2] ?? -90, M[3] ?? -90]]});
 }
 
 // ---------- pages ----------
-addPage("eq", "EQ", "var(--eq)", "eq.enabled", "3 band — đường nét đứt gồm cả HPF", (el, c) => {
-  const cv = h("canvas", "graph"); el.appendChild(cv);
-  const d = pk(el);
-  knob(d, {label: "LOW", path: "eq.lowGainDb", min: -12, max: 12, step: 0.5, def: 0, c, fmt: fDb, bipolar: true});
-  knob(d, {label: "LOW FREQ", path: "eq.lowFrequency", min: 60, max: 500, step: 5, def: 150, taper: logT(60, 500), c, fmt: fHz});
-  knob(d, {label: "MID", path: "eq.midGainDb", min: -12, max: 12, step: 0.5, def: 0, c, fmt: fDb, bipolar: true});
-  knob(d, {label: "MID FREQ", path: "eq.midFrequency", min: 250, max: 8000, step: 10, def: 2500, taper: logT(250, 8000), c, fmt: fHz});
-  knob(d, {label: "Q (oct)", path: "eq.midBandwidth", min: 0.2, max: 3, step: 0.05, def: 1, c, fmt: v => v.toFixed(2)});
-  knob(d, {label: "HIGH", path: "eq.highGainDb", min: -12, max: 12, step: 0.5, def: 0, c, fmt: fDb, bipolar: true});
-  knob(d, {label: "HI FREQ", path: "eq.highFrequency", min: 3000, max: 16000, step: 50, def: 8000, taper: logT(3000, 16000), c, fmt: fHz});
-  const fl = h("div", "btnrow"); el.appendChild(fl);
-  btn(fl, "FLAT (về 0)", c, null, () => send({settings: {eq: {lowGainDb: 0, midGainDb: 0, highGainDb: 0}}}));
-  controls.push({apply: s => drawEQ(cv, s)});
-}, () => S && drawEQ(document.querySelector("#lcd canvas.graph"), S));
+let drawChEQ = null, drawMainEQ = null;
+addPage("eq", "EQ", "var(--eq)", "eq.enabled", "CH 1 · PEQ 4 band (kiểu Yamaha) — kéo điểm trên đồ thị; nét đứt gồm cả HPF", (el, c) => {
+  drawChEQ = peqEditor(el, c, s => s.settings.eq, v => send({settings: {eq: v}}),
+    s => s.settings.highPass.enabled ? [biq("hp", s.settings.highPass.frequency, 0, 0.5411961, 48000), biq("hp", s.settings.highPass.frequency, 0, 1.3065630, 48000)] : []);
+}, () => drawChEQ && drawChEQ());
+addPage("meq", "MAIN EQ", "var(--main)", null, "PEQ 4 band trên tổng mix (mic + app), trước limiter — cấp cho loa chính và sub", (el, c) => {
+  const top = h("div", "btnrow"); el.appendChild(top);
+  btn(top, "MAIN EQ ON", c, s => s.mainEQ.enabled, () => send({mainEQ: {enabled: !(S && S.mainEQ.enabled)}}));
+  drawMainEQ = peqEditor(el, c, s => s.mainEQ, v => send({mainEQ: v}), null);
+}, () => drawMainEQ && drawMainEQ());
 addPage("comp", "COMP", "var(--comp)", "compressor.enabled", "Compressor chính (sau EQ)", (el, c) => {
   grBar(el, "GR", 5, c);
   const d = pk(el);
@@ -668,6 +732,7 @@ function biq(type, f0, g, q, sr) {
   const A = Math.pow(10, g / 40), w0 = 2 * Math.PI * f0 / sr, c = Math.cos(w0), s = Math.sin(w0);
   if (type === "peak") { const al = s / (2 * q); return [1 + al * A, -2 * c, 1 - al * A, 1 + al / A, -2 * c, 1 - al / A]; }
   if (type === "hp") { const al = s / (2 * q); return [(1 + c) / 2, -(1 + c), (1 + c) / 2, 1 + al, -2 * c, 1 - al]; }
+  if (type === "lp") { const al = s / (2 * q); return [(1 - c) / 2, 1 - c, (1 - c) / 2, 1 + al, -2 * c, 1 - al]; }
   const al = s / 2 * Math.SQRT2, sa = 2 * Math.sqrt(A) * al;
   if (type === "hs") return [A * ((A + 1) + (A - 1) * c + sa), -2 * A * ((A - 1) + (A + 1) * c), A * ((A + 1) + (A - 1) * c - sa), (A + 1) - (A - 1) * c + sa, 2 * ((A - 1) - (A + 1) * c), (A + 1) - (A - 1) * c - sa];
   return [A * ((A + 1) - (A - 1) * c + sa), 2 * A * ((A - 1) - (A + 1) * c), A * ((A + 1) - (A - 1) * c - sa), (A + 1) + (A - 1) * c + sa, -2 * ((A - 1) + (A + 1) * c), (A + 1) + (A - 1) * c - sa];
@@ -677,27 +742,28 @@ function magDb([b0, b1, b2, a0, a1, a2], f, sr) {
   const nr = b0 + b1 * c1 + b2 * c2, ni = -(b1 * s1 + b2 * s2), dr = a0 + a1 * c1 + a2 * c2, di = -(a1 * s1 + a2 * s2);
   return 10 * Math.log10(Math.max(1e-30, (nr * nr + ni * ni) / Math.max(1e-30, dr * dr + di * di)));
 }
-function drawEQ(cv, s) {
+function drawPEQ(cv, e, color, extraList) {
   if (!cv || !cv.clientWidth) return;
   const W = cv.clientWidth, H = cv.clientHeight, dpr = window.devicePixelRatio || 1;
   cv.width = W * dpr; cv.height = H * dpr;
   const g = cv.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0);
-  const sr = 48000, R = 15, fx = f => Math.log(f / 20) / Math.log(1000) * W, fy = db => H / 2 - db / R * (H / 2 - 6);
+  const sr = 48000, R = 18, fx = f => Math.log(f / 20) / Math.log(1000) * W, fy = db => H / 2 - db / R * (H / 2 - 6);
   g.strokeStyle = "#ffffff12"; g.fillStyle = "#ffffff55"; g.font = "9px ui-monospace,Menlo,monospace";
   [50, 100, 200, 500, 1000, 2000, 5000, 10000].forEach(f => { g.beginPath(); g.moveTo(fx(f), 0); g.lineTo(fx(f), H); g.stroke(); g.fillText(fHz(f), fx(f) + 2, H - 3); });
-  [-12, -6, 0, 6, 12].forEach(d => { g.beginPath(); g.moveTo(0, fy(d)); g.lineTo(W, fy(d)); g.stroke(); });
-  const e = s.settings.eq, hp = s.settings.highPass;
-  const bands = e.enabled ? [biq("ls", e.lowFrequency, e.lowGainDb, 0, sr), biq("peak", e.midFrequency, e.midGainDb, 1 / (2 * Math.sinh(Math.log(2) / 2 * e.midBandwidth * (2 * Math.PI * e.midFrequency / sr) / Math.sin(2 * Math.PI * e.midFrequency / sr))), sr), biq("hs", e.highFrequency, e.highGainDb, 0, sr)] : [];
-  const hpf = hp.enabled ? [biq("hp", hp.frequency, 0, 0.5411961, sr), biq("hp", hp.frequency, 0, 1.3065630, sr)] : [];
+  [-18, -12, -6, 0, 6, 12, 18].forEach(d => { g.beginPath(); g.moveTo(0, fy(d)); g.lineTo(W, fy(d)); g.stroke(); });
+  const col = color.startsWith("var(") ? getComputedStyle(document.documentElement).getPropertyValue(color.slice(4, -1)).trim() : color;
+  const bands = e.enabled ? BAND_KEYS.map(k => bandBiquad(e[k], sr)) : [];
   const curve = (list, style, dash) => {
     g.beginPath(); g.setLineDash(dash || []); g.strokeStyle = style; g.lineWidth = 2;
     for (let x = 0; x <= W; x += 2) { const f = 20 * Math.pow(1000, x / W); const db = list.reduce((a, k) => a + magDb(k, f, sr), 0); const y = fy(clamp(db, -R - 2, R + 2)); x ? g.lineTo(x, y) : g.moveTo(x, y); }
     g.stroke(); g.setLineDash([]);
   };
-  curve(bands.concat(hpf), "#ffffff70", [4, 4]);
-  curve(bands, getComputedStyle(document.documentElement).getPropertyValue("--eq").trim() || "#7d6");
-  if (e.enabled) [[e.lowFrequency, e.lowGainDb, "L"], [e.midFrequency, e.midGainDb, "M"], [e.highFrequency, e.highGainDb, "H"]].forEach(([f, d, l]) => {
-    g.fillStyle = "#73d966"; g.beginPath(); g.arc(fx(f), fy(d), 8, 0, 7); g.fill(); g.fillStyle = "#000"; g.font = "bold 9px sans-serif"; g.fillText(l, fx(f) - 3, fy(d) + 3);
+  if (extraList && extraList.length) curve(bands.concat(extraList), "#ffffff70", [4, 4]);
+  curve(bands, col);
+  ["L", "LM", "HM", "H"].forEach((l, i) => {
+    const b = e[BAND_KEYS[i]], x = fx(b.frequency), y = fy(usesGain(b) ? b.gainDb : 0);
+    g.globalAlpha = e.enabled ? 1 : .5; g.fillStyle = col; g.beginPath(); g.arc(x, y, 10, 0, 7); g.fill();
+    g.globalAlpha = 1; g.fillStyle = "#000"; g.font = "bold 9px sans-serif"; g.textAlign = "center"; g.fillText(l, x, y + 3); g.textAlign = "start";
   });
 }
 
@@ -740,7 +806,7 @@ function meters(m) {
 }
 // Meters animate at display rate from the last frame received (~15 Hz).
 (function frame() { ticks.forEach(f => f()); requestAnimationFrame(frame); })();
-window.addEventListener("resize", () => S && drawEQ(document.querySelector("#lcd canvas.graph"), S));
+window.addEventListener("resize", () => { drawChEQ && drawChEQ(); drawMainEQ && drawMainEQ(); });
 
 // ---------- connection ----------
 let lastMsg = 0;

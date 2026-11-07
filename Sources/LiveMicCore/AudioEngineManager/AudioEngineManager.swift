@@ -129,11 +129,25 @@ public final class AudioEngineManager {
     }
     public static let faderRange: ClosedRange<Float> = -90...10
 
+    // MARK: Main bus
+
+    /// MAIN bus EQ (4-band Yamaha-style PEQ) on the whole mix (mic + app), before the limiter.
+    /// System tuning: not part of presets; the app stores it on its own (`onSystemChange`).
+    public var mainEQ = PEQ() {
+        didSet { if let e = mainEQNode { EffectsChain.configure(e, mainEQ) }; if mainEQ != oldValue { onSystemChange?() } }
+    }
+    /// Mutes only the main L/R out (the sub keeps playing). MUTE (`isMuted`) silences everything.
+    public var mainOutMuted = false {
+        didSet { lm_sub_set_main_muted(subKernel, mainOutMuted) }
+    }
+    @ObservationIgnored public var onSystemChange: (() -> Void)?
+    private var mainEQNode: AVAudioUnitEQ?
+
     // MARK: Sub out
 
     /// Sub tuning (live). The device is `DeviceManager.selectedSubOutputUID`; changing it needs a restart.
     public var sub = SubOutSettings() {
-        didSet { pushSub(); if sub != oldValue { onSubChange?(sub) } }
+        didSet { pushSub(); if sub != oldValue { onSubChange?(sub); onSystemChange?() } }
     }
     @ObservationIgnored public var onSubChange: ((SubOutSettings) -> Void)?
     public private(set) var subMeter = MeterReading.silent
@@ -375,12 +389,14 @@ public final class AudioEngineManager {
             }
             let hardware = try HardwareIO(device: ioDevice, micOffset: micOffset, micChannels: micChannels,
                                           appOffset: appOffset, appChannels: appChannels)
+            // The sub stage always runs (it also does MAIN OUT mute); its outputs exist only with a sub device.
+            lm_sub_reset(subKernel, hardware.sampleRate)
+            lm_io_set_sub(hardware.io, subKernel, 0, 0)
             // Sub outputs follow the main device's outputs (and the mic device's, if it has any).
             if let subDevice {
                 let subOffset = UInt32(output.outputChannels) + (input.id != output.id ? UInt32(input.outputChannels) : 0)
                 let subCh = UInt32(min(2, subDevice.outputChannels))
                 if hardware.deviceOutputChannels >= subOffset + subCh, subCh > 0 {
-                    lm_sub_reset(subKernel, hardware.sampleRate)
                     lm_io_set_sub(hardware.io, subKernel, subOffset, subCh)
                     subActive = true
                     record("SUB: \(subDevice.name) = kênh ra \(subOffset + 1)–\(subOffset + subCh)")
@@ -443,7 +459,12 @@ public final class AudioEngineManager {
                 engine.connect(appEQ, to: bus, fromBus: 0, toBus: 1, format: stereo)
                 appActive = true
             }
-            engine.connect(bus, to: fx.limiter, format: stereo)
+            let mainEQ = EffectsChain.makePEQ()
+            EffectsChain.configure(mainEQ, self.mainEQ)
+            mainEQNode = mainEQ
+            engine.attach(mainEQ)
+            engine.connect(bus, to: mainEQ, format: stereo)
+            engine.connect(mainEQ, to: fx.limiter, format: stereo)
             engine.connect(fx.limiter, to: outAV, format: stereo)
             engine.connect(outAV, to: engine.mainMixerNode, format: stereo)
             engine.mainMixerNode.outputVolume = 1
@@ -494,6 +515,7 @@ public final class AudioEngineManager {
         effects = nil
         appUnit = nil
         appEQ = nil
+        mainEQNode = nil
         appActive = false
         appMeter = .silent
         subActive = false
@@ -742,15 +764,20 @@ public final class AudioEngineManager {
     /// region deepens it by 3 dB (down to −12 dB).
     public func applyEQCut(for cluster: NotchBank.Cluster) {
         var eq = settings.eq
-        let center = min(8000, max(250, cluster.centerHz))
-        let sameRegion = eq.enabled && eq.midGainDb < 0 && abs(log2(eq.midFrequency / center)) < 0.3
+        let center = PEQ.snapFrequency(min(8000, max(250, cluster.centerHz)))
+        // LOW-MID below 1.5 kHz, HIGH-MID above (like the two mid bands of a Yamaha PEQ).
+        let key: WritableKeyPath<PEQ, PEQ.Band> = center < 1500 ? \.lowMid : \.highMid
+        var b = eq[keyPath: key]
+        let sameRegion = eq.enabled && b.gainDb < 0 && abs(log2(b.frequency / center)) < 0.3
         eq.enabled = true
-        eq.midFrequency = center
-        eq.midBandwidth = min(3, cluster.octaves)
-        eq.midGainDb = sameRegion ? max(-12, eq.midGainDb - 3) : -3
-        settings.eq = eq
-        record(String(format: "EQ cắt rộng %.0f Hz, %.1f oct, %.0f dB (cụm %d notch %.0f–%.0f Hz)",
-                      center, eq.midBandwidth, eq.midGainDb, cluster.count, cluster.lowHz, cluster.highHz))
+        b.type = .peak
+        b.frequency = center
+        b.q = (PEQ.q(fromOctaves: min(3, cluster.octaves)) * 100).rounded() / 100
+        b.gainDb = sameRegion ? max(-12, b.gainDb - 3) : -3
+        eq[keyPath: key] = b
+        settings.eq = eq.clamped()
+        record(String(format: "EQ cắt rộng %.0f Hz, Q %.2f, %.0f dB (cụm %d notch %.0f–%.0f Hz)",
+                      center, b.q, b.gainDb, cluster.count, cluster.lowHz, cluster.highHz))
     }
 
     public func removeNotch(slot: Int) {

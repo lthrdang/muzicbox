@@ -85,6 +85,24 @@ public enum Response {
             + shelf(Double(eq.highFrequency), gainDb: Double(eq.highGainDb), high: true, sr: sr).db(at: f, sampleRate: sr)
     }
 
+    /// One PEQ band (RBJ: shelves S = 1, peak with its Q, HPF/LPF 12 dB/oct Butterworth).
+    public static func bandDb(_ b: PEQ.Band, at f: Double, sampleRate sr: Double = 48_000) -> Double {
+        let f0 = Double(b.frequency), g = Double(b.gainDb)
+        switch b.type {
+        case .lowShelf: return shelf(f0, gainDb: g, high: false, sr: sr).db(at: f, sampleRate: sr)
+        case .highShelf: return shelf(f0, gainDb: g, high: true, sr: sr).db(at: f, sampleRate: sr)
+        case .peak: return peaking(f0, gainDb: g, q: Double(b.q), sr: sr).db(at: f, sampleRate: sr)
+        case .highPass: return highPass(f0, q: 0.5.squareRoot(), sr: sr).db(at: f, sampleRate: sr)
+        case .lowPass: return lowPass(f0, q: 0.5.squareRoot(), sr: sr).db(at: f, sampleRate: sr)
+        }
+    }
+
+    /// 4-band PEQ (0 dB when bypassed).
+    public static func peqDb(_ e: PEQ, at f: Double, sampleRate sr: Double = 48_000) -> Double {
+        guard e.enabled else { return 0 }
+        return e.bands.reduce(0) { $0 + bandDb($1, at: f, sampleRate: sr) }
+    }
+
     /// 24 dB/oct Butterworth high-pass (two biquads, as in the DSP).
     public static func highPassDb(_ hp: ChainSettings.HighPass, at f: Double, sampleRate sr: Double = 48_000) -> Double {
         guard hp.enabled else { return 0 }

@@ -98,7 +98,7 @@ import Testing
         #expect(s.reverb.preset == ChainSettings.Reverb().preset)
         #expect(s.gate.enabled)
         #expect(s.gate.thresholdDb == ChainSettings.Gate().thresholdDb)
-        #expect(s.eq == ChainSettings.EQ(), "wrong-typed value falls back to default")
+        #expect(s.eq == PEQ(), "wrong-typed value falls back to default")
     }
 
     @Test func storeSavesLoadsAndDeletes() throws {

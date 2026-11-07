@@ -46,6 +46,7 @@ final class AppModel {
     private static let appSourceNameKey = "app.sourceName"
     private static let subKey = "sub.settings"
     private static let subDeviceKey = "sub.deviceUID"
+    private static let mainEQKey = "main.eq"
 
     init() {
         devices = DeviceManager()
@@ -55,6 +56,11 @@ final class AppModel {
         // Sub out: venue tuning + device, remembered across launches.
         if let d = UserDefaults.standard.data(forKey: Self.subKey), let s = SubOutSettings.decodeLenient(d) { engine.sub = s }
         devices.selectedSubOutputUID = UserDefaults.standard.string(forKey: Self.subDeviceKey)
+        if let d = UserDefaults.standard.data(forKey: Self.mainEQKey), let e = PEQ.decodeLenient(d) { engine.mainEQ = e }
+        engine.onSystemChange = { [weak engine] in
+            guard let engine, let d = try? JSONEncoder().encode(engine.mainEQ) else { return }
+            UserDefaults.standard.set(d, forKey: AppModel.mainEQKey)
+        }
         engine.onSubChange = { s in
             if let d = try? JSONEncoder().encode(s) { UserDefaults.standard.set(d, forKey: AppModel.subKey) }
         }

@@ -53,15 +53,18 @@ import Testing
     }
 
     @Test func eqResponseMatchesSettings() {
-        var eq = ChainSettings.EQ()
-        #expect(abs(Response.eqDb(eq, at: 1000)) < 0.01, "flat EQ")
-        eq.midGainDb = 6
-        eq.midFrequency = 2000
-        #expect(abs(Response.eqDb(eq, at: 2000) - 6) < 0.05)
-        eq.lowGainDb = -6
-        #expect(abs(Response.eqDb(eq, at: 30) - (-6)) < 0.3)
+        var eq = PEQ()
+        #expect(abs(Response.peqDb(eq, at: 1000)) < 0.01, "flat EQ")
+        eq.highMid.gainDb = 6
+        eq.highMid.frequency = 2000
+        #expect(abs(Response.peqDb(eq, at: 2000) - 6) < 0.05)
+        eq.low.gainDb = -6
+        #expect(abs(Response.peqDb(eq, at: 30) - (-6)) < 0.3)
+        eq.low.type = .highPass
+        eq.low.frequency = 100
+        #expect(abs(Response.peqDb(eq, at: 100) - (-3.01)) < 0.1 && Response.peqDb(eq, at: 25) < -20)
         eq.enabled = false
-        #expect(Response.eqDb(eq, at: 2000) == 0)
+        #expect(Response.peqDb(eq, at: 2000) == 0)
         let hp = ChainSettings.HighPass(enabled: true, frequency: 100)
         #expect(abs(Response.highPassDb(hp, at: 100) - (-3.01)) < 0.1, "Butterworth −3 dB at fc")
         #expect(Response.highPassDb(hp, at: 50) < -22, "24 dB/oct")

@@ -178,6 +178,8 @@ final class RemoteControl {
         if case .app(let id, let name) = e.appSource, !m.audioApps.contains(where: { $0.bundleID == id }) {
             st.app.choices.append(["bundle:" + id, name, ""])
         }
+        st.mainEQ = e.mainEQ
+        st.mainOutMuted = e.mainOutMuted
         st.sub.settings = e.sub
         st.sub.device = m.devices.selectedSubOutputUID ?? ""
         st.sub.deviceName = m.devices.selectedSubOutput?.name ?? ""
@@ -250,6 +252,11 @@ final class RemoteControl {
         if let v = c.muted { e.isMuted = v }
         if let v = c.appDb { e.appFaderDb = v }
         if let v = c.appMuted { e.appMuted = v }
+        if let patch = c.mainEQPatch {
+            let q = try e.mainEQ.applying(patch: patch)
+            if q != e.mainEQ { e.mainEQ = q }
+        }
+        if let v = c.mainOutMuted { e.mainOutMuted = v }
         if let patch = c.subPatch {
             let s = try e.sub.applying(patch: patch)
             if s != e.sub { e.sub = s }

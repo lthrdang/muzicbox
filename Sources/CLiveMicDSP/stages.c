@@ -361,6 +361,7 @@ void lm_sub_reset(LMSubStage *s, double sampleRate) {
     float l = lm_load_f(&s->levelDb);
     s->gain = (!on || lm_load_i32(&s->muted) || l <= -90.0f) ? 0.0f : db_to_lin(l);
     s->mainMix = (on && lm_load_i32(&s->mainHighPass)) ? 1.0f : 0.0f;
+    s->mainGain = lm_load_i32(&s->mainMuted) ? 0.0f : 1.0f;
     s->meter.meanSquare = 0;
 }
 
@@ -400,7 +401,11 @@ void lm_sub_process(LMSubStage *s, float *mainL, float *mainR, float *subA, floa
     const int on = lm_load_i32(&s->enabled);
     const float lvl = lm_load_f(&s->levelDb);
     const float gainTarget = (!on || lm_load_i32(&s->muted) || lvl <= -90.0f) ? 0.0f : db_to_lin(lvl);
-    const float mixTarget = (on && lm_load_i32(&s->mainHighPass)) ? 1.0f : 0.0f;
+    // The mains are only high-passed when a sub actually plays the low end.
+    const float mixTarget = (on && lm_load_i32(&s->mainHighPass) && (subA || subB)) ? 1.0f : 0.0f;
+    const float mainTarget = lm_load_i32(&s->mainMuted) ? 0.0f : 1.0f;
+    const float muteStep = 1.0f / (float)(0.005 * s->sampleRate);   // 5 ms, like the master mute
+    float mg = s->mainGain;
     const float pol = lm_load_i32(&s->invert) ? -1.0f : 1.0f;
     const int ssOn = lm_load_i32(&s->subsonicOn);
     float dms = clampf(lm_load_f(&s->delayMs), 0.0f, 20.0f);
@@ -437,15 +442,20 @@ void lm_sub_process(LMSubStage *s, float *mainL, float *mainR, float *subA, floa
         // Main: LR4 high-pass at the crossover (crossfaded in/out so toggling never clicks).
         if (mix < mixTarget) { mix += mixStep; if (mix > mixTarget) mix = mixTarget; }
         else if (mix > mixTarget) { mix -= mixStep; if (mix < mixTarget) mix = mixTarget; }
+        if (mg < mainTarget) { mg += muteStep; if (mg > mainTarget) mg = mainTarget; }
+        else if (mg > mainTarget) { mg -= muteStep; if (mg < mainTarget) mg = mainTarget; }
         if (mainL && mainR) {
             float hl = biquad_run(&s->hp[0], s->zHp[0][0], l); hl = biquad_run(&s->hp[1], s->zHp[0][1], hl);
             float hr = biquad_run(&s->hp[0], s->zHp[1][0], r); hr = biquad_run(&s->hp[1], s->zHp[1][1], hr);
-            if (mix > 0.0f) { mainL[i] = l + (hl - l) * mix; mainR[i] = r + (hr - r) * mix; }
+            float ol = l + (hl - l) * mix, or_ = r + (hr - r) * mix;
+            mainL[i] = ol * mg;
+            mainR[i] = or_ * mg;
         }
     }
     s->ringPos = pos;
     s->gain = fabsf(g - gainTarget) < 1e-6f ? gainTarget : g;
     s->mainMix = mix;
+    s->mainGain = mg;
     meter_commit(&s->meter, peak, frames ? sumSq / (float)frames : 0.0f, clips, frames, s->sampleRate);
 }
 
@@ -468,6 +478,8 @@ void lm_sub_set_eq(LMSubStage *s, int32_t band, float freq, float gainDb, float 
     lm_store_f(&s->eq[band].gainDb, gainDb);
     lm_store_f(&s->eq[band].q, q);
 }
+
+void lm_sub_set_main_muted(LMSubStage *s, bool muted) { lm_store_i32(&s->mainMuted, muted ? 1 : 0); }
 
 float lm_sub_peak(const LMSubStage *s) { return lm_load_f(&s->meter.peak); }
 float lm_sub_rms(const LMSubStage *s) { return lm_load_f(&s->meter.rms); }
