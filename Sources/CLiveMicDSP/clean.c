@@ -30,6 +30,9 @@ void lm_clean_init(LMCleanStage *s) {
     s->sampleRate = 48000.0;
     s->gateGain = 1.0f;
     s->gateGainOut = 1.0f;
+    s->preEnabled = 0;
+    s->preAmount = 0.4f;
+    s->preMix = 1.0f;
 }
 
 bool lm_clean_allocate(LMCleanStage *s, uint32_t inChannels, uint32_t outChannels, uint32_t maxFrames, double sampleRate) {
@@ -43,6 +46,13 @@ bool lm_clean_allocate(LMCleanStage *s, uint32_t inChannels, uint32_t outChannel
     s->gateGain = 1.0f;
     s->holdLeft = 0;
     s->gateOpenState = 1;
+    s->preEnvDb = 0.0f;
+    s->preMix = lm_load_i32(&s->preEnabled) ? 0.0f : 1.0f;
+    {
+        float t, r, w, m;
+        lm_precomp_curve(lm_load_f(&s->preAmount), &t, &r, &w, &m);
+        s->preGainDb = m + lm_load_f(&s->preOutputDb);
+    }
     return lm_inbuffer_alloc(&s->in, inChannels, outChannels, maxFrames);
 }
 
@@ -59,10 +69,18 @@ static void route(LMCleanStage *s, AudioBufferList *out, uint32_t frames) {
     }
 }
 
+static void precomp_process(LMCleanStage *s, AudioBufferList *out, uint32_t frames);
+static void hpf_gate_process(LMCleanStage *s, const AudioBufferList *in, AudioBufferList *out, uint32_t frames);
+
 void lm_clean_process(LMCleanStage *s, const AudioBufferList *in, AudioBufferList *out, uint32_t frames) {
     route(s, out, frames);
+    if (in->mNumberBuffers == 0 || out->mNumberBuffers == 0) return;
+    hpf_gate_process(s, in, out, frames);
+    precomp_process(s, out, frames);
+}
+
+static void hpf_gate_process(LMCleanStage *s, const AudioBufferList *in, AudioBufferList *out, uint32_t frames) {
     uint32_t inCh = in->mNumberBuffers, outCh = out->mNumberBuffers;
-    if (inCh == 0 || outCh == 0) return;
     uint32_t nCh = outCh < LM_MAX_CHANNELS ? outCh : LM_MAX_CHANNELS;
 
     // --- High-pass: recompute coefficients only when the frequency changed (math only, RT-safe).
@@ -162,6 +180,78 @@ void lm_clean_process(LMCleanStage *s, const AudioBufferList *in, AudioBufferLis
     lm_store_i32(&s->gateOpen, open);
     lm_store_f(&s->gateGainOut, g);
 }
+
+// --- Preamp compressor (in place, after the gate).
+
+void lm_precomp_curve(float amount, float *thresholdDb, float *ratio, float *kneeDb, float *makeupDb) {
+    if (amount < 0.0f) amount = 0.0f;
+    if (amount > 1.0f) amount = 1.0f;
+    *thresholdDb = -6.0f - 30.0f * amount;   // −6 … −36 dBFS
+    *ratio = 1.5f + 6.5f * amount * amount;  // 1.5:1 … 8:1
+    *kneeDb = 12.0f;
+    // Auto make-up: give back ~60 % of the reduction a −12 dBFS voice would get.
+    *makeupDb = -0.6f * lm_comp_gain_db(-12.0f, *thresholdDb, *ratio, *kneeDb);
+}
+
+static void precomp_process(LMCleanStage *s, AudioBufferList *out, uint32_t frames) {
+    const float bypassTarget = lm_load_i32(&s->preEnabled) ? 0.0f : 1.0f;
+    float mix = s->preMix;
+    if (mix >= 1.0f && bypassTarget >= 1.0f) {
+        s->preEnvDb = 0.0f;
+        lm_store_f(&s->preReductionDb, 0.0f);
+        return;
+    }
+    uint32_t ch = out->mNumberBuffers;
+    float t, r, w, makeup;
+    lm_precomp_curve(lm_load_f(&s->preAmount), &t, &r, &w, &makeup);
+    const float gainTarget = makeup + lm_load_f(&s->preOutputDb);
+    const int32_t fast = lm_load_i32(&s->preFast);
+    const float sr = (float)s->sampleRate;
+    const float aCoef = 1.0f - expf(-1.0f / ((fast ? 1.0f : 10.0f) * 0.001f * sr));
+    const float relFast = 1.0f - expf(-1.0f / (60.0f * 0.001f * sr));
+    const float bypassStep = 1.0f / (0.010f * sr);
+    const float gainCoef = 1.0f - expf(-1.0f / (0.020f * sr));  // make-up/trim glide
+    float env = s->preEnvDb, gdb = s->preGainDb, minGr = 0.0f;
+
+    for (uint32_t i = 0; i < frames; i++) {
+        float peak = 0.0f;
+        for (uint32_t c = 0; c < ch; c++) {
+            float v = fabsf(((float *)out->mBuffers[c].mData)[i]);
+            if (v > peak) peak = v;
+        }
+        float target = lm_comp_gain_db(20.0f * log10f(peak + 1e-9f), t, r, w);
+        float coef;
+        if (target < env) coef = aCoef;
+        else if (fast) coef = relFast;
+        else {
+            // Opto: 80 ms near unity, slower the deeper the reduction (up to ~1 s).
+            float relMs = 80.0f - 60.0f * env;  // env ≤ 0
+            if (relMs > 1000.0f) relMs = 1000.0f;
+            coef = 1.0f / (relMs * 0.001f * sr);  // first-order approx, cheap
+        }
+        env += (target - env) * coef;
+        if (env < minGr) minGr = env;
+        gdb += (gainTarget - gdb) * gainCoef;
+        float g = powf(10.0f, (env + gdb) / 20.0f);
+        if (mix < bypassTarget) { mix += bypassStep; if (mix > bypassTarget) mix = bypassTarget; }
+        else if (mix > bypassTarget) { mix -= bypassStep; if (mix < bypassTarget) mix = bypassTarget; }
+        float gain = g + (1.0f - g) * mix;
+        for (uint32_t c = 0; c < ch; c++) ((float *)out->mBuffers[c].mData)[i] *= gain;
+    }
+    s->preEnvDb = env > -1e-6f ? 0.0f : env;
+    s->preGainDb = gdb;
+    s->preMix = mix;
+    lm_store_f(&s->preReductionDb, mix >= 1.0f ? 0.0f : minGr);
+}
+
+void lm_clean_set_precomp(LMCleanStage *s, bool enabled, float amount, bool fast, float outputDb) {
+    lm_store_f(&s->preAmount, amount);
+    lm_store_i32(&s->preFast, fast ? 1 : 0);
+    lm_store_f(&s->preOutputDb, outputDb);
+    lm_store_i32(&s->preEnabled, enabled ? 1 : 0);
+}
+
+float lm_clean_precomp_reduction_db(const LMCleanStage *s) { return lm_load_f(&s->preReductionDb); }
 
 void lm_clean_set_hpf(LMCleanStage *s, bool enabled, float freq) {
     lm_store_f(&s->hpfFreq, freq);

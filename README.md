@@ -68,9 +68,9 @@ Script này tự nạp plugin macro của swift-testing. Khi chỉ có Command L
 Cửa sổ được bố trí như một bàn mixer số:
 
 - **Thanh trên cùng**: START/STOP, trạng thái (MUTED / ON AIR), thiết bị vào/ra, độ trễ, CPU, số lần dropout, chọn preset (scene).
-- **CH 1 · MIC**: knob GAIN, đèn PEAK, các khối xử lý theo thứ tự tín hiệu (HPF, GATE, CHỐNG HÚ, TUNE, EQ, COMP, INSERT). Ô đèn bên trái mỗi khối dùng để bật hoặc bypass; bấm vào tên khối để mở trang của nó trên màn hình giữa. Bên dưới có 2 knob FX send (mix của delay và reverb), nút MUTE kênh, fader kênh (−∞…+10 dB, nằm sau compressor và trước delay/reverb) và meter vào.
+- **CH 1 · MIC**: knob GAIN, đèn PEAK, các khối xử lý theo thứ tự tín hiệu (HPF, GATE, PRE COMP, CHỐNG HÚ, TUNE, EQ, COMP, INSERT). Ô đèn bên trái mỗi khối dùng để bật hoặc bypass; bấm vào tên khối để mở trang của nó trên màn hình giữa. Bên dưới có 2 knob FX send (mix của delay và reverb), nút MUTE kênh, fader kênh (−∞…+10 dB, nằm sau compressor và trước delay/reverb) và meter vào.
 - **FX 1 DELAY / FX 2 REVERB**: nút ON, các thông số chính, fader = mix.
-- **Màn hình giữa**: các trang SETUP, HPF/GATE, CHỐNG HÚ, TUNE, EQ (đồ thị có điểm kéo được), COMP (đường cong nén + GR), INSERT, DELAY, REVERB, MAIN, PRESET, DEBUG.
+- **Màn hình giữa**: các trang SETUP, HPF/GATE, PRE COMP (compressor preamp một núm: OPTO/FAST, OUTPUT, đường cong + GR), CHỐNG HÚ, TUNE, EQ (đồ thị có điểm kéo được), COMP (đường cong nén + GR), INSERT, DELAY, REVERB, MAIN, PRESET, DEBUG.
 - **MAIN**: limiter (luôn bật), MUTE (Space), PANIC (Esc), fader master và meter ra.
 
 Thao tác với knob và fader: kéo lên/xuống, giữ ⌥ để chỉnh tinh, nhấp đúp để về giá trị mặc định. Fader MAIN không có giá trị mặc định nên nhấp đúp không làm loa to lên. Fader và mute (cả kênh lẫn master) không được lưu trong preset.
@@ -127,7 +127,7 @@ Khối 4 trong chuỗi, nằm sau chống hú và trước EQ. Mặc định t�
 ### Chống hú (Phase 3)
 
 ```
-audio thread:  HPF/Gate → [FeedbackStage: 12 notch biquad] → EQ → …
+audio thread:  HPF/Gate/Preamp comp → [FeedbackStage: 12 notch biquad] → EQ → …
                               │ ghi tín hiệu vào (sau HPF) vào ring buffer lock-free
 detector thread (5 ms/lần):   ▼
                FFT 4096, hop 512, Hann (vDSP) → tìm đỉnh → theo dõi theo thời gian
@@ -159,7 +159,7 @@ Unit test dùng tín hiệu tổng hợp (`Tests/LiveMicCoreTests/FeedbackTests.
 ### Chuỗi hiệu ứng (Phase 2)
 
 ```
-InputStage → HPF+Gate (C) → Chống hú (C, 12 notch) → Autotune (C) → EQ (AVAudioUnitEQ) → Compressor
+InputStage → HPF+Gate+Preamp comp (C) → Chống hú (C, 12 notch) → Autotune (C) → EQ (AVAudioUnitEQ) → Compressor
 → [Plugin AU: Phase 4] → Delay (AVAudioUnitDelay) → Reverb (AVAudioUnitReverb)
 → Limiter (AU PeakLimiter, luôn bật) → OutputStage (master, mute)
 ```

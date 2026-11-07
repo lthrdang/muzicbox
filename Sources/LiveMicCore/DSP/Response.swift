@@ -74,6 +74,20 @@ public enum Response {
         }
     }
 
+    /// Preamp compressor: threshold, ratio, knee and automatic make-up for an amount (0…100 %).
+    public static func preampCurve(amountPercent: Float) -> (thresholdDb: Float, ratio: Float, kneeDb: Float, makeupDb: Float) {
+        var t: Float = 0, r: Float = 0, w: Float = 0, m: Float = 0
+        lm_precomp_curve(amountPercent / 100, &t, &r, &w, &m)
+        return (t, r, w, m)
+    }
+
+    /// Static curve of the preamp compressor (output level for an input level).
+    public static func preampOutDb(_ p: ChainSettings.PreampComp, inputDb: Float) -> Float {
+        guard p.enabled else { return inputDb }
+        let c = preampCurve(amountPercent: p.amountPercent)
+        return inputDb + lm_comp_gain_db(inputDb, c.thresholdDb, c.ratio, c.kneeDb) + c.makeupDb + p.outputDb
+    }
+
     /// Static compressor curve: output level for an input level (LiveMic compressor, makeup included).
     public static func compressorOutDb(_ c: ChainSettings.Compressor, inputDb: Float) -> Float {
         guard c.enabled else { return inputDb }

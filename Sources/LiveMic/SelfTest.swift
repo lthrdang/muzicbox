@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 import LiveMicCore
 
-/// `LiveMic --selftest [seconds] [--in <name>] [--out <name>] [--buffer <frames>]`
+/// `LiveMic --selftest [seconds] [--in <name>] [--out <name>] [--buffer <frames>] [--precomp]`
 ///
 /// Runs the real engine headless and ALWAYS MUTED (the output stage writes silence), printing
 /// meters and glitch counters once a second. Lets the pipeline be checked without making sound.
@@ -40,7 +40,11 @@ enum SelfTest {
             engine.settings.autotune.enabled = true
             engine.settings.autotune.hardTune = true
         }
-        print("preset: \(presetName)\(engine.settings.autotune.enabled ? " + autotune" : "")\(engine.settings.autotune.hardTune ? " (hard)" : "")")
+        if arguments.contains("--precomp") {
+            engine.settings.preampComp.enabled = true
+            engine.settings.preampComp.amountPercent = 80
+        }
+        print("preset: \(presetName)\(engine.settings.preampComp.enabled ? " + preamp comp" : "")\(engine.settings.autotune.enabled ? " + autotune" : "")\(engine.settings.autotune.hardTune ? " (hard)" : "")")
 
         print("SELFTEST (muted) \(seconds)s — mic permission: \(MicPermission.current)")
         if MicPermission.current != .granted { print("WARNING: no mic permission → input will be silence; engine/clock checks still valid") }

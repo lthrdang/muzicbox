@@ -10,6 +10,7 @@ public struct DynamicsReadout: Equatable, Sendable {
     public var tuneCents: Float = 0
     public var gateOpen = true
     public var gateGainDb: Float = 0
+    public var preampReductionDb: Float = 0
     public var compressorReductionDb: Float = 0
     public static let idle = DynamicsReadout()
 }
@@ -91,6 +92,8 @@ final class EffectsChain {
 
         lm_clean_set_hpf(cleanKernel, s.highPass.enabled, s.highPass.frequency)
         lm_clean_set_gate(cleanKernel, s.gate.enabled, s.gate.thresholdDb, s.gate.rangeDb, s.gate.releaseMs)
+        let p = s.preampComp
+        lm_clean_set_precomp(cleanKernel, p.enabled, p.amountPercent / 100, p.fast, p.outputDb)
 
         lm_fs_set_enabled(feedbackKernel, s.feedback.enabled)
         if let suppressor {
@@ -172,6 +175,7 @@ final class EffectsChain {
         r.tuneCents = lm_tune_correction_cents(tuneKernel)
         let g = lm_clean_gate_gain(cleanKernel)
         r.gateGainDb = g > 0 ? 20 * log10f(g) : -90
+        r.preampReductionDb = lm_clean_precomp_reduction_db(cleanKernel)
         r.compressorReductionDb = lm_comp_reduction_db(compKernel)
         if !compressor.bypass {
             var amount: AudioUnitParameterValue = 0
@@ -189,7 +193,7 @@ final class EffectsChain {
     }
 
     var latencyBreakdown: String {
-        let names = ["HPF/Gate", "Chống hú", "Autotune", "EQ", "Comp LiveMic", "Comp Apple", "Delay", "Reverb", "Limiter"]
+        let names = ["HPF/Gate/Preamp comp", "Chống hú", "Autotune", "EQ", "Comp LiveMic", "Comp Apple", "Delay", "Reverb", "Limiter"]
         return zip(names, nodes).map { name, node in
             String(format: "%@ %.2f ms%@", name, node.auAudioUnit.latency * 1000,
                    node.auAudioUnit.shouldBypassEffect ? " (bypass)" : "")

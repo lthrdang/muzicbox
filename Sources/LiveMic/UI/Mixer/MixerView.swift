@@ -4,13 +4,14 @@ import SwiftUI
 
 /// Pages of the console's screen.
 enum MixerPage: String, CaseIterable, Identifiable {
-    case setup, input, feedback, tune, eq, comp, insert, delay, reverb, main, presets, debug
+    case setup, input, preamp, feedback, tune, eq, comp, insert, delay, reverb, main, presets, debug
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .setup: return "SETUP"
         case .input: return "HPF/GATE"
+        case .preamp: return "PRE COMP"
         case .feedback: return "CHỐNG HÚ"
         case .tune: return "TUNE"
         case .eq: return "EQ"
@@ -28,6 +29,7 @@ enum MixerPage: String, CaseIterable, Identifiable {
         switch self {
         case .setup: return Console.input
         case .input: return Console.gate
+        case .preamp: return Console.preamp
         case .feedback: return Console.feedback
         case .tune: return Console.tune
         case .eq: return Console.eq
@@ -226,6 +228,10 @@ private struct ChannelStrip: View {
                     readoutColor: d.gateOpen ? .green : .orange) {
                     engine.settings.gate.enabled.toggle()
                 }
+                row("PRE COMP", s.preampComp.enabled, Console.preamp,
+                    s.preampComp.enabled ? String(format: "GR %.1f", d.preampReductionDb) : "—", page: .preamp) {
+                    engine.settings.preampComp.enabled.toggle()
+                }
                 let fixed = engine.feedback.notches.filter(\.isFixed).count
                 row("CHỐNG HÚ", s.feedback.enabled, Console.feedback,
                     engine.isLearning ? "ĐANG HỌC" : "\(fixed)+\(engine.feedback.notches.count - fixed) notch", page: .feedback,
@@ -260,7 +266,7 @@ private struct ChannelStrip: View {
 
             HStack(spacing: 4) {
                 LitButton(title: "MUTE", lit: engine.channelMuted, color: .red) { engine.channelMuted.toggle() }
-                LitButton(title: "SEL", lit: [.input, .feedback, .tune, .eq, .comp].contains(model.page), color: Console.input) {
+                LitButton(title: "SEL", lit: [.input, .preamp, .feedback, .tune, .eq, .comp].contains(model.page), color: Console.input) {
                     model.page = .eq
                 }
             }

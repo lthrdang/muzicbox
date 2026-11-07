@@ -7,6 +7,7 @@ public struct ChainSettings: Codable, Equatable, Sendable {
     public var inputGainDb: Float = 0
     public var highPass = HighPass()
     public var gate = Gate()
+    public var preampComp = PreampComp()
     public var feedback = Feedback()
     /// Fixed notches learned by "Ring out". Stored with the preset.
     public var notches: [FixedNotch] = []
@@ -29,6 +30,17 @@ public struct ChainSettings: Codable, Equatable, Sendable {
         public var thresholdDb: Float = -55       // opens above this level
         public var rangeDb: Float = -30           // attenuation when closed
         public var releaseMs: Float = 200
+    }
+
+    /// One-knob compressor of the mic preamp (after HPF and gate, before everything else).
+    public struct PreampComp: Codable, Equatable, Sendable {
+        public var enabled = false
+        /// 0…100 %: sets threshold, ratio and automatic make-up together.
+        public var amountPercent: Float = 40
+        /// false = opto (smooth, program-dependent release), true = fast (catches plosives/shouts).
+        public var fast = false
+        /// Trim after the automatic make-up, −12…+12 dB.
+        public var outputDb: Float = 0
     }
 
     public struct FixedNotch: Codable, Equatable, Sendable {

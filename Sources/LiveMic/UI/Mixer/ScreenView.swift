@@ -13,6 +13,7 @@ struct ScreenView: View {
                     Button { model.page = p } label: {
                         Text(p.title)
                             .font(.system(size: 10, weight: .bold))
+                            .lineLimit(1).minimumScaleFactor(0.7)
                             .foregroundStyle(model.page == p ? Color.black : p.color.opacity(0.9))
                             .frame(maxWidth: .infinity, minHeight: 22)
                             .background(RoundedRectangle(cornerRadius: 4).fill(model.page == p ? p.color : Color.white.opacity(0.06)))
@@ -25,6 +26,7 @@ struct ScreenView: View {
                 switch model.page {
                 case .setup: SetupPage()
                 case .input: InputPage()
+                case .preamp: PreampPage()
                 case .feedback: FeedbackView()
                 case .tune: TunePage()
                 case .eq: EQPage()
@@ -501,10 +503,86 @@ private struct CompPage: View {
     }
 }
 
+// MARK: - Preamp compressor
+
+private struct PreampPage: View {
+    @Environment(AudioEngineManager.self) private var engine
+
+    var body: some View {
+        @Bindable var engine = engine
+        let p = engine.settings.preampComp
+        let gr = engine.dynamics.preampReductionDb
+        let c = Response.preampCurve(amountPercent: p.amountPercent)
+        VStack(alignment: .leading, spacing: 10) {
+            PageHeader(title: "PREAMP COMPRESSOR", color: Console.preamp, enabled: $engine.settings.preampComp.enabled,
+                       note: "Nén một núm ngay sau preamp: giữ giọng đều trước chống hú, tune, EQ")
+            HStack(spacing: 6) {
+                LitButton(title: "OPTO", lit: !p.fast, color: Console.preamp, width: 110) { engine.settings.preampComp.fast = false }
+                LitButton(title: "FAST", lit: p.fast, color: Console.preamp, width: 110) { engine.settings.preampComp.fast = true }
+                Text(p.fast ? "attack 1 ms, nhả 60 ms — bắt tiếng bật hơi, la to" : "attack 10 ms, nhả chậm dần khi nén sâu — êm, tự nhiên")
+                    .font(.caption).foregroundStyle(Console.label)
+            }
+            HStack(alignment: .top, spacing: 14) {
+                TransferCurve(curve: { Response.preampOutDb(p, inputDb: $0) }, thresholdDb: c.thresholdDb,
+                              levelDb: engine.inputMeter.peakDb, color: Console.preamp)
+                    .frame(width: 230, height: 230)
+                VStack(spacing: 4) {
+                    Text("GR").font(.system(size: 9, weight: .bold)).foregroundStyle(Console.label)
+                    GeometryReader { geo in
+                        ZStack(alignment: .top) {
+                            Rectangle().fill(Color.black.opacity(0.7))
+                            Rectangle().fill(Console.preamp).frame(height: geo.size.height * CGFloat(min(1, -gr / 20)))
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 2))
+                    }
+                    .frame(width: 14)
+                    Text(String(format: "%.1f", gr)).font(.system(size: 10).monospacedDigit())
+                }
+                .frame(height: 230)
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 16) {
+                        Knob(label: "COMP", value: $engine.settings.preampComp.amountPercent, range: 0...100, defaultValue: 40,
+                             unit: "%", step: 1, color: Console.preamp, size: 72)
+                        Knob(label: "OUTPUT", value: $engine.settings.preampComp.outputDb, range: -12...12, defaultValue: 0,
+                             unit: "dB", step: 0.5, color: Console.preamp, size: 50, format: { String(format: "%+.1f dB", $0) })
+                    }
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(String(format: "Ngưỡng %.0f dB • Ratio %.1f:1 • Knee %.0f dB • Bù tự động %+.1f dB",
+                                    c.thresholdDb, c.ratio, c.kneeDb, c.makeupDb))
+                            .font(.system(size: 11).monospacedDigit()).foregroundStyle(Console.value)
+                        Text("Vặn COMP lên tới khi GR nhảy khoảng 3–6 dB lúc hát bình thường.")
+                        Text("Dùng cùng COMP chính: preamp nén nhẹ cho đều, COMP chính tạo tiếng.")
+                        Text("Tăng COMP làm tiếng nền to lên — nếu bị hú, giảm COMP hoặc bật GATE.")
+                    }
+                    .font(.caption).foregroundStyle(Console.label)
+                }
+            }
+            .opacity(p.enabled ? 1 : 0.6)
+            Spacer()
+        }
+        .padding(12)
+    }
+}
+
 /// Input → output level curve (−60…0 dB in, −60…+12 out).
 private struct TransferCurve: View {
-    let comp: ChainSettings.Compressor
+    let curve: (Float) -> Float
+    let thresholdDb: Float
     let levelDb: Float
+    var color: Color = Console.comp
+
+    init(comp: ChainSettings.Compressor, levelDb: Float) {
+        curve = { Response.compressorOutDb(comp, inputDb: $0) }
+        thresholdDb = comp.thresholdDb
+        self.levelDb = levelDb
+    }
+
+    init(curve: @escaping (Float) -> Float, thresholdDb: Float, levelDb: Float, color: Color) {
+        self.curve = curve
+        self.thresholdDb = thresholdDb
+        self.levelDb = levelDb
+        self.color = color
+    }
 
     var body: some View {
         Canvas { ctx, size in
@@ -520,19 +598,19 @@ private struct TransferCurve: View {
             }
             var unity = Path(); unity.move(to: CGPoint(x: x(lo), y: y(lo))); unity.addLine(to: CGPoint(x: x(hi), y: y(hi)))
             ctx.stroke(unity, with: .color(.white.opacity(0.25)), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
-            var curve = Path()
+            var path = Path()
             for i in 0...120 {
                 let inDb = lo + (hi - lo) * Float(i) / 120
-                let pt = CGPoint(x: x(inDb), y: y(Response.compressorOutDb(comp, inputDb: inDb)))
-                if i == 0 { curve.move(to: pt) } else { curve.addLine(to: pt) }
+                let pt = CGPoint(x: x(inDb), y: y(curve(inDb)))
+                if i == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
             }
-            ctx.stroke(curve, with: .color(Console.comp), lineWidth: 2)
-            let tx = x(comp.thresholdDb)
+            ctx.stroke(path, with: .color(color), lineWidth: 2)
+            let tx = x(thresholdDb)
             var t = Path(); t.move(to: CGPoint(x: tx, y: 0)); t.addLine(to: CGPoint(x: tx, y: size.height))
-            ctx.stroke(t, with: .color(Console.comp.opacity(0.4)), style: StrokeStyle(lineWidth: 1, dash: [2, 3]))
+            ctx.stroke(t, with: .color(color.opacity(0.4)), style: StrokeStyle(lineWidth: 1, dash: [2, 3]))
             if levelDb > lo {
                 let l = min(hi, levelDb)
-                let c = CGPoint(x: x(l), y: y(Response.compressorOutDb(comp, inputDb: l)))
+                let c = CGPoint(x: x(l), y: y(curve(l)))
                 ctx.fill(Path(ellipseIn: CGRect(x: c.x - 5, y: c.y - 5, width: 10, height: 10)), with: .color(.white))
             }
             ctx.draw(Text("VÀO").font(.system(size: 9)).foregroundStyle(Console.label), at: CGPoint(x: size.width - 4, y: size.height - 4), anchor: .bottomTrailing)
@@ -665,7 +743,7 @@ private struct MainPage: View {
                 }
             }
             SessionInfoView()
-            Text("Thứ tự: MIC → GAIN → HPF → GATE → CHỐNG HÚ → TUNE → EQ → COMP → [INSERT] → FADER CH1 → DELAY → REVERB → LIMITER → MAIN → LOA")
+            Text("Thứ tự: MIC → GAIN → HPF → GATE → PRE COMP → CHỐNG HÚ → TUNE → EQ → COMP → [INSERT] → FADER CH1 → DELAY → REVERB → LIMITER → MAIN → LOA")
                 .font(.caption.monospaced()).foregroundStyle(Console.label)
             Spacer()
         }

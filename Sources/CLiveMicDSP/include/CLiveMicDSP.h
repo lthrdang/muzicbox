@@ -125,7 +125,11 @@ uint64_t lm_output_over_budget(const LMOutputStage *s);
 // Hardware I/O (exported through this umbrella header).
 #include "LMIO.h"
 
-// MARK: - Clean stage: high-pass (24 dB/oct Butterworth) → noise gate
+// MARK: - Clean stage: high-pass (24 dB/oct Butterworth) → noise gate → preamp compressor
+//
+// The preamp compressor is a one-knob leveller like the ones built into mic preamps: `amount` (0…1)
+// sets threshold, ratio and automatic make-up together. Opto mode releases slower the harder it
+// works (program dependent, smooth); Fast mode catches plosives and shouts quickly.
 
 typedef struct {
     float b0, b1, b2, a1, a2;
@@ -139,6 +143,10 @@ typedef struct {
     float gateThresholdDb;  // dBFS where the gate opens
     float gateRangeDb;      // attenuation when closed (negative, e.g. −30)
     float gateReleaseMs;    // closing fade time
+    int32_t preEnabled;     // preamp compressor
+    float preAmount;        // 0…1
+    int32_t preFast;        // 0 = opto, 1 = fast
+    float preOutputDb;      // output trim after auto make-up
     // Audio-thread state
     double sampleRate;
     uint32_t channels;
@@ -150,10 +158,14 @@ typedef struct {
     float gateGain;         // current gain (linear)
     uint32_t holdLeft;      // frames to keep the gate open after the signal falls
     int32_t gateOpenState;
+    float preEnvDb;         // smoothed gain reduction (≤ 0)
+    float preMix;           // 0 = processed, 1 = bypassed (crossfade)
+    float preGainDb;        // smoothed make-up + trim
     LMInBuffer in;
     // Readouts (audio → UI)
     int32_t gateOpen;
     float gateGainOut;
+    float preReductionDb;   // most negative GR in the last block
 } LMCleanStage;
 
 void lm_clean_init(LMCleanStage *s);
@@ -164,6 +176,11 @@ void lm_clean_process(LMCleanStage *s, const AudioBufferList *in, AudioBufferLis
 
 void lm_clean_set_hpf(LMCleanStage *s, bool enabled, float freq);
 void lm_clean_set_gate(LMCleanStage *s, bool enabled, float thresholdDb, float rangeDb, float releaseMs);
+void lm_clean_set_precomp(LMCleanStage *s, bool enabled, float amount, bool fast, float outputDb);
+float lm_clean_precomp_reduction_db(const LMCleanStage *s);
+/// Static curve of the preamp compressor for `amount`: threshold, ratio, knee, auto make-up (dB).
+/// Shared by the kernel and the UI so both always agree.
+void lm_precomp_curve(float amount, float *thresholdDb, float *ratio, float *kneeDb, float *makeupDb);
 bool lm_clean_gate_open(const LMCleanStage *s);
 float lm_clean_gate_gain(const LMCleanStage *s);
 
