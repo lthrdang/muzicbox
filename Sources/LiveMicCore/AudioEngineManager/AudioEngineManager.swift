@@ -905,7 +905,7 @@ public final class AudioEngineManager {
 
     /// Everything needed for a bug report, as plain text.
     public func debugReport() -> String {
-        var lines = ["LiveMic debug report — \(Date())"]
+        var lines = ["MuzicBox debug report — \(Date())"]
         lines.append("State: \(runState)")
         if let s = session {
             lines.append("Route: \(s.inputName) → \(s.outputName) (\(s.usesAggregate ? "aggregate" : "direct"), drift comp: \(s.driftCompensation.map { "\($0)" } ?? "n/a"))")

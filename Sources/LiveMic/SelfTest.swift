@@ -6,8 +6,8 @@ import LiveMicCore
 ///
 /// Runs the real engine headless and ALWAYS MUTED (the output stage writes silence), printing
 /// meters and glitch counters once a second. Lets the pipeline be checked without making sound.
-/// Run it through the app bundle so macOS attributes mic permission to LiveMic:
-///   open -W --stdout /tmp/selftest.txt build/LiveMic.app --args --selftest 30
+/// Run it through the app bundle so macOS attributes mic permission to MuzicBox:
+///   open -W --stdout /tmp/selftest.txt build/MuzicBox.app --args --selftest 30
 @MainActor
 enum SelfTest {
     static func run(arguments: [String]) -> Never {

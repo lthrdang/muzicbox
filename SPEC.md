@@ -1,4 +1,4 @@
-# Prompt cho Claude Code — App "LiveMic" (macOS)
+# Prompt cho Claude Code — App "MuzicBox" (macOS)
 
 Cách dùng: tạo thư mục dự án trống, lưu file này thành `SPEC.md` trong đó, mở Claude Code tại thư mục đó và gõ: "Đọc SPEC.md và làm theo, bắt đầu từ Phase 0. Dừng sau mỗi phase để tôi test."
 

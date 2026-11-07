@@ -70,7 +70,7 @@ public final class ProcessTap {
     /// so the music isn't heard twice (once direct, once through LiveMic).
     public static func create(_ source: AppInputSource) throws -> ProcessTap {
         let desc = CATapDescription()
-        desc.name = "LiveMic app input"
+        desc.name = "MuzicBox app input"
         desc.isPrivate = true
         desc.isMixdown = true
         desc.isMono = false

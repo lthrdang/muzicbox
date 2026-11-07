@@ -12,7 +12,7 @@ enum RemotePage {
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
 <meta name="theme-color" content="#111315">
-<title>LiveMic Console</title>
+<title>MuzicBox Console</title>
 <style>
 :root{
  --bg:#111315;--panel:#1d2024;--panel2:#262a2f;--edge:#ffffff12;--screen:#07090b;
@@ -168,7 +168,7 @@ button{font:inherit;color:inherit;border:0;cursor:pointer;touch-action:manipulat
 </head>
 <body>
 <div class="top">
-  <span class="sdot" id="dot"></span><span class="logo">LIVEMIC</span>
+  <span class="sdot" id="dot"></span><span class="logo">MUZICBOX</span>
   <button class="run" id="run">START</button>
   <button class="btn" id="topMute" style="--c:#f33;padding:8px 8px">MUTE</button>
   <div class="ind grow"><b id="stLab">TRẠNG THÁI</b><span id="status">Đang kết nối…</span></div>

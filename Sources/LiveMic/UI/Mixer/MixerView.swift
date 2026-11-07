@@ -89,7 +89,7 @@ private struct TopBar: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Text("LIVEMIC").font(.system(size: 16, weight: .black)).foregroundStyle(Console.main)
+            Text("MUZICBOX").font(.system(size: 16, weight: .black)).foregroundStyle(Console.main)
             Button {
                 Task { await engine.toggleRunning() }
             } label: {
@@ -367,7 +367,7 @@ private struct AppStrip: View {
             Scribble(title: "CH 2 · APP", subtitle: src.label, color: Console.app)
             Menu {
                 Button("Tắt") { model.setAppSource(.off) }
-                Button("Tất cả app (trừ LiveMic)") { model.setAppSource(.allApps) }
+                Button("Tất cả app (trừ MuzicBox)") { model.setAppSource(.allApps) }
                 Divider()
                 if model.audioApps.isEmpty { Text("Chưa có app nào phát âm thanh") }
                 ForEach(model.audioApps) { a in

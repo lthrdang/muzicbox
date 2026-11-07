@@ -47,7 +47,7 @@ public final class AggregateDevice {
             subs.append([kAudioSubDeviceUIDKey: subUID, kAudioSubDeviceDriftCompensationKey: 1])
         }
         var description: [String: Any] = [
-            kAudioAggregateDeviceNameKey: "LiveMic (private)",
+            kAudioAggregateDeviceNameKey: "MuzicBox (private)",
             kAudioAggregateDeviceUIDKey: uid,
             kAudioAggregateDeviceIsPrivateKey: 1,
             kAudioAggregateDeviceIsStackedKey: 0,

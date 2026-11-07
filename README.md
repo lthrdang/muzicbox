@@ -1,4 +1,4 @@
-# LiveMic
+# MuzicBox
 
 App macOS đưa giọng từ mic ra loa theo thời gian thực, có hiệu ứng và chống hú. Đặc tả đầy đủ ở [SPEC.md](SPEC.md).
 
@@ -12,12 +12,12 @@ App macOS đưa giọng từ mic ra loa theo thời gian thực, có hiệu ứn
 ## Build và chạy
 
 ```bash
-scripts/build-app.sh            # build release → build/LiveMic.app
+scripts/build-app.sh            # build release → build/MuzicBox.app
 scripts/build-app.sh release --run   # build rồi mở app
-open build/LiveMic.app
+open build/MuzicBox.app
 ```
 
-Lần đầu mở, macOS hỏi quyền micro. Bấm **Allow**. Nếu lỡ bấm từ chối: System Settings → Privacy & Security → Microphone → bật LiveMic (trong app có nút mở thẳng trang này).
+Lần đầu mở, macOS hỏi quyền micro. Bấm **Allow**. Nếu lỡ bấm từ chối: System Settings → Privacy & Security → Microphone → bật MuzicBox (trong app có nút mở thẳng trang này).
 
 > App được ký ad-hoc (không cần tài khoản Apple Developer), kèm designated requirement theo bundle id. Nhờ vậy macOS giữ quyền mic qua các lần build lại.
 > Nếu quyền bị kẹt: `tccutil reset Microphone local.livemic.LiveMic`.
@@ -36,7 +36,7 @@ App luôn khởi động ở trạng thái **MUTED**, master −30 dB.
 Lệnh này chạy engine thật nhưng **luôn mute**. Mỗi giây in ra meter, CPU, dropout và overload:
 
 ```bash
-open -n -W --stdout /tmp/selftest.txt build/LiveMic.app --args --selftest 60 --in DGM20 --out "External Headphones" --buffer 128
+open -n -W --stdout /tmp/selftest.txt build/MuzicBox.app --args --selftest 60 --in DGM20 --out "External Headphones" --buffer 128
 cat /tmp/selftest.txt
 ```
 
@@ -45,7 +45,7 @@ Thêm `--preset "Karaoke"` để chạy self-test với một preset cụ thể.
 ### Preset
 
 - Có 3 preset sẵn: **Nói**, **Karaoke**, **Ballad nhiều reverb**. Các preset này chỉ đọc. Khi mở app, preset "Nói" được nạp.
-- Preset của bạn được lưu thành file JSON trong `~/Library/Application Support/LiveMic/Presets/` (trong app có nút "Mở thư mục"). Có thể sửa tay file JSON hoặc dùng nút "Nhập…" để nạp một file JSON từ chỗ khác.
+- Preset của bạn được lưu thành file JSON trong `~/Library/Application Support/MuzicBox/Presets/` (trong app có nút "Mở thư mục"). Có thể sửa tay file JSON hoặc dùng nút "Nhập…" để nạp một file JSON từ chỗ khác.
 - Preset **không** lưu master volume và mute, nên nạp preset không bao giờ làm loa to lên.
 - File preset đọc kiểu "dễ dãi": key nào thiếu thì lấy giá trị mặc định, key lạ thì bỏ qua. Vì vậy preset cũ vẫn dùng được khi các phase sau thêm tham số mới, ví dụ notch cố định học được từ Ring out ở Phase 3.
 
@@ -82,8 +82,8 @@ Thao tác với knob và fader: kéo lên/xuống, giữ ⌥ để chỉnh tinh,
 Trộn nhạc nền / video (Spotify, YouTube trên Chrome/Safari, Apple Music…) vào loa cùng micro, không cần driver ảo.
 
 - Strip **CH 2 · APP** (trên Mac và trên web): chọn nguồn **Tắt / Tất cả app / một app** → TRIM, EQ 3 band (LO/MI/HI), MUTE, fader, meter.
-- Dùng Core Audio *process tap* (macOS 14.2+; chọn theo bundle ID trên macOS 26+, nên app tắt/mở lại vẫn được bắt). Tap nằm trong aggregate device riêng của LiveMic: cùng một chu kỳ I/O và cùng clock với mic.
-- Khi LiveMic đang lấy tiếng của app, tiếng gốc của app bị tắt (để không nghe 2 lần). Tắt CH 2 hoặc thoát LiveMic → app phát bình thường lại.
+- Dùng Core Audio *process tap* (macOS 14.2+; chọn theo bundle ID trên macOS 26+, nên app tắt/mở lại vẫn được bắt). Tap nằm trong aggregate device riêng của MuzicBox: cùng một chu kỳ I/O và cùng clock với mic.
+- Khi MuzicBox đang lấy tiếng của app, tiếng gốc của app bị tắt (để không nghe 2 lần). Tắt CH 2 hoặc thoát MuzicBox → app phát bình thường lại.
 - Lần đầu macOS hỏi quyền **ghi âm thanh hệ thống** → Cho phép (System Settings → Privacy & Security → Screen & System Audio Recording).
 - CH 2 đi thẳng vào bus chính (không qua chống hú/tune/comp/delay/reverb của mic), sau đó chung limiter và MASTER.
 - Đổi nguồn khi đang chạy sẽ khởi động lại engine (~1,5 s mất tiếng).
@@ -110,12 +110,12 @@ Trộn nhạc nền / video (Spotify, YouTube trên Chrome/Safari, Apple Music�
 - Strip **SUB** (Mac và web): chọn **thiết bị ra cho sub** (bất kỳ thiết bị ra nào khác ngõ ra chính, ví dụ "USB Audio Device"), ON, Ø (đảo pha), MUTE, fader level + meter. Trang **SUB** có đồ thị đáp tuyến và đủ tham số.
 - Tín hiệu sub = mix chính **sau MASTER** (MUTE/PANIC tắt cả sub), cộng mono → **HPF subsonic** (15–60 Hz, 24 dB/oct) → **crossover LPF** (40–200 Hz, Linkwitz-Riley 24 dB/oct) → **EQ 2 band** (F/G/Q) → **pha** (0°/180°) → **delay** 0–20 ms (căn thời gian với loa chính) → level.
 - **HPF loa chính**: cắt bass loa chính ở cùng tần số crossover (LR 24 dB/oct — hai nửa cộng lại phẳng, cùng pha). Bật/tắt có crossfade, không lách tách.
-- Thiết bị sub được ghép vào aggregate riêng của LiveMic (bù lệch clock), sau ngõ ra chính: ví dụ loa chính = kênh ra 1–2, sub = 3–4. Đổi thiết bị sub khi đang chạy sẽ khởi động lại engine (~1,5 s).
+- Thiết bị sub được ghép vào aggregate riêng của MuzicBox (bù lệch clock), sau ngõ ra chính: ví dụ loa chính = kênh ra 1–2, sub = 3–4. Đổi thiết bị sub khi đang chạy sẽ khởi động lại engine (~1,5 s).
 - Thiết lập sub thuộc về hệ thống/địa điểm, **không nằm trong preset**; được nhớ giữa các lần mở app.
 
 ## Thanh menu macOS — mixer nhanh, thu nhỏ
 
-- Icon LiveMic trên thanh menu (góc phải trên): 🔇 khi MUTE ALL, thanh trượt khi đang chạy. Bấm vào → panel **mixer nhanh**: START/STOP, CPU, fader + meter + mute của **CH 1, CH 2, SUB, MAIN (OUT)**, **MUTE ALL**, **PANIC**, chọn scene, **Mở mixer**, **Thoát**.
+- Icon MuzicBox trên thanh menu (góc phải trên): 🔇 khi MUTE ALL, thanh trượt khi đang chạy. Bấm vào → panel **mixer nhanh**: START/STOP, CPU, fader + meter + mute của **CH 1, CH 2, SUB, MAIN (OUT)**, **MUTE ALL**, **PANIC**, chọn scene, **Mở mixer**, **Thoát**.
 - **Thu nhỏ**: nút ⬆︎ ở cuối thanh trên cùng của cửa sổ mixer (hoặc nút đóng đỏ) → cửa sổ và icon Dock ẩn đi, âm thanh **vẫn chạy**; điều khiển từ icon thanh menu (và từ web). Khi cửa sổ ẩn, giao diện không vẽ nên tốn ít CPU hơn.
 - Công tắc **Điều khiển web** trong panel: bật/tắt điều khiển từ điện thoại; khi bật hiện địa chỉ, PIN và số máy đang kết nối.
 - Tiết kiệm CPU: khi không có gì hiển thị meter (cửa sổ ẩn/bị che, panel đóng, không có điện thoại kết nối), meter chỉ đọc 2 lần/giây; mở panel/cửa sổ hoặc có điện thoại vào là về 30 lần/giây ngay. Âm thanh, chống hú, limiter không bị ảnh hưởng.
@@ -129,7 +129,7 @@ Công tắc **Phím âm lượng → MAIN** trong panel thanh menu (mặc địn
 - Một khung nhỏ hiện mức MAIN ở giữa phía dưới màn hình. Âm lượng hệ thống macOS không đổi.
 
 Khi công tắc tắt hoặc engine dừng, phím trả về cho macOS như bình thường.
-Cần quyền **Trợ năng** (Cài đặt hệ thống → Quyền riêng tư & Bảo mật → Trợ năng). App ký ad-hoc nên sau mỗi lần build lại có thể phải xoá LiveMic khỏi danh sách đó rồi bật lại.
+Cần quyền **Trợ năng** (Cài đặt hệ thống → Quyền riêng tư & Bảo mật → Trợ năng). App ký ad-hoc nên sau mỗi lần build lại có thể phải xoá MuzicBox khỏi danh sách đó rồi bật lại.
 
 ## Điều khiển từ xa qua trình duyệt (LAN)
 

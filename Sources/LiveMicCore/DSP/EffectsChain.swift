@@ -233,7 +233,7 @@ final class EffectsChain {
     }
 
     var latencyBreakdown: String {
-        let names = ["HPF/Gate/Preamp comp", "Chống hú", "Autotune", "EQ", "Comp LiveMic", "Comp Apple", "Delay", "Reverb", "Limiter"]
+        let names = ["HPF/Gate/Preamp comp", "Chống hú", "Autotune", "EQ", "Comp MuzicBox", "Comp Apple", "Delay", "Reverb", "Limiter"]
         return zip(names, nodes).map { name, node in
             String(format: "%@ %.2f ms%@", name, node.auAudioUnit.latency * 1000,
                    node.auAudioUnit.shouldBypassEffect ? " (bypass)" : "")

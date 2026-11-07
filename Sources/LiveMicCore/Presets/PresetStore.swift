@@ -15,7 +15,7 @@ public struct Preset: Codable, Equatable, Identifiable, Sendable {
 }
 
 /// Built-in presets (read-only, in code) + user presets as JSON files in
-/// ~/Library/Application Support/LiveMic/Presets/<name>.json
+/// ~/Library/Application Support/MuzicBox/Presets/<name>.json
 @Observable
 public final class PresetStore {
     public private(set) var userPresets: [Preset] = []
@@ -25,10 +25,30 @@ public final class PresetStore {
     public var all: [Preset] { Self.builtIns + userPresets }
 
     public init(directory: URL? = nil) {
-        self.directory = directory ?? FileManager.default
-            .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("LiveMic/Presets", isDirectory: true)
+        if let directory {
+            self.directory = directory
+        } else {
+            let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            Self.migrateLegacyFolder(in: support)
+            self.directory = support.appendingPathComponent("MuzicBox/Presets", isDirectory: true)
+        }
         reload()
+    }
+
+    /// One-time migration from the pre-rename "LiveMic" folder. Runs synchronously (never on the audio
+    /// thread). Only acts when the old folder exists and the new one does not; never deletes data
+    /// when both exist.
+    static func migrateLegacyFolder(in support: URL) {
+        let fm = FileManager.default
+        let old = support.appendingPathComponent("LiveMic", isDirectory: true)
+        let new = support.appendingPathComponent("MuzicBox", isDirectory: true)
+        guard fm.fileExists(atPath: old.path), !fm.fileExists(atPath: new.path) else { return }
+        do {
+            try fm.moveItem(at: old, to: new)
+        } catch {
+            // Fallback: copy (leaves the old folder untouched).
+            try? fm.copyItem(at: old, to: new)
+        }
     }
 
     public func preset(named name: String) -> Preset? { all.first { $0.name == name } }
