@@ -1,5 +1,6 @@
-// The browser remote: one self-contained page (no external files, works offline on the LAN).
-// Phone-first layout; on a tablet the cards flow into two columns.
+// The browser remote: one self-contained page (no external files, works offline on the LAN),
+// styled like a digital mixing console — channel strips with faders, knobs, LED meters, and a
+// "screen" with one page per processing block.
 enum RemotePage {
     static let html = #"""
 <!doctype html>
@@ -10,121 +11,161 @@ enum RemotePage {
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
-<meta name="theme-color" content="#16181b">
-<title>LiveMic Remote</title>
+<meta name="theme-color" content="#111315">
+<title>LiveMic Console</title>
 <style>
-:root{--bg:#16181b;--card:#22252a;--edge:#ffffff14;--lab:#ffffff8c;--val:#ffffffeb;
---input:#f2bf40;--hpf:#4dcccc;--gate:#59bff2;--pre:#ff9940;--fb:#fa7359;--tune:#bf8cff;--eq:#73d966;
---comp:#6699ff;--dly:#facc4d;--rev:#59d9bf;--main:#f2596b}
-*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-html,body{margin:0;background:var(--bg);color:var(--val);font:15px/1.3 -apple-system,system-ui,Roboto,sans-serif}
-body{padding:calc(8px + env(safe-area-inset-top)) 10px calc(24px + env(safe-area-inset-bottom))}
-header{display:flex;align-items:center;gap:8px;position:sticky;top:0;z-index:5;background:var(--bg);padding:6px 0 8px}
-header h1{font-size:17px;font-weight:900;color:var(--main);margin:0;letter-spacing:.5px}
-.dot{width:10px;height:10px;border-radius:50%;background:#666;flex:none}
-.dot.on{background:#3c3}.dot.warn{background:#f93}.dot.err{background:#e33}
-#status{font-size:12px;color:var(--lab);flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-button{font:inherit;color:inherit;border:0;border-radius:10px;background:#ffffff14;padding:10px 12px;font-weight:700;cursor:pointer;touch-action:manipulation}
-button:active{filter:brightness(1.3)}
-button.lit{color:#000}
-#run{min-width:84px;background:#2a2;color:#000}#run.stop{background:#555;color:#fff}
-.grid{display:grid;gap:10px;grid-template-columns:1fr;max-width:1100px;margin:0 auto}
-@media(min-width:760px){.grid{grid-template-columns:1fr 1fr}}
-.card{background:var(--card);border:1px solid var(--edge);border-radius:14px;padding:12px}
-.card h2{margin:0 0 10px;font-size:13px;letter-spacing:1px;color:var(--lab);display:flex;justify-content:space-between;align-items:center}
-.row{display:flex;gap:8px;align-items:center}
-.big{flex:1;font-size:17px;padding:16px 8px}
-#mute.lit{background:var(--main)}#panic{background:#5a1a1f;color:#fbb}
-.meter{height:14px;background:#000a;border-radius:4px;position:relative;overflow:hidden;margin:4px 0}
-.meter i{position:absolute;left:0;top:0;bottom:0;background:linear-gradient(90deg,#2b2 0,#2b2 70%,#ec3 85%,#e33 97%)}
-.meter b{position:absolute;top:0;bottom:0;width:2px;background:#fff}
-.meter.gr i{left:auto;right:0;background:var(--c,#69f)}
-.ml{display:flex;justify-content:space-between;font-size:11px;color:var(--lab)}
-.clip{color:#e33;font-weight:800}
-.ctl{margin:10px 0 2px}
-.ctl .ml span:last-child{color:var(--val);font-variant-numeric:tabular-nums}
-input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:36px;background:transparent;margin:0;touch-action:none}
-input[type=range]::-webkit-slider-runnable-track{height:8px;border-radius:4px;background:linear-gradient(90deg,var(--c,#888) var(--p,0%),#ffffff1f var(--p,0%))}
-input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:30px;height:30px;margin-top:-11px;border-radius:50%;background:#eee;border:2px solid var(--c,#888);box-shadow:0 1px 4px #0008}
-input[type=range]::-moz-range-track{height:8px;border-radius:4px;background:#ffffff1f}
-input[type=range]::-moz-range-progress{height:8px;border-radius:4px;background:var(--c,#888)}
-input[type=range]::-moz-range-thumb{width:28px;height:28px;border-radius:50%;background:#eee;border:2px solid var(--c,#888)}
-.blk{border-top:1px solid var(--edge);padding:8px 0}
-.blk:first-of-type{border-top:0}
-.bh{display:flex;align-items:center;gap:10px}
-.led{width:46px;height:30px;border-radius:8px;background:#ffffff12;flex:none;padding:0;font-size:11px}
-.led.lit{background:var(--c)}
-.bn{flex:1;font-weight:800;font-size:15px;padding:6px 0;cursor:pointer}
-.ro{font-size:12px;color:var(--lab);font-variant-numeric:tabular-nums;text-align:right}
-.chev{color:var(--lab);width:20px;text-align:center;transition:transform .15s}
-.blk.open .chev{transform:rotate(90deg)}
-.bb{display:none;padding:2px 2px 6px}
-.blk.open .bb{display:block}
-.seg{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}
-.seg button{flex:1;padding:9px 4px;font-size:13px;min-width:40px}
-.seg button.lit{background:var(--c)}
-select{font:inherit;color:var(--val);background:#ffffff14;border:0;border-radius:10px;padding:11px;flex:1;min-width:0}
-.note{font-size:12px;color:var(--lab);margin-top:6px}
+:root{
+ --bg:#111315;--panel:#1d2024;--panel2:#262a2f;--edge:#ffffff12;--screen:#07090b;
+ --lab:#ffffff80;--val:#ffffffeb;
+ --input:#f2bf40;--hpf:#4dcccc;--gate:#59bff2;--pre:#ff9940;--fb:#fa7359;--tune:#bf8cff;--eq:#73d966;
+ --comp:#6699ff;--dly:#facc4d;--rev:#59d9bf;--main:#f2596b;
+ --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none}
+html,body{margin:0;background:var(--bg);color:var(--val);font:13px/1.25 -apple-system,system-ui,Roboto,sans-serif}
+body{padding:calc(6px + env(safe-area-inset-top)) calc(6px + env(safe-area-inset-right)) calc(16px + env(safe-area-inset-bottom)) calc(6px + env(safe-area-inset-left));
+ background:radial-gradient(ellipse at top,#1b1e22,#0d0f11 70%)}
+button{font:inherit;color:inherit;border:0;cursor:pointer;touch-action:manipulation}
+
+/* ---------- top bar ---------- */
+.top{display:flex;align-items:center;gap:8px;background:linear-gradient(#24282d,#1a1d21);border:1px solid var(--edge);border-radius:8px;padding:5px 8px;margin-bottom:6px;position:sticky;top:0;z-index:5}
+.logo{font-weight:900;color:var(--main);letter-spacing:1px;font-size:14px}
+.ind{display:flex;flex-direction:column;line-height:1.05;min-width:0}
+.ind b{font-size:8px;color:var(--lab);letter-spacing:.5px}
+.ind span{font:600 11px var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.grow{flex:1;min-width:0}
+.run{font-weight:800;font-size:12px;padding:8px 10px;border-radius:6px;min-width:70px;background:#2fbf4f;color:#000;box-shadow:inset 0 -2px #0005}
+.run.stop{background:#4a4f56;color:#fff}
+.sdot{width:9px;height:9px;border-radius:50%;background:#555;flex:none;box-shadow:0 0 6px currentColor}
+.sdot.on{background:#3d3;color:#3d3}.sdot.warn{background:#f93;color:#f93}.sdot.err{background:#e33;color:#e33}
+@media(max-width:560px){.ind.opt{display:none}}
+
+/* ---------- desk ---------- */
+.desk{display:flex;gap:6px;align-items:stretch}
+.bank{display:flex;gap:4px;flex:none;overflow-x:auto;scrollbar-width:none}
+.bank::-webkit-scrollbar{display:none}
+.screen{flex:1;min-width:0}
+@media(max-width:999px){.desk{flex-direction:column}.bank{justify-content:center}}
+@media(min-width:1000px){.desk{height:calc(100vh - 60px - env(safe-area-inset-top) - env(safe-area-inset-bottom));min-height:560px}.lcd{flex:1;overflow-y:auto}.graph{height:260px}.pknobs .knob{--w:56px!important}}
+
+.strip{background:linear-gradient(90deg,#202328,#2a2e34 50%,#202328);border:1px solid var(--edge);border-radius:8px;padding:6px 5px 8px;display:flex;flex-direction:column;gap:5px;flex:none}
+.strip.ch{width:136px}.strip.fx{width:66px}.strip.mn{width:96px}
+.scrib{border-radius:4px;padding:4px 3px;text-align:center;color:#000;box-shadow:inset 0 1px #fff6,inset 0 -2px #0003}
+.scrib b{display:block;font-size:11px;font-weight:900;letter-spacing:.5px}
+.scrib span{display:block;font-size:8px;opacity:.75;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cap{font-size:8px;font-weight:800;color:var(--lab);letter-spacing:1px;text-align:center;border-top:1px solid var(--edge);padding-top:4px}
+
+/* buttons with LEDs */
+.btn{background:linear-gradient(#3a3f46,#2b2f35);border-radius:5px;padding:7px 2px;font-size:10px;font-weight:800;letter-spacing:.5px;box-shadow:inset 0 1px #fff2,0 1px 2px #0008;color:#ddd;text-align:center}
+.btn.lit{background:var(--c,#e33);color:#000;box-shadow:0 0 10px var(--c,#e33),inset 0 1px #fff6}
+.btn:active{transform:translateY(1px)}
+.btnrow{display:flex;gap:4px}.btnrow .btn{flex:1}
+
+/* processing rows */
+.rows{display:flex;flex-direction:column;gap:3px}
+.prow{display:flex;align-items:center;gap:4px;background:#0006;border-radius:4px;padding:2px 3px 2px 2px;border:1px solid transparent}
+.prow.sel{border-color:var(--c)}
+.led{width:16px;height:16px;border-radius:3px;background:#ffffff14;flex:none;padding:0;box-shadow:inset 0 1px 2px #000}
+.led.on{background:var(--c);box-shadow:0 0 6px var(--c)}
+.prow .nm{flex:1;font-size:10px;font-weight:800;padding:4px 0;color:#ddd;white-space:nowrap}
+.prow .ro{font:10px var(--mono);color:var(--lab);white-space:nowrap}
+.prow.off .nm{color:#ffffff66}
+
+/* knobs */
+.knobs{display:flex;justify-content:space-around;gap:2px;flex-wrap:wrap}
+.knob{display:flex;flex-direction:column;align-items:center;width:var(--w,44px);touch-action:none;cursor:ns-resize}
+.knob svg{width:var(--w,44px);height:var(--w,44px);overflow:visible}
+.knob .kl{font-size:8px;font-weight:800;color:var(--lab);letter-spacing:.5px;margin-top:1px;white-space:nowrap}
+.knob .kv{font:600 9px var(--mono);color:var(--val);white-space:nowrap}
+.knob.drag .kv{color:var(--c)}
+
+/* faders */
+.fwrap{display:flex;gap:3px;justify-content:center;flex:1;min-height:200px}
+.fader{position:relative;width:46px;touch-action:none;cursor:ns-resize}
+.fader .slot{position:absolute;left:50%;top:14px;bottom:14px;width:6px;margin-left:-3px;background:#000;border-radius:3px;box-shadow:inset 0 1px 2px #000,0 0 0 1px #ffffff10}
+.fader .fill{position:absolute;left:50%;bottom:14px;width:2px;margin-left:-1px;background:var(--c);opacity:.8}
+.fader .marks{position:absolute;left:0;top:14px;bottom:14px;width:100%;pointer-events:none}
+.fader .marks i{position:absolute;left:0;font:normal 7px var(--mono);color:#ffffff70;transform:translateY(-50%)}
+.fader .marks i::after{content:"";position:absolute;left:14px;top:50%;width:4px;border-top:1px solid #ffffff40}
+.fader .marks i.r::after{left:auto;right:-26px}
+.fader .capx{position:absolute;left:50%;width:34px;height:28px;margin-left:-17px;margin-top:-14px;border-radius:3px;
+ background:linear-gradient(#e9e9e9,#bdbdbd 45%,#8d8d8d 50%,#c9c9c9 55%,#f2f2f2);box-shadow:0 3px 6px #000a,inset 0 0 0 1px #0004}
+.fader .capx::after{content:"";position:absolute;left:3px;right:3px;top:13px;height:2px;background:var(--c)}
+.fval{font:700 11px var(--mono);text-align:center}
+.meter{width:9px;background:#000;border-radius:2px;margin:14px 0;position:relative;box-shadow:inset 0 0 0 1px #ffffff10}
+.meter canvas{position:absolute;inset:0;width:100%;height:100%}
+
+/* ---------- screen ---------- */
+.screen{background:linear-gradient(#25292e,#1b1e22);border:1px solid var(--edge);border-radius:8px;padding:6px;display:flex;flex-direction:column;gap:6px}
+.tabs{display:flex;gap:3px;overflow-x:auto;scrollbar-width:none}
+.tabs::-webkit-scrollbar{display:none}
+.tab{flex:1 0 auto;background:#ffffff0d;border-radius:4px;padding:7px 8px;font-size:10px;font-weight:800;color:var(--c);white-space:nowrap}
+.tab.on{background:var(--c);color:#000}
+.lcd{background:var(--screen);border:1px solid #000;box-shadow:inset 0 2px 8px #000,0 0 0 1px #ffffff0d;border-radius:6px;padding:10px;min-height:260px}
+.ph{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+.ph h3{margin:0;font-size:14px;letter-spacing:1px;color:var(--c)}
+.ph .note{flex:1;font-size:10px;color:var(--lab)}
+.onb{padding:6px 10px}
+.pg{display:none}.pg.on{display:block}
+.pknobs{display:flex;flex-wrap:wrap;gap:10px 14px;justify-content:center;margin:8px 0}
+.graph{width:100%;height:150px;display:block;background:#0b0e11;border-radius:4px;border:1px solid #ffffff0d}
+.bar{height:10px;background:#000;border-radius:2px;overflow:hidden;position:relative;box-shadow:inset 0 0 0 1px #ffffff12}
+.bar i{position:absolute;top:0;bottom:0;right:0;background:var(--c)}
+.bar.l i{right:auto;left:0}
+.bar b{position:absolute;top:-2px;bottom:-2px;width:2px;background:#fff}
+.ml{display:flex;justify-content:space-between;font-size:9px;color:var(--lab);margin:6px 0 2px;font-family:var(--mono)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(64px,1fr));gap:4px;margin:8px 0}
+.grid .btn{padding:9px 2px}
+.big{font:800 40px var(--mono);text-align:center;color:var(--c);text-shadow:0 0 12px var(--c)}
+.small{font-size:10px;color:var(--lab)}
+
+/* ---------- overlays ---------- */
 #login{position:fixed;inset:0;background:#000d;display:none;align-items:center;justify-content:center;z-index:20}
 #login.show{display:flex}
-#login .card{width:min(320px,90vw);text-align:center}
-#pin{font-size:34px;letter-spacing:12px;text-align:center;width:100%;background:#000;color:#fff;border:1px solid #444;border-radius:10px;padding:10px}
-#loginMsg{color:#f88;min-height:20px;font-size:13px;margin:8px 0}
+#login .box{width:min(320px,90vw);text-align:center;background:var(--panel2);border:1px solid var(--edge);border-radius:10px;padding:16px}
+#pin{font:700 34px var(--mono);letter-spacing:12px;text-align:center;width:100%;background:#000;color:#fff;border:1px solid #444;border-radius:8px;padding:10px;-webkit-user-select:text;user-select:text}
+#loginMsg{color:#f88;min-height:20px;font-size:12px;margin:8px 0}
 #off{position:fixed;left:0;right:0;bottom:0;background:#a22;color:#fff;text-align:center;padding:10px;font-weight:700;display:none;z-index:10}
 #off.show{display:block}
 </style>
 </head>
 <body>
-<header>
-  <span class="dot" id="dot"></span><h1>LIVEMIC</h1><span id="status">Đang kết nối…</span>
-  <button id="run">START</button>
-</header>
-
-<div class="grid">
-  <section class="card" style="--c:var(--main)">
-    <h2>MAIN <span id="lat"></span></h2>
-    <div class="row"><button class="big" id="mute">MUTE</button><button class="big" id="panic">PANIC</button></div>
-    <div class="ml" style="margin-top:10px"><span>VÀO (mic)</span><span id="inv">—</span></div>
-    <div class="meter"><i id="inm"></i><b id="inp"></b></div>
-    <div class="ml"><span>RA (loa)</span><span id="outv">—</span></div>
-    <div class="meter"><i id="outm"></i><b id="outp"></b></div>
-    <div id="masterCtl"></div>
-  </section>
-
-  <section class="card" style="--c:var(--input)">
-    <h2>CH 1 · MIC <button id="chmute" style="padding:6px 14px;--c:#e33">MUTE KÊNH</button></h2>
-    <div id="chCtl"></div>
-  </section>
-
-  <section class="card" id="blocks">
-    <h2>XỬ LÝ <span style="font-weight:400">chạm tên khối để mở</span></h2>
-  </section>
-
-  <section class="card" style="--c:#fff">
-    <h2>PRESET / SCENE <span id="mod" style="color:#f93"></span></h2>
-    <div class="row" id="presetRow"></div>
-    <div class="note">Fader, MUTE và MASTER không nằm trong preset — nạp preset không làm loa to lên.</div>
-  </section>
+<div class="top">
+  <span class="sdot" id="dot"></span><span class="logo">LIVEMIC</span>
+  <button class="run" id="run">START</button>
+  <div class="ind grow"><b id="stLab">TRẠNG THÁI</b><span id="status">Đang kết nối…</span></div>
+  <div class="ind opt"><b>TRỄ</b><span id="lat">—</span></div>
+  <div class="ind opt"><b>CPU</b><span id="cpu">—</span></div>
 </div>
 
-<div id="login"><div class="card">
-  <h2 style="justify-content:center">NHẬP PIN</h2>
-  <div class="note" style="margin-bottom:10px">PIN hiện trên máy Mac: trang SETUP → Điều khiển từ xa</div>
+<div class="desk">
+  <div class="bank" id="bank"></div>
+  <div class="screen" id="screen">
+    <div class="tabs" id="tabs"></div>
+    <div class="lcd" id="lcd"></div>
+  </div>
+</div>
+
+<div id="login"><div class="box">
+  <div style="font-weight:800;letter-spacing:1px;margin-bottom:6px">NHẬP PIN</div>
+  <div class="small" style="margin-bottom:10px">PIN hiện trên máy Mac: trang SETUP → Điều khiển từ xa</div>
   <input id="pin" inputmode="numeric" maxlength="4" autocomplete="off">
   <div id="loginMsg"></div>
-  <button class="big" id="pinOk" style="width:100%;background:var(--main);color:#000">VÀO</button>
+  <button class="btn" id="pinOk" style="width:100%;padding:12px;--c:var(--main)">VÀO</button>
 </div></div>
 <div id="off">Mất kết nối với máy Mac — âm thanh vẫn chạy bình thường. Đang kết nối lại…</div>
 
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
+const h = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html !== undefined) e.innerHTML = html; return e; };
 let PIN = localStorage.getItem("livemic.pin") || "";
-let S = null;            // last RemoteState
+let S = null, M = [];
 let es = null;
 const controls = [];     // {apply(state)}
+const ticks = [];        // called on every meter frame
 
-// ---------- tapers (slider position 0..1000 ↔ value) ----------
+// ---------- tapers (position 0..1 ↔ value) ----------
 const lin = (lo, hi) => ({to: v => (v - lo) / (hi - lo), from: p => lo + p * (hi - lo)});
 const logT = (lo, hi) => ({to: v => Math.log(v / lo) / Math.log(hi / lo), from: p => lo * Math.pow(hi / lo, p)});
 const pts = P => ({
@@ -133,12 +174,13 @@ const pts = P => ({
 });
 const CH_T = pts([[-90,0],[-60,.06],[-40,.18],[-30,.30],[-20,.45],[-10,.62],[-5,.71],[0,.80],[5,.90],[10,1]]);
 const MA_T = pts([[-60,0],[-50,.08],[-40,.20],[-30,.35],[-20,.55],[-10,.76],[-5,.88],[0,1]]);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
 const get = (o, path) => path.split(".").reduce((a, k) => a == null ? a : a[k], o);
 const nest = (path, v) => path.split(".").reduceRight((acc, k) => ({[k]: acc}), v);
 const merge = (a, b) => { for (const k in b) { if (b[k] && typeof b[k] === "object" && !Array.isArray(b[k]) && a[k] && typeof a[k] === "object") merge(a[k], b[k]); else a[k] = b[k]; } return a; };
 
-// ---------- sending (one request in flight; slider moves are merged) ----------
+// ---------- sending (one request in flight; moves are merged) ----------
 let pending = null, inFlight = false;
 function send(cmd) { pending = merge(pending || {}, cmd); flush(); }
 async function flush() {
@@ -154,59 +196,420 @@ async function flush() {
 }
 const setting = (path, v) => send({settings: nest(path, v)});
 
-// ---------- controls ----------
-function fmtDb(v) { return v <= -89.5 ? "−∞" : (v > 0 ? "+" : "") + v.toFixed(1) + " dB"; }
-function slider(parent, o) {
-  // o: {label, path | get/set, min, max, step, taper, fmt, c}
-  const t = o.taper || lin(o.min, o.max);
-  const wrap = document.createElement("div"); wrap.className = "ctl";
-  if (o.c) wrap.style.setProperty("--c", o.c);
-  wrap.innerHTML = `<div class="ml"><span>${o.label}</span><span></span></div><input type="range" min="0" max="1000">`;
-  parent.appendChild(wrap);
-  const inp = wrap.querySelector("input"), val = wrap.querySelector(".ml span:last-child");
-  let busyUntil = 0, cur = null;
-  const fmt = o.fmt || (v => v.toFixed(o.step < 1 ? 1 : 0) + (o.unit || ""));
-  const show = v => { val.textContent = fmt(v); const p = Math.max(0, Math.min(1, t.to(v))); inp.value = Math.round(p * 1000); inp.style.setProperty("--p", (p * 100) + "%"); };
-  inp.addEventListener("input", () => {
-    busyUntil = Date.now() + 800;
-    let v = t.from(inp.value / 1000);
+// ---------- formatting ----------
+const fDb = v => v <= -89.5 ? "−∞" : (v > 0 ? "+" : "") + v.toFixed(1);
+const fHz = v => v >= 1000 ? (v / 1000).toFixed(v >= 10000 ? 0 : 1) + "k" : Math.round(v) + "";
+const fPct = v => Math.round(v) + "%";
+const fMs = v => Math.round(v) + "ms";
+
+// Binding helper: o.path (in settings) or o.get/o.set.
+const reader = o => s => o.path ? get(s.settings, o.path) : o.get(s);
+const writer = o => v => o.path ? setting(o.path, v) : o.set(v);
+
+// ---------- knob ----------
+// Arc from −135° to +135°. Drag up/down (relative); double-tap = default.
+function arcPath(cx, cy, r, a0, a1) {
+  const p = a => [cx + r * Math.sin(a), cy - r * Math.cos(a)];
+  const [x0, y0] = p(a0), [x1, y1] = p(a1);
+  return `M${x0.toFixed(2)} ${y0.toFixed(2)}A${r} ${r} 0 ${a1 - a0 > Math.PI ? 1 : 0} 1 ${x1.toFixed(2)} ${y1.toFixed(2)}`;
+}
+function knob(parent, o) {
+  const t = o.taper || lin(o.min, o.max), c = o.c || "#ccc", w = o.w || 44;
+  const el = h("div", "knob");
+  el.style.setProperty("--c", c); el.style.setProperty("--w", w + "px");
+  const A = 2.356; // 135°
+  const zero = o.bipolar ? t.to(0) : 0;
+  el.innerHTML = `<svg viewBox="0 0 60 60">
+    <path d="${arcPath(30, 30, 25, -A, A)}" stroke="#000" stroke-width="5" fill="none" stroke-linecap="round"/>
+    <path class="arc" stroke="${c}" stroke-width="4" fill="none" stroke-linecap="round" style="filter:drop-shadow(0 0 3px ${c})"/>
+    <circle cx="30" cy="30" r="18" fill="url(#kg)" stroke="#000" stroke-width="1"/>
+    <line class="ptr" x1="30" y1="30" x2="30" y2="15" stroke="#fff" stroke-width="2.5" stroke-linecap="round"/>
+  </svg><div class="kl">${o.label}</div><div class="kv"></div>`;
+  parent.appendChild(el);
+  const arc = el.querySelector(".arc"), ptr = el.querySelector(".ptr"), kv = el.querySelector(".kv");
+  const fmt = o.fmt || (v => v.toFixed(o.step < 1 ? 1 : 0));
+  let cur = null, busyUntil = 0;
+  const draw = v => {
+    const p = clamp(t.to(v), 0, 1), a = -A + 2 * A * p, z = -A + 2 * A * zero;
+    arc.setAttribute("d", Math.abs(a - z) < 0.01 ? "" : arcPath(30, 30, 25, Math.min(a, z), Math.max(a, z)));
+    ptr.setAttribute("transform", `rotate(${a * 180 / Math.PI} 30 30)`);
+    kv.textContent = fmt(v);
+  };
+  const commit = v => {
     if (o.step) v = Math.round(v / o.step) * o.step;
-    v = Math.max(o.min, Math.min(o.max, v));
-    if (v === cur) return; cur = v;
-    val.textContent = fmt(v); inp.style.setProperty("--p", (inp.value / 10) + "%");
-    o.path ? setting(o.path, v) : o.set(v);
+    v = clamp(v, o.min, o.max);
+    if (v === cur) return;
+    cur = v; draw(v); writer(o)(v);
+  };
+  let y0 = 0, p0 = 0, lastTap = 0, moved = false;
+  el.addEventListener("pointerdown", e => {
+    e.preventDefault(); el.setPointerCapture(e.pointerId);
+    y0 = e.clientY; p0 = clamp(t.to(cur ?? o.min), 0, 1); moved = false;
+    el.classList.add("drag"); busyUntil = Infinity;
   });
-  // Double-tap the label = default value.
-  if (o.def !== undefined) wrap.querySelector(".ml").addEventListener("dblclick", () => { show(o.def); o.path ? setting(o.path, o.def) : o.set(o.def); });
-  controls.push({apply: s => { if (Date.now() < busyUntil) return; const v = o.path ? get(s.settings, o.path) : o.get(s); if (v !== undefined) { cur = v; show(v); } }});
-  return wrap;
-}
-function seg(parent, items, isLit, onTap, c) {
-  const box = document.createElement("div"); box.className = "seg"; if (c) box.style.setProperty("--c", c);
-  const btns = items.map(([id, label]) => { const b = document.createElement("button"); b.textContent = label; b.onclick = () => onTap(id); box.appendChild(b); return [id, b]; });
-  parent.appendChild(box);
-  controls.push({apply: s => btns.forEach(([id, b]) => b.classList.toggle("lit", isLit(s, id)))});
-}
-function picker(parent, getItems, getVal, onPick) {
-  const sel = document.createElement("select"); parent.appendChild(sel);
-  let busy = 0, sig = "";
-  sel.onfocus = () => busy = Date.now() + 60000;
-  sel.onblur = () => { if (busy > Date.now() + 3000) busy = 0; };
-  sel.onchange = () => { busy = Date.now() + 3000; onPick(sel.value); };
-  controls.push({apply: s => {
-    const items = getItems(s), k = JSON.stringify(items);
-    if (k !== sig) { sig = k; sel.innerHTML = ""; items.forEach(([id, label]) => { const op = document.createElement("option"); op.value = id; op.textContent = label; sel.appendChild(op); }); }
-    const v = String(getVal(s));
-    if (busy && v === sel.value) busy = 0;   // server confirmed the pick
-    if (Date.now() > busy) sel.value = v;
-  }});
-  return sel;
+  el.addEventListener("pointermove", e => {
+    if (!el.hasPointerCapture(e.pointerId)) return;
+    const dy = y0 - e.clientY;
+    if (Math.abs(dy) > 2) moved = true;
+    commit(t.from(clamp(p0 + dy / 180, 0, 1)));
+  });
+  const up = e => {
+    el.classList.remove("drag"); busyUntil = Date.now() + 600;
+    if (!moved) {
+      const now = Date.now();
+      if (now - lastTap < 350 && o.def !== undefined) { cur = null; commit(o.def); }
+      lastTap = now;
+    }
+  };
+  el.addEventListener("pointerup", up); el.addEventListener("pointercancel", up);
+  controls.push({apply: s => { if (Date.now() < busyUntil) return; const v = reader(o)(s); if (v !== undefined && v !== null) { cur = v; draw(v); } }});
+  return el;
 }
 
+// ---------- meter (segmented LED, canvas) ----------
+function meter(parent, getDb) {
+  const m = h("div", "meter"); const cv = h("canvas"); m.appendChild(cv); parent.appendChild(m);
+  let hold = -90, holdT = 0;
+  ticks.push(() => {
+    const W = m.clientWidth, H = m.clientHeight; if (!W || !H) return;
+    const dpr = window.devicePixelRatio || 1;
+    if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+    const g = cv.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+    const [pk, rms] = getDb();
+    const now = Date.now();
+    if (pk >= hold || now - holdT > 1500) { hold = pk; holdT = now; }
+    const n = Math.max(12, Math.floor(H / 4)), seg = H / n;
+    const toSeg = db => Math.round(clamp((db + 60) / 60, 0, 1) * n);
+    const lit = toSeg(rms), pkS = toSeg(pk), hs = toSeg(hold);
+    for (let i = 0; i < n; i++) {
+      const f = i / n, col = f > .95 ? "#f33" : f > .8 ? "#fc3" : "#3d4";
+      const on = i < lit || (i < pkS);
+      g.fillStyle = on ? col : "#ffffff10";
+      g.globalAlpha = i < lit ? 1 : (i < pkS ? .55 : 1);
+      g.fillRect(1, H - (i + 1) * seg + 0.5, W - 2, seg - 1.2);
+    }
+    g.globalAlpha = 1;
+    if (hs > 0) { g.fillStyle = hs / n > .95 ? "#f33" : "#fff"; g.fillRect(1, H - hs * seg + 0.5, W - 2, Math.max(1.5, seg - 1.2)); }
+  });
+  return m;
+}
+
+// ---------- fader (relative drag: touching never jumps the level) ----------
+function fader(parent, o) {
+  const t = o.taper || lin(o.min, o.max), c = o.c || "#ccc";
+  const wrap = h("div", "fwrap"), f = h("div", "fader");
+  f.style.setProperty("--c", c);
+  f.innerHTML = `<div class="slot"></div><div class="fill"></div><div class="marks"></div><div class="capx"></div>`;
+  const marks = f.querySelector(".marks");
+  (o.marks || []).forEach(([v, label]) => { const i = h("i", "", label); i.style.top = ((1 - t.to(v)) * 100) + "%"; marks.appendChild(i); });
+  wrap.appendChild(f);
+  if (o.meters) o.meters.forEach(gm => meter(wrap, gm));
+  parent.appendChild(wrap);
+  const val = h("div", "fval"); val.style.color = c; parent.appendChild(val);
+  const capx = f.querySelector(".capx"), fill = f.querySelector(".fill");
+  const fmt = o.fmt || fDb;
+  let cur = null, busyUntil = 0;
+  const draw = v => {
+    const p = clamp(t.to(v), 0, 1);
+    capx.style.top = `calc(14px + (100% - 28px) * ${1 - p})`;
+    fill.style.height = `calc((100% - 28px) * ${p})`;
+    val.textContent = fmt(v) + (o.unit || "");
+  };
+  const commit = v => {
+    if (o.step) v = Math.round(v / o.step) * o.step;
+    v = clamp(v, o.min, o.max);
+    if (v === cur) return;
+    cur = v; draw(v); writer(o)(v);
+  };
+  let y0 = 0, p0 = 0, lastTap = 0, moved = false;
+  f.addEventListener("pointerdown", e => {
+    e.preventDefault(); f.setPointerCapture(e.pointerId);
+    y0 = e.clientY; p0 = clamp(t.to(cur ?? o.min), 0, 1); moved = false; busyUntil = Infinity;
+  });
+  f.addEventListener("pointermove", e => {
+    if (!f.hasPointerCapture(e.pointerId)) return;
+    const dy = y0 - e.clientY;
+    if (Math.abs(dy) > 2) moved = true;
+    commit(t.from(clamp(p0 + dy / (f.clientHeight - 28), 0, 1)));
+  });
+  const up = () => {
+    busyUntil = Date.now() + 600;
+    if (!moved) { const now = Date.now(); if (now - lastTap < 350 && o.def !== undefined) { cur = null; commit(o.def); } lastTap = now; }
+  };
+  f.addEventListener("pointerup", up); f.addEventListener("pointercancel", up);
+  controls.push({apply: s => { if (Date.now() < busyUntil) return; const v = reader(o)(s); if (v !== undefined) { cur = v; draw(v); } }});
+}
+
+// ---------- buttons ----------
+function btn(parent, label, c, isLit, onTap, cls) {
+  const b = h("button", "btn" + (cls ? " " + cls : ""), label);
+  b.style.setProperty("--c", c); b.onclick = onTap; parent.appendChild(b);
+  if (isLit) controls.push({apply: s => b.classList.toggle("lit", !!isLit(s))});
+  return b;
+}
+const toggle = path => () => setting(path, !(S && get(S.settings, path)));
+
+// ---------- screen pages ----------
+const PAGES = [];
+let page = localStorage.getItem("livemic.page") || "eq";
+function selectPage(id) {
+  page = id; localStorage.setItem("livemic.page", id);
+  PAGES.forEach(p => { p.tab.classList.toggle("on", p.id === id); p.el.classList.toggle("on", p.id === id); });
+  document.querySelectorAll(".prow").forEach(r => r.classList.toggle("sel", r.dataset.page === id));
+  PAGES.forEach(p => p.id === id && p.onShow && p.onShow());
+}
+function addPage(id, title, c, enPath, note, build, onShow) {
+  const tab = h("button", "tab", title); tab.style.setProperty("--c", c); tab.onclick = () => selectPage(id); $("tabs").appendChild(tab);
+  const el = h("div", "pg"); el.style.setProperty("--c", c);
+  const ph = h("div", "ph", `<h3>${title}</h3><div class="note">${note || ""}</div>`);
+  if (enPath) btn(ph, "BYPASS", c, s => get(s.settings, enPath), toggle(enPath), "onb");
+  el.appendChild(ph);
+  if (enPath) controls.push({apply: s => { const on = get(s.settings, enPath); ph.querySelector(".onb").textContent = on ? "ON" : "BYPASS"; el.style.opacity = on ? 1 : .7; }});
+  $("lcd").appendChild(el);
+  build(el, c);
+  PAGES.push({id, tab, el, onShow});
+}
+function pk(parent) { const d = h("div", "pknobs"); parent.appendChild(d); return d; }
+function grBar(parent, label, idx, c) {
+  const ml = h("div", "ml", `<span>${label}</span><span></span>`), bar = h("div", "bar"); bar.style.setProperty("--c", c);
+  const i = h("i"); bar.appendChild(i); parent.appendChild(ml); parent.appendChild(bar);
+  ticks.push(() => { const v = Math.min(20, -(M[idx] || 0)); i.style.width = (v / 20 * 100) + "%"; ml.lastChild.textContent = (M[idx] || 0).toFixed(1) + " dB"; });
+}
+
+// ---------- strips ----------
+const bank = $("bank");
+const NOTE = ["C","C♯","D","E♭","E","F","F♯","G","A♭","A","B♭","B"];
+const noteName = m => m < 0 ? "—" : NOTE[((Math.round(m) % 12) + 12) % 12] + (Math.floor(Math.round(m) / 12) - 1);
+const rowReadouts = [];
+
+// CH 1
+{
+  const st = h("div", "strip ch"); bank.appendChild(st);
+  const sc = h("div", "scrib", `<b>CH 1 · MIC</b><span id="chDev">—</span>`); sc.style.background = "var(--input)"; st.appendChild(sc);
+  const k = h("div", "knobs"); st.appendChild(k);
+  knob(k, {label: "GAIN", path: "inputGainDb", min: -12, max: 24, step: 0.5, def: 0, c: "var(--input)", fmt: v => fDb(v), w: 42});
+  const pkx = h("div", "", `<div class="led" id="clipLed" style="--c:#f33;margin:10px auto 2px;width:14px;height:14px;border-radius:50%"></div><div class="kl" style="font-size:8px;color:var(--lab);font-weight:800">PEAK</div><div class="kv" id="inPk" style="font:9px var(--mono)">−∞</div>`);
+  pkx.style.textAlign = "center"; k.appendChild(pkx);
+  st.appendChild(h("div", "cap", "XỬ LÝ"));
+  const rows = h("div", "rows"); st.appendChild(rows);
+  const row = (name, c, enPath, pageId, readout) => {
+    const r = h("div", "prow"); r.style.setProperty("--c", c); r.dataset.page = pageId;
+    const led = h("button", "led"); led.onclick = toggle(enPath);
+    const nm = h("div", "nm", name), ro = h("div", "ro", "");
+    nm.onclick = ro.onclick = () => selectPage(pageId);
+    r.append(led, nm, ro); rows.appendChild(r);
+    controls.push({apply: s => { const on = !!get(s.settings, enPath); led.classList.toggle("on", on); r.classList.toggle("off", !on); }});
+    rowReadouts.push(() => { if (S) ro.textContent = readout(S, M); });
+  };
+  row("HPF", "var(--hpf)", "highPass.enabled", "hpf", s => fHz(s.settings.highPass.frequency));
+  row("GATE", "var(--gate)", "gate.enabled", "gate", (s, m) => !s.settings.gate.enabled ? "—" : (m[6] ? "MỞ" : "ĐÓNG"));
+  row("PRE COMP", "var(--pre)", "preampComp.enabled", "pre", (s, m) => s.settings.preampComp.enabled ? (m[4] || 0).toFixed(1) : "—");
+  row("CHỐNG HÚ", "var(--fb)", "feedback.enabled", "fb", (s, m) => s.learning ? "HỌC" : (m[13] || 0) + "+" + (m[14] || 0));
+  row("TUNE", "var(--tune)", "autotune.enabled", "tune", (s, m) => !s.settings.autotune.enabled ? (s.settings.autotune.hardTune ? "HARD" : "—") : (m[7] > 0 ? noteName(m[8]) : "—"));
+  row("EQ", "var(--eq)", "eq.enabled", "eq", s => [s.settings.eq.lowGainDb, s.settings.eq.midGainDb, s.settings.eq.highGainDb].map(v => (v > 0 ? "+" : "") + v.toFixed(0)).join(" "));
+  row("COMP", "var(--comp)", "compressor.enabled", "comp", (s, m) => s.settings.compressor.enabled ? (m[5] || 0).toFixed(1) : "—");
+  st.appendChild(h("div", "cap", "FX SEND"));
+  const sk = h("div", "knobs"); st.appendChild(sk);
+  knob(sk, {label: "DLY", path: "delay.mixPercent", min: 0, max: 60, step: 1, def: 12, c: "var(--dly)", fmt: fPct, w: 34});
+  knob(sk, {label: "REV", path: "reverb.mixPercent", min: 0, max: 80, step: 1, def: 10, c: "var(--rev)", fmt: fPct, w: 34});
+  const br = h("div", "btnrow"); st.appendChild(br);
+  btn(br, "MUTE", "#f33", s => s.channelMuted, () => send({channelMuted: !(S && S.channelMuted)}));
+  btn(br, "SEL", "var(--input)", null, () => selectPage("eq"));
+  fader(st, {min: -90, max: 10, step: 0.5, def: 0, taper: CH_T, c: "var(--input)", get: s => s.channelDb, set: v => send({channelDb: v}),
+    marks: [[10,"+10"],[5,"+5"],[0,"0"],[-10,"10"],[-20,"20"],[-40,"40"],[-90,"∞"]], meters: [() => [M[0] ?? -90, M[1] ?? -90]]});
+}
+// FX 1 DELAY
+{
+  const st = h("div", "strip fx"); bank.appendChild(st);
+  const sc = h("div", "scrib", `<b>FX 1</b><span>DELAY</span>`); sc.style.background = "var(--dly)"; st.appendChild(sc);
+  btn(st, "ON", "var(--dly)", s => s.settings.delay.enabled, toggle("delay.enabled"));
+  const k = h("div", "knobs"); st.appendChild(k);
+  knob(k, {label: "TIME", path: "delay.timeMs", min: 20, max: 1000, step: 5, def: 180, taper: logT(20, 1000), c: "var(--dly)", fmt: fMs, w: 36});
+  knob(k, {label: "FDBK", path: "delay.feedbackPercent", min: 0, max: 90, step: 1, def: 20, c: "var(--dly)", fmt: fPct, w: 36});
+  btn(st, "EDIT", "var(--dly)", null, () => selectPage("dly"));
+  fader(st, {path: "delay.mixPercent", min: 0, max: 60, step: 1, def: 12, c: "var(--dly)", fmt: v => "MIX " + Math.round(v), unit: "%",
+    marks: [[60,"60"],[40,"40"],[20,"20"],[0,"0"]]});
+}
+// FX 2 REVERB
+{
+  const st = h("div", "strip fx"); bank.appendChild(st);
+  const sc = h("div", "scrib", `<b>FX 2</b><span>REVERB</span>`); sc.style.background = "var(--rev)"; st.appendChild(sc);
+  btn(st, "ON", "var(--rev)", s => s.settings.reverb.enabled, toggle("reverb.enabled"));
+  const name = h("div", "small", "—"); name.style.cssText = "text-align:center;font-size:9px;min-height:24px"; st.appendChild(name);
+  controls.push({apply: s => { const p = (s.reverbPresets || []).find(x => x[0] === s.settings.reverb.preset); name.textContent = p ? p[1] : ""; }});
+  btn(st, "EDIT", "var(--rev)", null, () => selectPage("rev"));
+  fader(st, {path: "reverb.mixPercent", min: 0, max: 80, step: 1, def: 10, c: "var(--rev)", fmt: v => "MIX " + Math.round(v), unit: "%",
+    marks: [[80,"80"],[60,"60"],[40,"40"],[20,"20"],[0,"0"]]});
+}
 // MAIN
-slider($("masterCtl"), {label: "MASTER", min: -60, max: 0, step: 0.5, taper: MA_T, c: "var(--main)", fmt: v => v.toFixed(1) + " dB", get: s => s.masterDb, set: v => send({masterDb: v})});
-$("mute").onclick = () => send({muted: !(S && S.muted)});
-$("panic").onclick = () => send({action: "panic"});
+{
+  const st = h("div", "strip mn"); bank.appendChild(st);
+  const sc = h("div", "scrib", `<b>MAIN</b><span>LOA</span>`); sc.style.background = "var(--main)"; st.appendChild(sc);
+  const mu = btn(st, "MUTE", "#f33", s => s.muted, () => send({muted: !(S && S.muted)}));
+  mu.style.padding = "12px 2px";
+  controls.push({apply: s => mu.textContent = s.muted ? "MUTED" : "MUTE"});
+  const pn = btn(st, "PANIC", "#f33", null, () => send({action: "panic"})); pn.style.background = "#5a1a1f"; pn.style.color = "#fbb";
+  btn(st, "LIMITER", "var(--main)", null, () => selectPage("main"));
+  fader(st, {min: -60, max: 0, step: 0.5, taper: MA_T, c: "var(--main)", get: s => s.masterDb, set: v => send({masterDb: v}),
+    marks: [[0,"0"],[-10,"10"],[-20,"20"],[-30,"30"],[-40,"40"],[-60,"60"]], meters: [() => [M[2] ?? -90, M[3] ?? -90], () => [M[2] ?? -90, M[3] ?? -90]]});
+}
+
+// ---------- pages ----------
+addPage("eq", "EQ", "var(--eq)", "eq.enabled", "3 band — đường nét đứt gồm cả HPF", (el, c) => {
+  const cv = h("canvas", "graph"); el.appendChild(cv);
+  const d = pk(el);
+  knob(d, {label: "LOW", path: "eq.lowGainDb", min: -12, max: 12, step: 0.5, def: 0, c, fmt: fDb, bipolar: true});
+  knob(d, {label: "LOW FREQ", path: "eq.lowFrequency", min: 60, max: 500, step: 5, def: 150, taper: logT(60, 500), c, fmt: fHz});
+  knob(d, {label: "MID", path: "eq.midGainDb", min: -12, max: 12, step: 0.5, def: 0, c, fmt: fDb, bipolar: true});
+  knob(d, {label: "MID FREQ", path: "eq.midFrequency", min: 250, max: 8000, step: 10, def: 2500, taper: logT(250, 8000), c, fmt: fHz});
+  knob(d, {label: "Q (oct)", path: "eq.midBandwidth", min: 0.2, max: 3, step: 0.05, def: 1, c, fmt: v => v.toFixed(2)});
+  knob(d, {label: "HIGH", path: "eq.highGainDb", min: -12, max: 12, step: 0.5, def: 0, c, fmt: fDb, bipolar: true});
+  knob(d, {label: "HI FREQ", path: "eq.highFrequency", min: 3000, max: 16000, step: 50, def: 8000, taper: logT(3000, 16000), c, fmt: fHz});
+  const fl = h("div", "btnrow"); el.appendChild(fl);
+  btn(fl, "FLAT (về 0)", c, null, () => send({settings: {eq: {lowGainDb: 0, midGainDb: 0, highGainDb: 0}}}));
+  controls.push({apply: s => drawEQ(cv, s)});
+}, () => S && drawEQ(document.querySelector("#lcd canvas.graph"), S));
+addPage("comp", "COMP", "var(--comp)", "compressor.enabled", "Compressor chính (sau EQ)", (el, c) => {
+  grBar(el, "GR", 5, c);
+  const d = pk(el);
+  knob(d, {label: "THRESH", path: "compressor.thresholdDb", min: -40, max: 0, step: 0.5, def: -24, c, fmt: v => v.toFixed(1)});
+  knob(d, {label: "RATIO", path: "compressor.ratio", min: 1, max: 20, step: 0.1, def: 3, taper: logT(1, 20), c, fmt: v => v.toFixed(1) + ":1"});
+  knob(d, {label: "KNEE", path: "compressor.kneeDb", min: 0, max: 18, step: 0.5, def: 6, c, fmt: v => v.toFixed(1)});
+  knob(d, {label: "ATTACK", path: "compressor.attackMs", min: 1, max: 100, step: 0.5, def: 10, taper: logT(1, 100), c, fmt: v => v.toFixed(1)});
+  knob(d, {label: "RELEASE", path: "compressor.releaseMs", min: 20, max: 1000, step: 5, def: 150, taper: logT(20, 1000), c, fmt: fMs});
+  knob(d, {label: "MAKEUP", path: "compressor.makeupGainDb", min: 0, max: 20, step: 0.5, def: 3, c, fmt: fDb});
+});
+addPage("pre", "PRE COMP", "var(--pre)", "preampComp.enabled", "Nén một núm ngay sau preamp", (el, c) => {
+  grBar(el, "GR", 4, c);
+  const d = pk(el);
+  knob(d, {label: "COMP", path: "preampComp.amountPercent", min: 0, max: 100, step: 1, def: 40, c, fmt: fPct, w: 70});
+  knob(d, {label: "OUTPUT", path: "preampComp.outputDb", min: -12, max: 12, step: 0.5, def: 0, c, fmt: fDb, bipolar: true, w: 52});
+  const r = h("div", "btnrow"); el.appendChild(r);
+  btn(r, "OPTO (êm)", c, s => !s.settings.preampComp.fast, () => setting("preampComp.fast", false));
+  btn(r, "FAST (bắt đỉnh)", c, s => s.settings.preampComp.fast, () => setting("preampComp.fast", true));
+});
+addPage("gate", "GATE", "var(--gate)", "gate.enabled", "Đóng tiếng ồn nền khi không nói/hát", (el, c) => {
+  const ml = h("div", "ml", "<span>MỨC MIC vs NGƯỠNG</span><span></span>"), bar = h("div", "bar l"); bar.style.setProperty("--c", c);
+  const i = h("i"), b = h("b"); bar.append(i, b); el.append(ml, bar);
+  ticks.push(() => { if (!S) return; i.style.width = clamp(((M[0] ?? -90) + 80) / 80 * 100, 0, 100) + "%"; b.style.left = clamp((S.settings.gate.thresholdDb + 80) / 80 * 100, 0, 100) + "%"; ml.lastChild.textContent = M[6] ? "MỞ" : "ĐÓNG"; });
+  const d = pk(el);
+  knob(d, {label: "THRESH", path: "gate.thresholdDb", min: -80, max: -20, step: 0.5, def: -55, c, fmt: v => v.toFixed(1)});
+  knob(d, {label: "RANGE", path: "gate.rangeDb", min: -60, max: -6, step: 1, def: -30, c, fmt: v => v.toFixed(0)});
+  knob(d, {label: "RELEASE", path: "gate.releaseMs", min: 50, max: 1000, step: 5, def: 200, taper: logT(50, 1000), c, fmt: fMs});
+});
+addPage("hpf", "HPF", "var(--hpf)", "highPass.enabled", "24 dB/oct — cắt ù, rung bàn, gió", (el, c) => {
+  const d = pk(el);
+  knob(d, {label: "FREQ", path: "highPass.frequency", min: 60, max: 200, step: 1, def: 100, taper: logT(60, 200), c, fmt: v => Math.round(v) + "Hz", w: 64});
+});
+addPage("fb", "CHỐNG HÚ", "var(--fb)", "feedback.enabled", "Tự phát hiện và cắt tần số hú", (el, c) => {
+  const big = h("div", "big", "0+0"); el.appendChild(big);
+  const sm = h("div", "small", "notch cố định + notch động"); sm.style.textAlign = "center"; el.appendChild(sm);
+  ticks.push(() => big.textContent = (M[13] || 0) + "+" + (M[14] || 0));
+  const r = h("div", "btnrow"); r.style.marginTop = "12px"; el.appendChild(r);
+  const learn = btn(r, "RING OUT", c, s => s.learning, () => send({action: S && S.learning ? "stopLearn" : "learn"}));
+  learn.style.padding = "14px 2px";
+  controls.push({apply: s => learn.textContent = s.learning ? "DỪNG HỌC" : "RING OUT (học hú)"});
+  btn(r, "XOÁ NOTCH ĐỘNG", c, null, () => send({action: "resetNotches"}));
+  const n = h("div", "small", "Ring out: tăng MASTER từ từ tới khi bắt đầu hú — máy tự đặt notch. Xong bấm DỪNG HỌC."); n.style.marginTop = "10px"; el.appendChild(n);
+});
+addPage("tune", "TUNE", "var(--tune)", "autotune.enabled", "", (el, c) => {
+  const big = h("div", "big", "—"); el.appendChild(big);
+  const ml = h("div", "ml", "<span>−50¢</span><span id='cents'>0¢</span><span>+50¢</span>"), bar = h("div", "bar l"); bar.style.setProperty("--c", c);
+  const b = h("b"); bar.appendChild(b); el.append(ml, bar);
+  ticks.push(() => { const on = S && S.settings.autotune.enabled && M[7] > 0; big.textContent = on ? noteName(M[8]) : "—"; const ct = on ? M[9] : 0; b.style.left = clamp(50 + ct, 0, 100) + "%"; $("cents").textContent = (ct > 0 ? "+" : "") + Math.round(ct) + "¢"; });
+  const g = h("div", "grid"); g.style.gridTemplateColumns = "repeat(auto-fill,minmax(44px,1fr))"; el.appendChild(g);
+  NOTE.forEach((n, i) => btn(g, n, c, s => s.settings.autotune.key === i, () => setting("autotune.key", i)));
+  const sg = h("div", "grid"); sg.style.gridTemplateColumns = "repeat(auto-fill,minmax(110px,1fr))"; el.appendChild(sg);
+  const scaleBtns = {};
+  controls.push({apply: s => {
+    if (!Object.keys(scaleBtns).length) (s.scales || []).forEach(([id, label]) => scaleBtns[id] = btn(sg, label, c, s2 => s2.settings.autotune.scale === id, () => setting("autotune.scale", id)));
+    Object.entries(scaleBtns).forEach(([id, b2]) => b2.classList.toggle("lit", s.settings.autotune.scale === id));
+  }});
+  const d = pk(el);
+  knob(d, {label: "RETUNE", path: "autotune.retuneMs", min: 0, max: 400, step: 1, def: 40, c, fmt: fMs});
+  knob(d, {label: "AMOUNT", path: "autotune.amountPercent", min: 0, max: 100, step: 1, def: 100, c, fmt: fPct});
+  const r = h("div", "btnrow"); el.appendChild(r);
+  btn(r, "THƯỜNG", c, s => !s.settings.autotune.hardTune, () => setting("autotune.hardTune", false));
+  btn(r, "HARD TUNE (rap)", c, s => s.settings.autotune.hardTune, () => setting("autotune.hardTune", true));
+});
+addPage("dly", "DELAY", "var(--dly)", "delay.enabled", "FX 1", (el, c) => {
+  const d = pk(el);
+  knob(d, {label: "TIME", path: "delay.timeMs", min: 20, max: 1000, step: 5, def: 180, taper: logT(20, 1000), c, fmt: fMs, w: 56});
+  knob(d, {label: "FEEDBACK", path: "delay.feedbackPercent", min: 0, max: 90, step: 1, def: 20, c, fmt: fPct, w: 56});
+  knob(d, {label: "LOW-PASS", path: "delay.lowPassCutoff", min: 1000, max: 15000, step: 100, def: 6000, taper: logT(1000, 15000), c, fmt: fHz, w: 56});
+  knob(d, {label: "MIX", path: "delay.mixPercent", min: 0, max: 60, step: 1, def: 12, c, fmt: fPct, w: 56});
+  const g = h("div", "grid"); el.appendChild(g);
+  [[80, "Slap 80"], [180, "180"], [250, "250"], [375, "375"], [500, "500"]].forEach(([ms, l]) => btn(g, l, c, s => Math.round(s.settings.delay.timeMs) === ms, () => setting("delay.timeMs", ms)));
+});
+addPage("rev", "REVERB", "var(--rev)", "reverb.enabled", "FX 2", (el, c) => {
+  const g = h("div", "grid"); g.style.gridTemplateColumns = "repeat(auto-fill,minmax(96px,1fr))"; el.appendChild(g);
+  const btns = {};
+  controls.push({apply: s => {
+    if (!Object.keys(btns).length) (s.reverbPresets || []).forEach(([id, label]) => btns[id] = btn(g, label, c, null, () => setting("reverb.preset", id)));
+    Object.entries(btns).forEach(([id, b]) => b.classList.toggle("lit", s.settings.reverb.preset === id));
+  }});
+  const d = pk(el);
+  knob(d, {label: "MIX", path: "reverb.mixPercent", min: 0, max: 80, step: 1, def: 10, c, fmt: fPct, w: 60});
+});
+addPage("main", "MAIN", "var(--main)", null, "Limiter luôn bật — bảo vệ loa", (el, c) => {
+  const d = pk(el);
+  knob(d, {label: "ATTACK", path: "limiter.attackMs", min: 1, max: 30, step: 0.5, def: 1, taper: logT(1, 30), c, fmt: v => v.toFixed(1) + "ms", w: 56});
+  knob(d, {label: "RELEASE", path: "limiter.releaseMs", min: 1, max: 60, step: 1, def: 25, c, fmt: fMs, w: 56});
+  const info = h("div", "small"); info.style.textAlign = "center"; el.appendChild(info);
+  controls.push({apply: s => info.textContent = s.input + " → " + s.output + (s.latencyMs ? " · trễ " + s.latencyMs.toFixed(1) + " ms" : "")});
+});
+addPage("scene", "SCENE", "#ffffff", null, "Chạm để nạp. Fader, MUTE, MASTER không đổi khi nạp.", (el) => {
+  const g = h("div", "grid"); g.style.gridTemplateColumns = "repeat(auto-fill,minmax(120px,1fr))"; el.appendChild(g);
+  const mod = h("div", "small", ""); el.appendChild(mod);
+  let sig = "", btns = {};
+  controls.push({apply: s => {
+    const k = JSON.stringify(s.presets);
+    if (k !== sig) { sig = k; g.innerHTML = ""; btns = {}; s.presets.forEach(n => btns[n] = btn(g, n, "#fff", null, () => send({preset: n}))); }
+    Object.entries(btns).forEach(([n, b]) => b.classList.toggle("lit", s.preset === n));
+    mod.textContent = s.modified ? "Đang khác preset “" + s.preset + "” (đã chỉnh)" : "";
+  }});
+});
+
+// ---------- EQ graph (RBJ biquads, same formulas as the Mac app) ----------
+function biq(type, f0, g, q, sr) {
+  const A = Math.pow(10, g / 40), w0 = 2 * Math.PI * f0 / sr, c = Math.cos(w0), s = Math.sin(w0);
+  if (type === "peak") { const al = s / (2 * q); return [1 + al * A, -2 * c, 1 - al * A, 1 + al / A, -2 * c, 1 - al / A]; }
+  if (type === "hp") { const al = s / (2 * q); return [(1 + c) / 2, -(1 + c), (1 + c) / 2, 1 + al, -2 * c, 1 - al]; }
+  const al = s / 2 * Math.SQRT2, sa = 2 * Math.sqrt(A) * al;
+  if (type === "hs") return [A * ((A + 1) + (A - 1) * c + sa), -2 * A * ((A - 1) + (A + 1) * c), A * ((A + 1) + (A - 1) * c - sa), (A + 1) - (A - 1) * c + sa, 2 * ((A - 1) - (A + 1) * c), (A + 1) - (A - 1) * c - sa];
+  return [A * ((A + 1) - (A - 1) * c + sa), 2 * A * ((A - 1) - (A + 1) * c), A * ((A + 1) - (A - 1) * c - sa), (A + 1) + (A - 1) * c + sa, -2 * ((A - 1) + (A + 1) * c), (A + 1) + (A - 1) * c - sa];
+}
+function magDb([b0, b1, b2, a0, a1, a2], f, sr) {
+  const w = 2 * Math.PI * f / sr, c1 = Math.cos(w), s1 = Math.sin(w), c2 = Math.cos(2 * w), s2 = Math.sin(2 * w);
+  const nr = b0 + b1 * c1 + b2 * c2, ni = -(b1 * s1 + b2 * s2), dr = a0 + a1 * c1 + a2 * c2, di = -(a1 * s1 + a2 * s2);
+  return 10 * Math.log10(Math.max(1e-30, (nr * nr + ni * ni) / Math.max(1e-30, dr * dr + di * di)));
+}
+function drawEQ(cv, s) {
+  if (!cv || !cv.clientWidth) return;
+  const W = cv.clientWidth, H = cv.clientHeight, dpr = window.devicePixelRatio || 1;
+  cv.width = W * dpr; cv.height = H * dpr;
+  const g = cv.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const sr = 48000, R = 15, fx = f => Math.log(f / 20) / Math.log(1000) * W, fy = db => H / 2 - db / R * (H / 2 - 6);
+  g.strokeStyle = "#ffffff12"; g.fillStyle = "#ffffff55"; g.font = "9px ui-monospace,Menlo,monospace";
+  [50, 100, 200, 500, 1000, 2000, 5000, 10000].forEach(f => { g.beginPath(); g.moveTo(fx(f), 0); g.lineTo(fx(f), H); g.stroke(); g.fillText(fHz(f), fx(f) + 2, H - 3); });
+  [-12, -6, 0, 6, 12].forEach(d => { g.beginPath(); g.moveTo(0, fy(d)); g.lineTo(W, fy(d)); g.stroke(); });
+  const e = s.settings.eq, hp = s.settings.highPass;
+  const bands = e.enabled ? [biq("ls", e.lowFrequency, e.lowGainDb, 0, sr), biq("peak", e.midFrequency, e.midGainDb, 1 / (2 * Math.sinh(Math.log(2) / 2 * e.midBandwidth * (2 * Math.PI * e.midFrequency / sr) / Math.sin(2 * Math.PI * e.midFrequency / sr))), sr), biq("hs", e.highFrequency, e.highGainDb, 0, sr)] : [];
+  const hpf = hp.enabled ? [biq("hp", hp.frequency, 0, 0.5411961, sr), biq("hp", hp.frequency, 0, 1.3065630, sr)] : [];
+  const curve = (list, style, dash) => {
+    g.beginPath(); g.setLineDash(dash || []); g.strokeStyle = style; g.lineWidth = 2;
+    for (let x = 0; x <= W; x += 2) { const f = 20 * Math.pow(1000, x / W); const db = list.reduce((a, k) => a + magDb(k, f, sr), 0); const y = fy(clamp(db, -R - 2, R + 2)); x ? g.lineTo(x, y) : g.moveTo(x, y); }
+    g.stroke(); g.setLineDash([]);
+  };
+  curve(bands.concat(hpf), "#ffffff70", [4, 4]);
+  curve(bands, getComputedStyle(document.documentElement).getPropertyValue("--eq").trim() || "#7d6");
+  if (e.enabled) [[e.lowFrequency, e.lowGainDb, "L"], [e.midFrequency, e.midGainDb, "M"], [e.highFrequency, e.highGainDb, "H"]].forEach(([f, d, l]) => {
+    g.fillStyle = "#73d966"; g.beginPath(); g.arc(fx(f), fy(d), 8, 0, 7); g.fill(); g.fillStyle = "#000"; g.font = "bold 9px sans-serif"; g.fillText(l, fx(f) - 3, fy(d) + 3);
+  });
+}
+
+// ---------- state & meters ----------
+let REV = -1, BOOT = "";
 let runPending = null;   // {from: run state when tapped, until: ms}
 $("run").onclick = () => {
   if (!S || (runPending && Date.now() < runPending.until)) return;
@@ -215,98 +618,6 @@ $("run").onclick = () => {
   $("run").textContent = "…";
   send({action: stopping ? "stop" : "start"});
 };
-
-// CHANNEL
-const ch = $("chCtl");
-slider(ch, {label: "GAIN", path: "inputGainDb", min: -12, max: 24, step: 0.5, def: 0, c: "var(--input)", fmt: v => (v > 0 ? "+" : "") + v.toFixed(1) + " dB"});
-slider(ch, {label: "FADER KÊNH", min: -90, max: 10, step: 0.5, def: 0, taper: CH_T, c: "var(--input)", fmt: fmtDb, get: s => s.channelDb, set: v => send({channelDb: v})});
-slider(ch, {label: "FX1 DELAY (mix)", path: "delay.mixPercent", min: 0, max: 60, step: 1, def: 12, unit: " %", c: "var(--dly)"});
-slider(ch, {label: "FX2 REVERB (mix)", path: "reverb.mixPercent", min: 0, max: 80, step: 1, def: 10, unit: " %", c: "var(--rev)"});
-$("chmute").onclick = () => send({channelMuted: !(S && S.channelMuted)});
-
-// BLOCKS
-const NOTE = ["C","C♯","D","E♭","E","F","F♯","G","A♭","A","B♭","B"];
-const noteName = m => m < 0 ? "—" : NOTE[((Math.round(m) % 12) + 12) % 12] + (Math.floor(Math.round(m) / 12) - 1);
-let M = [];
-const readouts = [];
-function block(name, c, enPath, readout, build) {
-  const el = document.createElement("div"); el.className = "blk"; el.style.setProperty("--c", c);
-  el.innerHTML = `<div class="bh"><button class="led">ON</button><div class="bn">${name}</div><div class="ro"></div><div class="chev">›</div></div><div class="bb"></div>`;
-  $("blocks").appendChild(el);
-  const led = el.querySelector(".led"), ro = el.querySelector(".ro");
-  led.onclick = () => setting(enPath, !(S && get(S.settings, enPath)));
-  const open = () => { el.classList.toggle("open"); localStorage.setItem("livemic.open." + name, el.classList.contains("open") ? "1" : ""); };
-  el.querySelector(".bn").onclick = open; el.querySelector(".chev").onclick = open; ro.onclick = open;
-  if (localStorage.getItem("livemic.open." + name)) el.classList.add("open");
-  build(el.querySelector(".bb"), c);
-  controls.push({apply: s => { const on = !!get(s.settings, enPath); led.classList.toggle("lit", on); led.textContent = on ? "ON" : "OFF"; }});
-  readouts.push(() => { if (S) ro.textContent = readout(S, M); });
-}
-const db1 = v => (v > 0 ? "+" : "") + v.toFixed(1) + " dB";
-block("HPF", "var(--hpf)", "highPass.enabled", s => Math.round(s.settings.highPass.frequency) + " Hz", (b, c) => {
-  slider(b, {label: "Tần số cắt", path: "highPass.frequency", min: 60, max: 200, step: 1, def: 100, taper: logT(60, 200), unit: " Hz", c});
-});
-block("GATE", "var(--gate)", "gate.enabled", (s, m) => !s.settings.gate.enabled ? "—" : (m[6] ? "MỞ" : "ĐÓNG"), (b, c) => {
-  slider(b, {label: "Ngưỡng mở", path: "gate.thresholdDb", min: -80, max: -20, step: 0.5, def: -55, unit: " dB", c});
-  slider(b, {label: "Range (giảm khi đóng)", path: "gate.rangeDb", min: -60, max: -6, step: 1, def: -30, unit: " dB", c});
-});
-block("PRE COMP", "var(--pre)", "preampComp.enabled", (s, m) => s.settings.preampComp.enabled ? "GR " + (m[4] || 0).toFixed(1) : "—", (b, c) => {
-  slider(b, {label: "COMP (lượng nén)", path: "preampComp.amountPercent", min: 0, max: 100, step: 1, def: 40, unit: " %", c});
-  slider(b, {label: "OUTPUT", path: "preampComp.outputDb", min: -12, max: 12, step: 0.5, def: 0, fmt: db1, c});
-  seg(b, [[false, "OPTO (êm)"], [true, "FAST (bắt đỉnh)"]], (s, id) => s.settings.preampComp.fast === id, id => setting("preampComp.fast", id), c);
-  const g = document.createElement("div"); g.innerHTML = `<div class="ml"><span>Giảm (GR)</span><span></span></div><div class="meter gr" style="--c:var(--pre)"><i></i></div>`; b.appendChild(g);
-  readouts.push(() => { const v = Math.min(20, -(M[4] || 0)); g.querySelector("i").style.width = (v / 20 * 100) + "%"; g.querySelector("span:last-child").textContent = (M[4] || 0).toFixed(1) + " dB"; });
-});
-block("CHỐNG HÚ", "var(--fb)", "feedback.enabled", (s, m) => s.learning ? "ĐANG HỌC" : (m[13] || 0) + "+" + (m[14] || 0) + " notch", (b) => {
-  const r = document.createElement("div"); r.className = "row"; b.appendChild(r);
-  const learn = document.createElement("button"); learn.className = "big"; r.appendChild(learn);
-  const reset = document.createElement("button"); reset.textContent = "Xoá notch động"; r.appendChild(reset);
-  learn.onclick = () => send({action: S && S.learning ? "stopLearn" : "learn"});
-  reset.onclick = () => send({action: "resetNotches"});
-  controls.push({apply: s => { learn.textContent = s.learning ? "DỪNG HỌC" : "RING OUT (học hú)"; learn.style.background = s.learning ? "#e33" : ""; }});
-  const n = document.createElement("div"); n.className = "note";
-  n.textContent = "Ring out: mute bớt khán giả, tăng MASTER từ từ tới khi bắt đầu hú — máy tự đặt notch. Xong bấm DỪNG HỌC."; b.appendChild(n);
-});
-block("TUNE", "var(--tune)", "autotune.enabled", (s, m) => !s.settings.autotune.enabled ? (s.settings.autotune.hardTune ? "HARD" : "—") : (m[7] > 0 ? noteName(m[8]) + " " + (m[9] > 0 ? "+" : "") + Math.round(m[9]) + "¢" : "—"), (b, c) => {
-  seg(b, NOTE.map((n, i) => [i, n]), (s, id) => s.settings.autotune.key === id, id => setting("autotune.key", id), c);
-  const r = document.createElement("div"); r.className = "row"; b.appendChild(r);
-  picker(r, s => s.scales, s => s.settings.autotune.scale, v => setting("autotune.scale", v));
-  slider(b, {label: "Retune (0 = robot)", path: "autotune.retuneMs", min: 0, max: 400, step: 1, def: 40, unit: " ms", c});
-  slider(b, {label: "Amount", path: "autotune.amountPercent", min: 0, max: 100, step: 1, def: 100, unit: " %", c});
-  seg(b, [[false, "Thường"], [true, "HARD TUNE (rap)"]], (s, id) => s.settings.autotune.hardTune === id, id => setting("autotune.hardTune", id), c);
-});
-block("EQ", "var(--eq)", "eq.enabled", s => [s.settings.eq.lowGainDb, s.settings.eq.midGainDb, s.settings.eq.highGainDb].map(v => (v > 0 ? "+" : "") + v.toFixed(0)).join(" "), (b, c) => {
-  slider(b, {label: "LOW (trầm)", path: "eq.lowGainDb", min: -12, max: 12, step: 0.5, def: 0, fmt: db1, c});
-  slider(b, {label: "MID (giữa)", path: "eq.midGainDb", min: -12, max: 12, step: 0.5, def: 0, fmt: db1, c});
-  slider(b, {label: "Tần số MID", path: "eq.midFrequency", min: 250, max: 8000, step: 10, def: 2500, taper: logT(250, 8000), fmt: v => v >= 1000 ? (v / 1000).toFixed(1) + " kHz" : Math.round(v) + " Hz", c});
-  slider(b, {label: "HIGH (trong)", path: "eq.highGainDb", min: -12, max: 12, step: 0.5, def: 0, fmt: db1, c});
-  const flat = document.createElement("button"); flat.textContent = "FLAT (về 0)"; flat.style.marginTop = "8px"; b.appendChild(flat);
-  flat.onclick = () => send({settings: {eq: {lowGainDb: 0, midGainDb: 0, highGainDb: 0}}});
-});
-block("COMP", "var(--comp)", "compressor.enabled", (s, m) => s.settings.compressor.enabled ? "GR " + (m[5] || 0).toFixed(1) : "—", (b, c) => {
-  slider(b, {label: "Ngưỡng", path: "compressor.thresholdDb", min: -40, max: 0, step: 0.5, def: -24, unit: " dB", c});
-  slider(b, {label: "Ratio", path: "compressor.ratio", min: 1, max: 20, step: 0.1, def: 3, taper: logT(1, 20), fmt: v => v.toFixed(1) + ":1", c});
-  slider(b, {label: "Makeup", path: "compressor.makeupGainDb", min: 0, max: 20, step: 0.5, def: 3, fmt: db1, c});
-  const g = document.createElement("div"); g.innerHTML = `<div class="ml"><span>Giảm (GR)</span><span></span></div><div class="meter gr" style="--c:var(--comp)"><i></i></div>`; b.appendChild(g);
-  readouts.push(() => { const v = Math.min(20, -(M[5] || 0)); g.querySelector("i").style.width = (v / 20 * 100) + "%"; g.querySelector("span:last-child").textContent = (M[5] || 0).toFixed(1) + " dB"; });
-});
-block("DELAY", "var(--dly)", "delay.enabled", s => Math.round(s.settings.delay.timeMs) + " ms", (b, c) => {
-  slider(b, {label: "Thời gian", path: "delay.timeMs", min: 20, max: 1000, step: 5, def: 180, taper: logT(20, 1000), unit: " ms", c});
-  slider(b, {label: "Feedback (lặp)", path: "delay.feedbackPercent", min: 0, max: 90, step: 1, def: 20, unit: " %", c});
-  slider(b, {label: "Mix", path: "delay.mixPercent", min: 0, max: 60, step: 1, def: 12, unit: " %", c});
-});
-block("REVERB", "var(--rev)", "reverb.enabled", s => { const p = (s.reverbPresets || []).find(x => x[0] === s.settings.reverb.preset); return p ? p[1] : ""; }, (b, c) => {
-  const r = document.createElement("div"); r.className = "row"; b.appendChild(r);
-  picker(r, s => s.reverbPresets, s => s.settings.reverb.preset, v => setting("reverb.preset", v));
-  slider(b, {label: "Mix", path: "reverb.mixPercent", min: 0, max: 80, step: 1, def: 10, unit: " %", c});
-});
-
-// PRESET
-// Choosing a preset loads it right away, like the SCENE picker on the Mac.
-picker($("presetRow"), s => s.presets.map(n => [n, n]), s => s.preset, v => send({preset: v}));
-
-// ---------- state & meters ----------
-let REV = -1, BOOT = "";
 function applyState(s) {
   if (s.boot !== BOOT) { BOOT = s.boot; REV = -1; }   // app restarted: counter starts over
   if (s.rev < REV) return;                           // older than what we already show
@@ -314,28 +625,27 @@ function applyState(s) {
   if (runPending && s.run !== runPending.from) runPending = null;
   S = s;
   controls.forEach(c => c.apply(s));
-  $("mute").classList.toggle("lit", s.muted); $("mute").textContent = s.muted ? "MUTED — chạm để mở" : "MUTE";
-  $("chmute").classList.toggle("lit", s.channelMuted); $("chmute").style.background = s.channelMuted ? "#e33" : "";
   const running = s.run === "running", busy = s.run === "starting";
   if (runPending && Date.now() > runPending.until) runPending = null;
   $("run").textContent = runPending ? "…" : busy ? "ĐANG BẬT…" : running ? "STOP" : "START";
   $("run").classList.toggle("stop", running || busy);
-  const label = {running: "Đang chạy", starting: "Đang khởi động…", stopped: "Đã dừng", failed: "Lỗi: " + (s.runError || "")}[s.run];
-  $("status").textContent = label + " · " + s.input + " → " + s.output;
-  $("dot").className = "dot " + (running ? "on" : s.run === "failed" ? "err" : "warn");
-  $("lat").textContent = s.latencyMs ? "trễ " + s.latencyMs.toFixed(1) + " ms" : "";
-  $("mod").textContent = s.modified ? "đã sửa" : "";
-  readouts.forEach(f => f());
+  $("stLab").textContent = {running: "ĐANG CHẠY", starting: "ĐANG KHỞI ĐỘNG", stopped: "ĐÃ DỪNG", failed: "LỖI"}[s.run] + (s.muted ? " · MUTED" : "");
+  $("status").textContent = s.run === "failed" ? (s.runError || "") : (s.preset + (s.modified ? " *" : ""));
+  $("dot").className = "sdot " + (running ? "on" : s.run === "failed" ? "err" : "warn");
+  $("lat").textContent = s.latencyMs ? s.latencyMs.toFixed(1) + " ms" : "—";
+  $("chDev").textContent = s.input;
+  rowReadouts.forEach(f => f());
 }
-const pct = db => Math.max(0, Math.min(100, (db + 60) / 60 * 100));
 function meters(m) {
   M = m;
-  $("inm").style.width = pct(m[1]) + "%"; $("inp").style.left = pct(m[0]) + "%";
-  $("outm").style.width = pct(m[3]) + "%"; $("outp").style.left = pct(m[2]) + "%";
-  $("inv").innerHTML = (m[0] <= -89 ? "−∞" : m[0].toFixed(1)) + " dB" + (m[11] ? ' <span class="clip">CLIP</span>' : "");
-  $("outv").innerHTML = (m[2] <= -89 ? "−∞" : m[2].toFixed(1)) + " dB" + (m[12] ? ' <span class="clip">CLIP</span>' : "");
-  readouts.forEach(f => f());
+  $("cpu").textContent = (m[10] || 0).toFixed(0) + "%";
+  $("inPk").textContent = m[0] <= -89 ? "−∞" : m[0].toFixed(1);
+  $("clipLed").classList.toggle("on", !!m[11]);
+  rowReadouts.forEach(f => f());
 }
+// Meters animate at display rate from the last frame received (~15 Hz).
+(function frame() { ticks.forEach(f => f()); requestAnimationFrame(frame); })();
+window.addEventListener("resize", () => S && drawEQ(document.querySelector("#lcd canvas.graph"), S));
 
 // ---------- connection ----------
 let lastMsg = 0;
@@ -345,7 +655,7 @@ function connect() {
   es.addEventListener("s", e => { lastMsg = Date.now(); $("off").classList.remove("show"); applyState(JSON.parse(e.data)); });
   es.addEventListener("m", e => { lastMsg = Date.now(); $("off").classList.remove("show"); meters(JSON.parse(e.data)); });
   es.addEventListener("auth", () => { es.close(); showLogin("PIN đã đổi trên máy Mac"); });
-  es.onerror = () => { $("dot").className = "dot err"; $("off").classList.add("show"); };
+  es.onerror = () => { $("dot").className = "sdot err"; $("off").classList.add("show"); };
 }
 // A stream that went quiet (phone slept, Wi-Fi roamed) is reopened.
 setInterval(() => { if (es && PIN && Date.now() - lastMsg > 4000) { $("off").classList.add("show"); checkPin(true); } }, 2000);
@@ -361,6 +671,11 @@ async function checkPin(silent) {
 }
 $("pinOk").onclick = () => { PIN = $("pin").value.trim(); localStorage.setItem("livemic.pin", PIN); checkPin(false); };
 $("pin").addEventListener("keydown", e => { if (e.key === "Enter") $("pinOk").click(); });
+
+// Knob face gradient (shared).
+document.body.insertAdjacentHTML("beforeend", `<svg width="0" height="0" style="position:absolute"><defs><radialGradient id="kg" cx="40%" cy="30%" r="80%"><stop offset="0" stop-color="#5a6068"/><stop offset=".6" stop-color="#2a2e33"/><stop offset="1" stop-color="#15171a"/></radialGradient></defs></svg>`);
+
+selectPage(PAGES.some(p => p.id === page) ? page : "eq");
 if (PIN) checkPin(true); else showLogin("");
 </script>
 </body>
