@@ -89,6 +89,16 @@ struct QuickMixerView: View {
             if let err = remote.lastError {
                 Text(err).font(.system(size: 9)).foregroundStyle(.orange)
             }
+            // Volume keys (F10/F11/F12) → MAIN master / MAIN OUT mute
+            HStack(alignment: .center, spacing: 8) {
+                Toggle(isOn: Binding(get: { model.mediaKeys.isEnabled }, set: { model.mediaKeys.setEnabled($0) })) {
+                    Text("Phím âm lượng → MAIN").font(.system(size: 11, weight: .semibold))
+                }
+                .toggleStyle(.switch).controlSize(.small)
+                Spacer()
+                Text(mediaKeyText).font(.system(size: 9)).foregroundStyle(mediaKeyColor)
+                    .multilineTextAlignment(.trailing)
+            }
             Divider()
             HStack {
                 Button("Mở mixer") { model.showMainWindow(openWindow) }
@@ -106,6 +116,23 @@ struct QuickMixerView: View {
         .frame(width: 360)
         .background(Console.background)
         .environment(\.colorScheme, .dark)
+    }
+
+    private var mediaKeyText: String {
+        switch model.mediaKeys.status {
+        case .off: return "tắt"
+        case .waitingForPermission: return "chờ quyền Trợ năng…"
+        case .failed: return "không bắt được phím"
+        case .active: return engine.isRunning ? "±2 dB · ⌥⇧ ±0.5 dB" : "chờ START"
+        }
+    }
+
+    private var mediaKeyColor: Color {
+        switch model.mediaKeys.status {
+        case .active: return engine.isRunning ? .green : Console.label
+        case .waitingForPermission, .failed: return .orange
+        case .off: return Console.label
+        }
     }
 
     private var stateText: String {

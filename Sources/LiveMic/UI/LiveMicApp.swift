@@ -45,6 +45,8 @@ final class AppModel {
     let engine: AudioEngineManager
     let presets = PresetStore()
     let remote = RemoteControl()
+    /// Volume keys → MAIN (off at every launch).
+    let mediaKeys = MediaKeyControl()
     var permission = MicPermission.current
     var page: MixerPage = .eq
 
@@ -67,6 +69,7 @@ final class AppModel {
         engine = AudioEngineManager(devices: devices)
         if let p = presets.preset(named: currentPresetName) { engine.settings = p.settings }
         remote.attach(self)
+        mediaKeys.engine = engine
         remote.onClientsChange = { [weak self] in self?.updateMeterDemand() }
         // Sub out: venue tuning + device, remembered across launches.
         if let d = UserDefaults.standard.data(forKey: Self.subKey), let s = SubOutSettings.decodeLenient(d) { engine.sub = s }

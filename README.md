@@ -121,6 +121,16 @@ Trộn nhạc nền / video (Spotify, YouTube trên Chrome/Safari, Apple Music�
 - Tiết kiệm CPU: khi không có gì hiển thị meter (cửa sổ ẩn/bị che, panel đóng, không có điện thoại kết nối), meter chỉ đọc 2 lần/giây; mở panel/cửa sổ hoặc có điện thoại vào là về 30 lần/giây ngay. Âm thanh, chống hú, limiter không bị ảnh hưởng.
 - Mở lại: icon thanh menu → **Mở mixer**. Thoát hẳn: **Thoát** trong panel (hoặc ⌘Q khi cửa sổ mixer đang mở).
 
+## Phím âm lượng của Mac → MAIN
+
+Công tắc **Phím âm lượng → MAIN** trong panel thanh menu (mặc định tắt mỗi lần mở app). Khi bật và engine đang chạy:
+- Tăng / giảm âm lượng (F12 / F11): MASTER ±2 dB; giữ ⌥⇧ để chỉnh ±0,5 dB. Không bao giờ vượt quá 0 dB, thấp nhất −60 dB.
+- Mute (F10): bật/tắt MAIN OUT.
+- Một khung nhỏ hiện mức MAIN ở giữa phía dưới màn hình. Âm lượng hệ thống macOS không đổi.
+
+Khi công tắc tắt hoặc engine dừng, phím trả về cho macOS như bình thường.
+Cần quyền **Trợ năng** (Cài đặt hệ thống → Quyền riêng tư & Bảo mật → Trợ năng). App ký ad-hoc nên sau mỗi lần build lại có thể phải xoá LiveMic khỏi danh sách đó rồi bật lại.
+
 ## Điều khiển từ xa qua trình duyệt (LAN)
 
 Điều khiển mixer từ điện thoại hoặc iPad bằng trình duyệt, không cần cài app.
