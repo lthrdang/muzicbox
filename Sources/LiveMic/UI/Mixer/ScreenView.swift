@@ -101,14 +101,17 @@ private struct SetupPage: View {
             PageHeader(title: "SETUP — ĐƯỜNG TÍN HIỆU", color: Console.input)
             RoutingView()
             SessionInfoView()
-            GroupBox("Phím tắt & thao tác") {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Space: bật/tắt MUTE tổng • Esc: mute ngay (panic)")
-                    Text("Knob/fader: kéo lên/xuống, giữ ⌥ để chỉnh tinh, nhấp đúp = giá trị mặc định (riêng fader MAIN không có mặc định)")
-                    Text("Bấm ô đèn bên trái mỗi khối để bật/bypass, bấm tên khối để mở trên màn hình này")
+            HStack(alignment: .top, spacing: 10) {
+                RemotePanel().frame(width: 380)
+                GroupBox("Phím tắt & thao tác") {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Space: bật/tắt MUTE tổng • Esc: mute ngay (panic)")
+                        Text("Knob/fader: kéo lên/xuống, giữ ⌥ để chỉnh tinh, nhấp đúp = giá trị mặc định (riêng fader MAIN không có mặc định)")
+                        Text("Bấm ô đèn bên trái mỗi khối để bật/bypass, bấm tên khối để mở trên màn hình này")
+                    }
+                    .font(.callout).foregroundStyle(Console.label)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(4)
                 }
-                .font(.callout).foregroundStyle(Console.label)
-                .frame(maxWidth: .infinity, alignment: .leading).padding(4)
             }
             Spacer()
         }

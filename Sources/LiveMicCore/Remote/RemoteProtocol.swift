@@ -1,0 +1,186 @@
+import Foundation
+
+// Wire format of the browser remote control.
+//
+//   GET  /                 → the web page (no PIN needed to load it)
+//   GET  /api/auth?pin=…   → 204 if the PIN is right, 401 if not
+//   GET  /api/events?pin=… → Server-Sent Events: `s` = full RemoteState (on change), `m` = meters (~15 Hz)
+//   POST /api/cmd          → header `X-PIN`, JSON body with any of:
+//        {"settings": {…partial ChainSettings…}, "masterDb": −60…0, "muted": bool,
+//         "channelDb": −90…10, "channelMuted": bool, "preset": "name",
+//         "action": "panic" | "start" | "stop" | "learn" | "stopLearn" | "resetNotches"}
+
+/// Full state pushed to remotes whenever it changes.
+public struct RemoteState: Codable, Equatable, Sendable {
+    public var run: String              // stopped | starting | running | failed
+    public var runError: String?
+    public var muted: Bool
+    public var masterDb: Float
+    public var channelDb: Float
+    public var channelMuted: Bool
+    public var learning: Bool
+    public var latencyMs: Double?
+    public var input: String
+    public var output: String
+    public var preset: String
+    public var presets: [String]
+    public var modified: Bool
+    public var settings: ChainSettings
+    /// Static lists for the page's pickers: [id, label].
+    public var reverbPresets: [[String]] = ReverbPreset.allCases.map { [$0.rawValue, $0.label] }
+    public var scales: [[String]] = TuneScale.allCases.map { [$0.rawValue, $0.label] }
+
+    public init(run: String, runError: String?, muted: Bool, masterDb: Float, channelDb: Float, channelMuted: Bool,
+                learning: Bool, latencyMs: Double?, input: String, output: String, preset: String,
+                presets: [String], modified: Bool, settings: ChainSettings) {
+        self.run = run
+        self.runError = runError
+        self.muted = muted
+        self.masterDb = masterDb
+        self.channelDb = channelDb
+        self.channelMuted = channelMuted
+        self.learning = learning
+        self.latencyMs = latencyMs
+        self.input = input
+        self.output = output
+        self.preset = preset
+        self.presets = presets
+        self.modified = modified
+        self.settings = settings
+    }
+}
+
+/// A decoded POST /api/cmd body.
+public struct RemoteCommand: Equatable {
+    public var settingsPatch: [String: Any]?
+    public var masterDb: Float?
+    public var muted: Bool?
+    public var channelDb: Float?
+    public var channelMuted: Bool?
+    public var preset: String?
+    public var action: String?
+
+    public static let actions: Set<String> = ["panic", "start", "stop", "learn", "stopLearn", "resetNotches"]
+    public static let masterRange: ClosedRange<Float> = -60...0
+    /// Same as AudioEngineManager.faderRange (that one is main-actor isolated).
+    public static let channelRange: ClosedRange<Float> = -90...10
+
+    public static func == (a: RemoteCommand, b: RemoteCommand) -> Bool {
+        a.masterDb == b.masterDb && a.muted == b.muted && a.channelDb == b.channelDb
+            && a.channelMuted == b.channelMuted && a.preset == b.preset && a.action == b.action
+            && (a.settingsPatch.map { NSDictionary(dictionary: $0) } == b.settingsPatch.map { NSDictionary(dictionary: $0) })
+    }
+
+    public struct Invalid: Error, CustomStringConvertible {
+        public let description: String
+        public init(description: String) { self.description = description }
+    }
+
+    public static func decode(_ data: Data) throws -> RemoteCommand {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw Invalid(description: "body must be a JSON object")
+        }
+        var c = RemoteCommand()
+        if let v = obj["settings"] {
+            guard let d = v as? [String: Any] else { throw Invalid(description: "settings must be an object") }
+            c.settingsPatch = d
+        }
+        func float(_ k: String) throws -> Float? {
+            guard let v = obj[k] else { return nil }
+            guard let n = v as? NSNumber, !(v is Bool), n.doubleValue.isFinite else { throw Invalid(description: "\(k) must be a number") }
+            return n.floatValue
+        }
+        func bool(_ k: String) throws -> Bool? {
+            guard let v = obj[k] else { return nil }
+            guard let n = v as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() else { throw Invalid(description: "\(k) must be true/false") }
+            return n.boolValue
+        }
+        c.masterDb = try float("masterDb").map { min(masterRange.upperBound, max(masterRange.lowerBound, $0)) }
+        c.channelDb = try float("channelDb").map { min(channelRange.upperBound, max(channelRange.lowerBound, $0)) }
+        c.muted = try bool("muted")
+        c.channelMuted = try bool("channelMuted")
+        if let v = obj["preset"] {
+            guard let s = v as? String else { throw Invalid(description: "preset must be a string") }
+            c.preset = s
+        }
+        if let v = obj["action"] {
+            guard let s = v as? String, actions.contains(s) else { throw Invalid(description: "unknown action") }
+            c.action = s
+        }
+        return c
+    }
+}
+
+extension ChainSettings {
+    /// Applies a partial settings object (only keys that exist are used, wrong types are ignored),
+    /// then clamps every value into the range the mixer UI allows.
+    public func applying(patch: [String: Any]) throws -> ChainSettings {
+        let base = try JSONSerialization.jsonObject(with: JSONEncoder().encode(self))
+        let merged = Self.merge(base, patch)
+        let s = try JSONDecoder().decode(ChainSettings.self, from: JSONSerialization.data(withJSONObject: merged))
+        return s.clampedToUIRanges()
+    }
+
+    /// Every user-facing value inside the range its control allows (so no remote can push, e.g.,
+    /// +60 dB of gain). Values the remote cannot edit are left alone.
+    public func clampedToUIRanges() -> ChainSettings {
+        func c(_ v: inout Float, _ r: ClosedRange<Float>) { v = v.isFinite ? min(r.upperBound, max(r.lowerBound, v)) : r.lowerBound }
+        var s = self
+        c(&s.inputGainDb, -12...24)
+        c(&s.highPass.frequency, 20...500)
+        c(&s.gate.thresholdDb, -80...(-20))
+        c(&s.gate.rangeDb, -60...(-6))
+        c(&s.gate.releaseMs, 50...1000)
+        c(&s.preampComp.amountPercent, 0...100)
+        c(&s.preampComp.outputDb, -12...12)
+        s.autotune.key = min(11, max(0, s.autotune.key))
+        c(&s.autotune.retuneMs, 0...400)
+        c(&s.autotune.amountPercent, 0...100)
+        c(&s.eq.lowGainDb, -12...12)
+        c(&s.eq.lowFrequency, 60...500)
+        c(&s.eq.midGainDb, -12...12)
+        c(&s.eq.midFrequency, 250...8000)
+        c(&s.eq.midBandwidth, 0.2...3)
+        c(&s.eq.highGainDb, -12...12)
+        c(&s.eq.highFrequency, 3000...16000)
+        c(&s.compressor.thresholdDb, -40...0)
+        c(&s.compressor.ratio, 1...20)
+        c(&s.compressor.kneeDb, 0...18)
+        c(&s.compressor.headroomDb, 0.1...40)
+        c(&s.compressor.attackMs, 0.1...100)
+        c(&s.compressor.releaseMs, 1...1000)
+        c(&s.compressor.makeupGainDb, 0...20)
+        c(&s.delay.timeMs, 20...1000)
+        c(&s.delay.feedbackPercent, 0...90)
+        c(&s.delay.lowPassCutoff, 1000...15000)
+        c(&s.delay.mixPercent, 0...100)
+        c(&s.reverb.mixPercent, 0...100)
+        c(&s.limiter.attackMs, 1...30)
+        c(&s.limiter.releaseMs, 1...60)
+        s.feedback.maxFixedNotches = min(12, max(0, s.feedback.maxFixedNotches))
+        return s
+    }
+}
+
+/// PIN check with a per-client brake on guessing (10 000 PINs; 10 wrong tries → 60 s lockout).
+public struct RemoteAuth {
+    public var pin: String
+    private var failures: [String: [Date]] = [:]
+    public static let maxFailures = 10
+    public static let window: TimeInterval = 60
+
+    public init(pin: String) { self.pin = pin }
+
+    public static func randomPIN() -> String { String(format: "%04d", Int.random(in: 0...9999)) }
+
+    public enum Verdict: Equatable { case ok, wrong, locked }
+
+    public mutating func check(_ candidate: String?, from client: String, now: Date = Date()) -> Verdict {
+        var recent = (failures[client] ?? []).filter { now.timeIntervalSince($0) < Self.window }
+        defer { failures[client] = recent.isEmpty ? nil : recent }
+        if recent.count >= Self.maxFailures { return .locked }
+        if let candidate, candidate == pin { return .ok }
+        recent.append(now)
+        return .wrong
+    }
+}

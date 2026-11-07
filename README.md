@@ -77,6 +77,20 @@ Thao tác với knob và fader: kéo lên/xuống, giữ ⌥ để chỉnh tinh,
 
 `LiveMic --snapshot DIR` render giao diện của mọi trang ra file PNG mà không cần mở cửa sổ.
 
+## Điều khiển từ xa qua trình duyệt (LAN)
+
+Điều khiển mixer từ điện thoại hoặc iPad bằng trình duyệt, không cần cài app.
+
+1. Trên máy Mac: vào trang **SETUP**, mục **Điều khiển từ xa** → **Bật**. Ô này hiện địa chỉ (ví dụ `http://192.168.1.6:8080`), mã QR và **PIN** 4 số.
+2. Điện thoại vào **cùng mạng Wi-Fi** với máy Mac, quét QR (hoặc gõ địa chỉ), nhập PIN.
+3. Trên điện thoại có: START/STOP, MUTE, PANIC, MASTER, meter vào/ra, GAIN, fader kênh, MUTE kênh, send delay/reverb, bật/tắt và chỉnh từng khối (HPF, GATE, PRE COMP, CHỐNG HÚ + Ring out, TUNE, EQ, COMP, DELAY, REVERB), nạp preset.
+
+- Mất Wi-Fi chỉ mất quyền điều khiển, âm thanh vẫn chạy như cũ. Trang tự kết nối lại.
+- PIN được nhớ giữa các lần mở app; bấm **Đổi PIN** để đá mọi máy đang kết nối ra. Nhập sai 10 lần trong 1 phút thì máy đó bị khoá 1 phút.
+- Lần đầu bật, macOS có thể hỏi cho phép kết nối đến → chọn **Cho phép**.
+- Ở sự kiện nên dùng router 5 GHz riêng cho hệ thống, không dùng chung Wi-Fi khách.
+- Kỹ thuật: server HTTP nhỏ trên Network.framework (cổng 8080, nếu bận thì 8088/8090/8181). Lệnh: `POST /api/cmd`; trạng thái và meter: Server-Sent Events `GET /api/events` (~15 lần/giây). Mọi giá trị từ xa bị giới hạn theo dải của giao diện (MASTER tối đa 0 dB).
+
 ## Cấu trúc
 
 ```

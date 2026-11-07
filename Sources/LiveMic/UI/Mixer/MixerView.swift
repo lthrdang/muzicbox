@@ -78,6 +78,7 @@ private struct TopBar: View {
     @Environment(AudioEngineManager.self) private var engine
     @Environment(DeviceManager.self) private var devices
     @Environment(PresetStore.self) private var store
+    @Environment(RemoteControl.self) private var remote
 
     var body: some View {
         HStack(spacing: 10) {
@@ -105,6 +106,11 @@ private struct TopBar: View {
             Indicator("CPU", String(format: "%.0f%%", engine.stats.cpuLoad * 100), color: engine.stats.cpuLoad > 0.7 ? .red : Console.value)
             let drops = engine.stats.discontinuities + engine.stats.overloads
             Indicator("DROP", "\(drops)", color: drops > 0 ? .red : Console.value)
+            if remote.isEnabled {
+                Indicator("REMOTE", remote.clients == 0 ? "chờ" : "\(remote.clients) máy",
+                          color: remote.clients > 0 ? .green : Console.value)
+                    .onTapGesture { model.page = .setup }
+            }
 
             Spacer()
 

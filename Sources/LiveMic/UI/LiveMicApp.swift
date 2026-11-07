@@ -17,6 +17,7 @@ struct LiveMicApp: App {
                 .environment(appDelegate.model.devices)
                 .environment(appDelegate.model.engine)
                 .environment(appDelegate.model.presets)
+                .environment(appDelegate.model.remote)
                 .frame(minWidth: 1320, minHeight: 800)
         }
         .windowResizability(.contentMinSize)
@@ -29,6 +30,7 @@ final class AppModel {
     let devices: DeviceManager
     let engine: AudioEngineManager
     let presets = PresetStore()
+    let remote = RemoteControl()
     var permission = MicPermission.current
     var page: MixerPage = .eq
 
@@ -41,6 +43,7 @@ final class AppModel {
         devices = DeviceManager()
         engine = AudioEngineManager(devices: devices)
         if let p = presets.preset(named: currentPresetName) { engine.settings = p.settings }
+        remote.attach(self)
     }
 
     var currentPreset: Preset? { presets.preset(named: currentPresetName) }
@@ -109,6 +112,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Ask for the mic up front so the prompt doesn't interrupt the first START.
         if model.permission == .notDetermined { model.requestPermission() }
         installKeyMonitor()
+        model.remote.startIfEnabled()
     }
 
     /// Space = toggle mute, Esc = mute now. Handled before any control sees the key,
