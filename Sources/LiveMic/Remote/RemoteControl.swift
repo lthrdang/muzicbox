@@ -26,6 +26,8 @@ final class RemoteControl {
     @ObservationIgnored private var lastState: RemoteState?
     @ObservationIgnored private var lastStateJSON = "{}"
     @ObservationIgnored private var tick = 0
+    @ObservationIgnored private var rev = 0
+    @ObservationIgnored private let boot = String(UInt32.random(in: 0...UInt32.max), radix: 36)
 
     static let ports: [UInt16] = [8080, 8088, 8090, 8181, 0]
     private static let enabledKey = "remote.enabled"
@@ -125,12 +127,25 @@ final class RemoteControl {
         server.broadcast(event: "m", data: "[" + meters.map { String(format: "%.1f", $0.isFinite ? $0 : -120) }.joined(separator: ",") + "]",
                          droppable: true)
         tick += 1
-        let st = state()
-        // Full state on change, and every ~2 s anyway (doubles as a keep-alive).
-        if st != lastState || tick % 30 == 0 {
-            if st != lastState { lastState = st; lastStateJSON = Self.json(st) }
-            server.broadcast(event: "s", data: lastStateJSON)
-        }
+        // Full state on change (sent by `current()`), and every ~2 s anyway as a keep-alive.
+        let before = rev
+        _ = current()
+        if rev == before && tick % 30 == 0 { server.broadcast(event: "s", data: lastStateJSON) }
+    }
+
+    /// The live state, stamped with a revision that increases whenever it changes. A change is
+    /// pushed to every page right away, so all pages and command replies agree on the order.
+    private func current() -> RemoteState {
+        var st = state()
+        st.boot = boot
+        st.rev = lastState?.rev ?? 0
+        if let last = lastState, st == last { return last }
+        rev += 1
+        st.rev = rev
+        lastState = st
+        lastStateJSON = Self.json(st)
+        server?.broadcast(event: "s", data: lastStateJSON)
+        return st
     }
 
     private func state() -> RemoteState {
@@ -163,18 +178,18 @@ final class RemoteControl {
             return .response(status: 204, contentType: "text/plain", body: Data())
         case ("GET", "/api/events"):
             if let deny = checkPIN(req.query["pin"], req) { return deny }
-            let st = state()
-            lastState = st
-            lastStateJSON = Self.json(st)
+            _ = current()
             return .eventStream(initial: "event: s\ndata: \(lastStateJSON)\n\n")
         case ("GET", "/api/state"):
             if let deny = checkPIN(req.headers["x-pin"] ?? req.query["pin"], req) { return deny }
-            return .json(Data(Self.json(state()).utf8))
+            _ = current()
+            return .json(Data(lastStateJSON.utf8))
         case ("POST", "/api/cmd"):
             if let deny = checkPIN(req.headers["x-pin"], req) { return deny }
             do {
                 try apply(RemoteCommand.decode(req.body))
-                return .json(Data(Self.json(state()).utf8))
+                _ = current()
+                return .json(Data(lastStateJSON.utf8))
             } catch {
                 return .text("\(error)", status: 400)
             }

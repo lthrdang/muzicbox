@@ -102,7 +102,7 @@ select{font:inherit;color:var(--val);background:#ffffff14;border:0;border-radius
 
   <section class="card" style="--c:#fff">
     <h2>PRESET / SCENE <span id="mod" style="color:#f93"></span></h2>
-    <div class="row"><select id="presetSel"></select><button id="presetLoad">NẠP</button></div>
+    <div class="row" id="presetRow"></div>
     <div class="note">Fader, MUTE và MASTER không nằm trong preset — nạp preset không làm loa to lên.</div>
   </section>
 </div>
@@ -190,12 +190,15 @@ function seg(parent, items, isLit, onTap, c) {
 function picker(parent, getItems, getVal, onPick) {
   const sel = document.createElement("select"); parent.appendChild(sel);
   let busy = 0, sig = "";
-  sel.onfocus = () => busy = Date.now() + 60000; sel.onblur = () => busy = 0;
-  sel.onchange = () => { busy = 0; onPick(sel.value); };
+  sel.onfocus = () => busy = Date.now() + 60000;
+  sel.onblur = () => { if (busy > Date.now() + 3000) busy = 0; };
+  sel.onchange = () => { busy = Date.now() + 3000; onPick(sel.value); };
   controls.push({apply: s => {
     const items = getItems(s), k = JSON.stringify(items);
     if (k !== sig) { sig = k; sel.innerHTML = ""; items.forEach(([id, label]) => { const op = document.createElement("option"); op.value = id; op.textContent = label; sel.appendChild(op); }); }
-    if (Date.now() > busy) sel.value = String(getVal(s));
+    const v = String(getVal(s));
+    if (busy && v === sel.value) busy = 0;   // server confirmed the pick
+    if (Date.now() > busy) sel.value = v;
   }});
   return sel;
 }
@@ -204,7 +207,14 @@ function picker(parent, getItems, getVal, onPick) {
 slider($("masterCtl"), {label: "MASTER", min: -60, max: 0, step: 0.5, taper: MA_T, c: "var(--main)", fmt: v => v.toFixed(1) + " dB", get: s => s.masterDb, set: v => send({masterDb: v})});
 $("mute").onclick = () => send({muted: !(S && S.muted)});
 $("panic").onclick = () => send({action: "panic"});
-$("run").onclick = () => send({action: S && (S.run === "running" || S.run === "starting") ? "stop" : "start"});
+let runPending = null;   // {from: run state when tapped, until: ms}
+$("run").onclick = () => {
+  if (!S || (runPending && Date.now() < runPending.until)) return;
+  const stopping = S.run === "running" || S.run === "starting";
+  runPending = {from: S.run, until: Date.now() + 10000};
+  $("run").textContent = "…";
+  send({action: stopping ? "stop" : "start"});
+};
 
 // CHANNEL
 const ch = $("chCtl");
@@ -292,18 +302,24 @@ block("REVERB", "var(--rev)", "reverb.enabled", s => { const p = (s.reverbPreset
 });
 
 // PRESET
-const psel = picker($("presetSel").parentNode, s => s.presets.map(n => [n, n]), s => s.preset, () => {});
-$("presetSel").remove(); psel.id = "presetSel"; $("presetLoad").before(psel);
-$("presetLoad").onclick = () => send({preset: psel.value});
+// Choosing a preset loads it right away, like the SCENE picker on the Mac.
+picker($("presetRow"), s => s.presets.map(n => [n, n]), s => s.preset, v => send({preset: v}));
 
 // ---------- state & meters ----------
+let REV = -1, BOOT = "";
 function applyState(s) {
+  if (s.boot !== BOOT) { BOOT = s.boot; REV = -1; }   // app restarted: counter starts over
+  if (s.rev < REV) return;                           // older than what we already show
+  REV = s.rev;
+  if (runPending && s.run !== runPending.from) runPending = null;
   S = s;
   controls.forEach(c => c.apply(s));
   $("mute").classList.toggle("lit", s.muted); $("mute").textContent = s.muted ? "MUTED — chạm để mở" : "MUTE";
   $("chmute").classList.toggle("lit", s.channelMuted); $("chmute").style.background = s.channelMuted ? "#e33" : "";
   const running = s.run === "running", busy = s.run === "starting";
-  $("run").textContent = running || busy ? "STOP" : "START"; $("run").classList.toggle("stop", running || busy);
+  if (runPending && Date.now() > runPending.until) runPending = null;
+  $("run").textContent = runPending ? "…" : busy ? "ĐANG BẬT…" : running ? "STOP" : "START";
+  $("run").classList.toggle("stop", running || busy);
   const label = {running: "Đang chạy", starting: "Đang khởi động…", stopped: "Đã dừng", failed: "Lỗi: " + (s.runError || "")}[s.run];
   $("status").textContent = label + " · " + s.input + " → " + s.output;
   $("dot").className = "dot " + (running ? "on" : s.run === "failed" ? "err" : "warn");

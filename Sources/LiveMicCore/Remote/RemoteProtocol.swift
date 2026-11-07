@@ -29,6 +29,11 @@ public struct RemoteState: Codable, Equatable, Sendable {
     /// Static lists for the page's pickers: [id, label].
     public var reverbPresets: [[String]] = ReverbPreset.allCases.map { [$0.rawValue, $0.label] }
     public var scales: [[String]] = TuneScale.allCases.map { [$0.rawValue, $0.label] }
+    /// Increases with every change; pages ignore a state older than one they already have
+    /// (a command reply can arrive after a newer pushed state).
+    public var rev = 0
+    /// Random per app launch, so a page notices the revision counter restarting.
+    public var boot = ""
 
     public init(run: String, runError: String?, muted: Bool, masterDb: Float, channelDb: Float, channelMuted: Bool,
                 learning: Bool, latencyMs: Double?, input: String, output: String, preset: String,
