@@ -30,11 +30,7 @@ struct LiveMicApp: App {
                 .environment(appDelegate.model.engine)
                 .environment(appDelegate.model.presets)
                 .environment(appDelegate.model.remote)
-                .onAppear {
-                    appDelegate.model.remote.refreshAddresses()
-                    appDelegate.model.panelOpen = true
-                }
-                .onDisappear { appDelegate.model.panelOpen = false }
+                .onAppear { appDelegate.model.remote.refreshAddresses() }
         } label: {
             MenuBarIcon().environment(appDelegate.model.engine)
         }
@@ -177,17 +173,23 @@ final class AppModel {
 
     static let mixerWindowID = "mixer"
 
-    /// The menu-bar panel is open (set by the panel's onAppear/onDisappear).
-    @ObservationIgnored var panelOpen = false { didSet { updateMeterDemand() } }
-
-    /// Fast meters only while someone can see them: a visible (not covered) LiveMic window, the
-    /// menu-bar panel, or a connected web client. Otherwise the engine polls meters at 2 Hz.
+    /// Fast meters only while someone can see them: an on-screen LiveMic window (mixer or the menu-bar
+    /// panel) or a connected web client. Otherwise the engine polls meters at 2 Hz.
+    /// (Window state, not onAppear/onDisappear: a MenuBarExtra panel doesn't report being closed.)
     func updateMeterDemand() {
-        let windowVisible = NSApp.windows.contains { w in
-            w.isVisible && w.occlusionState.contains(.visible) && !String(describing: type(of: w)).contains("StatusBar")
+        let shown = NSApp.windows.filter(Self.isOnScreen)
+        let demand = !shown.isEmpty || remote.clients > 0
+        if engine.fastMeters != demand {
+            engine.fastMeters = demand
+            engine.record("Hiển thị: " + (shown.isEmpty ? "không có cửa sổ" : shown.map { String(describing: type(of: $0)) }.joined(separator: ", "))
+                          + ", web \(remote.clients) máy")
         }
-        let demand = windowVisible || panelOpen || remote.clients > 0
-        if engine.fastMeters != demand { engine.fastMeters = demand }
+    }
+
+    /// A window the user can actually see (not the menu-bar icon's own window).
+    static func isOnScreen(_ w: NSWindow) -> Bool {
+        w.isVisible && w.occlusionState.contains(.visible) && w.alphaValue > 0
+            && !String(describing: type(of: w)).contains("StatusBar")
     }
 
     private var mixerWindows: [NSWindow] {
@@ -269,9 +271,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func watchVisibility() {
         let nc = NotificationCenter.default
         for name in [NSWindow.didChangeOcclusionStateNotification, NSWindow.didMiniaturizeNotification,
+                     NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification, NSWindow.willCloseNotification,
                      NSWindow.didDeminiaturizeNotification, NSApplication.didHideNotification, NSApplication.didUnhideNotification] {
             nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.model.updateMeterDemand() }
+                // Re-check once the window has finished appearing/closing.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    MainActor.assumeIsolated { self?.model.updateMeterDemand() }
+                }
             }
         }
     }

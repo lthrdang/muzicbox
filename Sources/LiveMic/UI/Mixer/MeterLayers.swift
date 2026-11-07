@@ -34,7 +34,9 @@ final class MeterTicker {
         if views.allObjects.isEmpty { timer?.invalidate(); timer = nil; return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        for case let v as MeterTicking in views.allObjects where v.window != nil && !(v.isHiddenOrHasHiddenAncestor) {
+        // Only meters the user can see: a closed menu-bar panel keeps its views in an ordered-out window.
+        for case let v as MeterTicking in views.allObjects {
+            guard let w = v.window, AppModel.isOnScreen(w), !v.isHiddenOrHasHiddenAncestor else { continue }
             v.refresh()
         }
         CATransaction.commit()

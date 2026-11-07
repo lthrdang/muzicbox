@@ -900,7 +900,7 @@ public final class AudioEngineManager {
         let stamp = Self.timeFormatter.string(from: Date())
         log.append("\(stamp) \(message)")
         if log.count > 300 { log.removeFirst(log.count - 300) }
-        logger.info("\(message, privacy: .public)")
+        logger.notice("\(message, privacy: .public)")
     }
 
     /// Everything needed for a bug report, as plain text.
