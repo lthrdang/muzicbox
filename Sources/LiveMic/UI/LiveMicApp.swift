@@ -96,8 +96,10 @@ final class AppModel {
         // The list of apps that play audio changes as apps start/stop playing.
         appsTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.refreshAudioApps()
-                self?.updateMeterDemand()   // fallback, in case a visibility notification was missed
+                guard let self else { return }
+                self.updateMeterDemand()   // fallback, in case a visibility notification was missed
+                // The app list is only shown in the UI/web: don't query Core Audio when nobody looks.
+                if self.engine.fastMeters { self.refreshAudioApps() }
             }
         }
     }
@@ -179,6 +181,7 @@ final class AppModel {
     func updateMeterDemand() {
         let shown = NSApp.windows.filter(Self.isOnScreen)
         let demand = !shown.isEmpty || remote.clients > 0
+        if !shown.isEmpty { MeterTicker.shared.wake() }
         if engine.fastMeters != demand {
             engine.fastMeters = demand
             engine.record("Hiển thị: " + (shown.isEmpty ? "không có cửa sổ" : shown.map { String(describing: type(of: $0)) }.joined(separator: ", "))

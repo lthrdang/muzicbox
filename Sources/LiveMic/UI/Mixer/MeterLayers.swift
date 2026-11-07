@@ -16,7 +16,12 @@ final class MeterTicker {
 
     func add(_ v: MeterTicking) {
         views.add(v)
-        if timer == nil {
+        wake()
+    }
+
+    /// (Re)starts the timer; it stops itself when no meter is on screen.
+    func wake() {
+        if timer == nil, !views.allObjects.isEmpty {
             let t = Timer(timeInterval: 1.0 / 30, repeats: true) { _ in
                 MainActor.assumeIsolated { MeterTicker.shared.tick() }
             }
@@ -35,10 +40,14 @@ final class MeterTicker {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         // Only meters the user can see: a closed menu-bar panel keeps its views in an ordered-out window.
+        var shown = 0
         for case let v as MeterTicking in views.allObjects {
             guard let w = v.window, AppModel.isOnScreen(w), !v.isHiddenOrHasHiddenAncestor else { continue }
             v.refresh()
+            shown += 1
         }
+        // Nothing on screen: stop until a window/panel shows up again (AppModel calls wake()).
+        if shown == 0 { timer?.invalidate(); timer = nil }
         CATransaction.commit()
     }
 }
