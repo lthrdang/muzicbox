@@ -176,7 +176,7 @@ private struct HUDView: View {
                 Image(systemName: muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(muted ? Color.red : Color.white)
-                Text("LIVEMIC MAIN").font(.system(size: 12, weight: .black)).foregroundStyle(Console.main)
+                Text("MUZICBOX MAIN").font(.system(size: 12, weight: .black)).foregroundStyle(Console.main)
                 Spacer()
                 Text(muted ? "MUTED" : Fmt.db(db))
                     .font(.system(size: 14, weight: .bold).monospacedDigit())

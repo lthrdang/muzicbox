@@ -132,7 +132,7 @@ public struct ChainSettings: Codable, Equatable, Sendable {
     public enum CompressorType: String, Codable, CaseIterable, Identifiable, Sendable {
         case liveMic, apple
         public var id: String { rawValue }
-        public var label: String { self == .liveMic ? "LiveMic (0 ms)" : "Apple DynamicsProcessor" }
+        public var label: String { self == .liveMic ? "MuzicBox (0 ms)" : "Apple DynamicsProcessor" }
     }
 
     public struct Delay: Codable, Equatable, Sendable {

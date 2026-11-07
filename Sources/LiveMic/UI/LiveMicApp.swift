@@ -11,7 +11,7 @@ struct LiveMicApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     var body: some Scene {
-        WindowGroup("LiveMic", id: AppModel.mixerWindowID) {
+        WindowGroup("MuzicBox", id: AppModel.mixerWindowID) {
             MixerView()
                 .environment(appDelegate.model)
                 .environment(appDelegate.model.devices)

@@ -24,7 +24,7 @@ struct QuickMixerView: View {
         VStack(spacing: 10) {
             // Header: name, state, CPU, START/STOP
             HStack(spacing: 8) {
-                Text("LIVEMIC").font(.system(size: 13, weight: .black)).foregroundStyle(Console.main)
+                Text("MUZICBOX").font(.system(size: 13, weight: .black)).foregroundStyle(Console.main)
                 Circle().fill(engine.isRunning ? Color.green : (engine.isBusy ? .yellow : .gray)).frame(width: 8, height: 8)
                 Text(stateText).font(.system(size: 10, weight: .semibold)).foregroundStyle(Console.label).lineLimit(1)
                 Spacer()
