@@ -18,6 +18,19 @@ public enum InputChannelMode: Int32, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// The newest meter values, refreshed at the meter rate (30 Hz) but NOT observed: views that animate
+/// meters read them on their own display timer, so meters never trigger SwiftUI updates.
+public struct LiveMeters: Sendable {
+    public var input = MeterReading.silent
+    public var output = MeterReading.silent
+    public var app = MeterReading.silent
+    public var sub = MeterReading.silent
+    public var compressorReductionDb: Float = 0
+    public var preampReductionDb: Float = 0
+    public var cpuLoad: Float = 0
+    public var cpuPeak: Float = 0
+}
+
 public struct MeterReading: Equatable, Sendable {
     public var peakDb: Float
     public var rmsDb: Float
@@ -183,6 +196,10 @@ public final class AudioEngineManager {
 
     // MARK: Readouts
 
+    /// Fresh values for animated meters (unobserved, 30 Hz). The observed readouts below change at
+    /// ~10 Hz — enough for numbers and text, and cheap for SwiftUI.
+    @ObservationIgnored public private(set) var live = LiveMeters()
+    @ObservationIgnored private var pollCount = 0
     public private(set) var inputMeter = MeterReading.silent
     public private(set) var outputMeter = MeterReading.silent
     public private(set) var stats = EngineStats()
@@ -523,6 +540,7 @@ public final class AudioEngineManager {
         appMeter = .silent
         subActive = false
         subMeter = .silent
+        live = LiveMeters()
         dynamics = .idle
         feedback = .empty
         notches = []
@@ -798,22 +816,37 @@ public final class AudioEngineManager {
     private func pollMeters() {
         let now = Date()
         if let k = inputUnit?.kernel {
-            inputMeter = inputHold.update(MeterReading(peak: lm_input_peak(k), rms: lm_input_rms(k)),
+            live.input = inputHold.update(MeterReading(peak: lm_input_peak(k), rms: lm_input_rms(k)),
                                           clips: lm_input_clips(k), now: now)
         }
         if let k = outputUnit?.kernel {
-            outputMeter = outputHold.update(MeterReading(peak: lm_output_peak(k), rms: lm_output_rms(k)),
+            live.output = outputHold.update(MeterReading(peak: lm_output_peak(k), rms: lm_output_rms(k)),
                                             clips: lm_output_clips(k), now: now)
         }
         if subActive {
-            subMeter = subHold.update(MeterReading(peak: lm_sub_peak(subKernel), rms: lm_sub_rms(subKernel)),
+            live.sub = subHold.update(MeterReading(peak: lm_sub_peak(subKernel), rms: lm_sub_rms(subKernel)),
                                       clips: lm_sub_clips(subKernel), now: now)
         }
         if let k = appUnit?.kernel {
-            appMeter = appHold.update(MeterReading(peak: lm_app_peak(k), rms: lm_app_rms(k)), clips: lm_app_clips(k), now: now)
+            live.app = appHold.update(MeterReading(peak: lm_app_peak(k), rms: lm_app_rms(k)), clips: lm_app_clips(k), now: now)
         }
-        if let fx = effects {
-            let d = fx.readout()
+        let d = effects?.readout()
+        if let d {
+            live.compressorReductionDb = d.compressorReductionDb
+            live.preampReductionDb = d.preampReductionDb
+        }
+        if let io = hardware?.io {
+            live.cpuLoad = lm_io_cpu_load(io)
+            live.cpuPeak = lm_io_cpu_peak(io)
+        }
+        // Observed readouts at ~10 Hz (every 3rd poll): each change costs a SwiftUI update + layout.
+        pollCount &+= 1
+        guard pollCount % 3 == 0 else { return }
+        if live.input != inputMeter { inputMeter = live.input }
+        if live.output != outputMeter { outputMeter = live.output }
+        if live.sub != subMeter { subMeter = live.sub }
+        if live.app != appMeter { appMeter = live.app }
+        if let fx = effects, let d {
             if d != dynamics { dynamics = d }
             // Autotune's delay follows the sung pitch; keep the latency readout current.
             if var info = session {

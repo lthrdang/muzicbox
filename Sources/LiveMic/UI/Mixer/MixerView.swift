@@ -110,7 +110,7 @@ private struct TopBar: View {
                 Indicator("TRỄ", String(format: "%.1f ms", s.estimatedLatencyMs), color: s.estimatedLatencyMs < 15 ? .green : .orange)
                 Indicator("SR/BUF", String(format: "%.0fk / %d", s.sampleRate / 1000, s.bufferFrames))
             }
-            Live { CPUMeter(load: engine.stats.cpuLoad, peak: engine.stats.cpuPeak) }
+            Live { CPUMeter(load: engine.stats.cpuLoad, live: { (engine.live.cpuLoad, engine.live.cpuPeak) }) }
             Live {
                 let drops = engine.stats.discontinuities + engine.stats.overloads
                 Indicator("DROP", "\(drops)", color: drops > 0 ? .red : Console.value)
@@ -167,8 +167,10 @@ private struct TopBar: View {
 
 /// Small horizontal VU for the audio CPU load (render time / buffer period; 100% = dropouts).
 private struct CPUMeter: View {
+    /// For the number (≈10 Hz, observed).
     let load: Float
-    let peak: Float
+    /// For the bar (30 Hz, unobserved): load and recent peak.
+    let live: () -> (Float, Float)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -177,23 +179,11 @@ private struct CPUMeter: View {
                 Text(String(format: load < 0.1 ? "%.1f%%" : "%.0f%%", load * 100))
                     .font(.system(size: 10, weight: .semibold).monospacedDigit())
                     .foregroundStyle(load > 0.7 ? .red : load > 0.5 ? .yellow : Console.value)
+                    .frame(width: 36, alignment: .leading)
             }
-            GeometryReader { geo in
-                let w = geo.size.width
-                ZStack(alignment: .leading) {
-                    RoundedRectangle(cornerRadius: 2).fill(Color.black)
-                    LinearGradient(stops: [.init(color: .green, location: 0), .init(color: .green, location: 0.5),
-                                           .init(color: .yellow, location: 0.7), .init(color: .red, location: 0.9)],
-                                   startPoint: .leading, endPoint: .trailing)
-                        .frame(width: w)
-                        .mask(alignment: .leading) { Rectangle().frame(width: w * CGFloat(min(1, max(0, load)))) }
-                    Rectangle().fill(Color.white).frame(width: 2)
-                        .offset(x: max(0, w * CGFloat(min(1, max(0, peak))) - 1))
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 2))
-                .overlay(RoundedRectangle(cornerRadius: 2).stroke(Color.white.opacity(0.1)))
-            }
-            .frame(height: 6)
+            FastHBar(read: { let v = live(); return (CGFloat(v.0), CGFloat(v.1)) },
+                     colors: [.green, .green, .yellow, .red], height: 6)
+                .frame(width: 64, height: 6)
         }
         .frame(width: 64)
         .help("CPU âm thanh: thời gian xử lý so với thời gian một buffer. 100% = rớt tiếng. Vạch trắng = đỉnh gần đây.")
@@ -307,7 +297,8 @@ private struct ChannelStrip: View {
                 }, page: .comp) {
                     engine.settings.compressor.enabled.toggle()
                 }
-                Live { GRMeter(db: s.compressor.enabled ? engine.dynamics.compressorReductionDb : 0, maxDb: 20, color: Console.comp) }
+                FastHBar(read: { (CGFloat(min(1, max(0, -engine.live.compressorReductionDb / 20))), nil) },
+                         fromRight: true, colors: [Console.comp])
                     .padding(.leading, 20)
                 row("INSERT", false, Console.insert, { ("Phase 4", Console.value) }, page: .insert, locked: true) {}
             }
@@ -331,7 +322,7 @@ private struct ChannelStrip: View {
 
             HStack(alignment: .bottom, spacing: 2) {
                 Fader(id: "ch1", value: $engine.channelFaderDb, taper: .channel, defaultValue: 0, color: Console.input)
-                Live { VMeter(reading: engine.inputMeter, width: 9) }
+                FastVMeter(read: { engine.live.input }, width: 9)
             }
             .frame(maxHeight: .infinity)
             .frame(minHeight: 170)
@@ -402,7 +393,7 @@ private struct AppStrip: View {
             Spacer(minLength: 0)
             HStack(alignment: .bottom, spacing: 2) {
                 Fader(id: "ch2", value: $engine.appFaderDb, taper: .channel, defaultValue: 0, color: Console.app)
-                Live { VMeter(reading: engine.appMeter, width: 9) }
+                FastVMeter(read: { engine.live.app }, width: 9)
             }
             .frame(maxHeight: .infinity)
             .frame(minHeight: 170)
@@ -506,7 +497,7 @@ private struct SubStrip: View {
             Spacer(minLength: 0)
             HStack(alignment: .bottom, spacing: 2) {
                 Fader(id: "sub", value: $engine.sub.levelDb, taper: .channel, defaultValue: 0, color: Console.sub)
-                Live { VMeter(reading: engine.subMeter, width: 9) }
+                FastVMeter(read: { engine.live.sub }, width: 9)
             }
             .frame(maxHeight: .infinity)
             .frame(minHeight: 170)
@@ -547,8 +538,8 @@ private struct MainStrip: View {
             LitButton(title: "MAIN EQ", lit: model.page == .mainEQ, color: Console.main) { model.page = .mainEQ }
             HStack(alignment: .bottom, spacing: 3) {
                 Fader(id: "main", value: $engine.masterVolumeDb, taper: .master, color: Console.main)
-                Live { VMeter(reading: engine.outputMeter, width: 9) }
-                Live { VMeter(reading: engine.outputMeter, width: 9) }
+                FastVMeter(read: { engine.live.output }, width: 9)
+                FastVMeter(read: { engine.live.output }, width: 9)
             }
             .frame(maxHeight: .infinity).frame(minHeight: 170)
             Text(String(format: "%.1f dB", engine.masterVolumeDb)).font(.system(size: 13, weight: .bold).monospacedDigit())

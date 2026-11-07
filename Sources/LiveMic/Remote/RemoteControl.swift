@@ -118,13 +118,13 @@ final class RemoteControl {
         let d = e.dynamics
         let fixed = e.feedback.notches.filter(\.isFixed).count
         let meters: [Float] = [
-            e.inputMeter.peakDb, e.inputMeter.rmsDb, e.outputMeter.peakDb, e.outputMeter.rmsDb,
+            e.live.input.peakDb, e.live.input.rmsDb, e.live.output.peakDb, e.live.output.rmsDb,
             d.preampReductionDb, d.compressorReductionDb, d.gateOpen ? 1 : 0,
             d.tuneHz, d.tuneTargetMidi, d.tuneCents, e.stats.cpuLoad * 100,
-            e.inputMeter.clipped ? 1 : 0, e.outputMeter.clipped ? 1 : 0,
+            e.live.input.clipped ? 1 : 0, e.live.output.clipped ? 1 : 0,
             Float(fixed), Float(e.feedback.notches.count - fixed),
-            e.appMeter.peakDb, e.appMeter.rmsDb, e.appMeter.clipped ? 1 : 0,
-            e.subMeter.peakDb, e.subMeter.rmsDb, e.subMeter.clipped ? 1 : 0,
+            e.live.app.peakDb, e.live.app.rmsDb, e.live.app.clipped ? 1 : 0,
+            e.live.sub.peakDb, e.live.sub.rmsDb, e.live.sub.clipped ? 1 : 0,
             e.stats.cpuPeak * 100,
         ]
         server.broadcast(event: "m", data: "[" + meters.map { String(format: "%.1f", $0.isFinite ? $0 : -120) }.joined(separator: ",") + "]",
