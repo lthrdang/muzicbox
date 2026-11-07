@@ -110,9 +110,11 @@ private struct TopBar: View {
                 Indicator("TRỄ", String(format: "%.1f ms", s.estimatedLatencyMs), color: s.estimatedLatencyMs < 15 ? .green : .orange)
                 Indicator("SR/BUF", String(format: "%.0fk / %d", s.sampleRate / 1000, s.bufferFrames))
             }
-            CPUMeter(load: engine.stats.cpuLoad, peak: engine.stats.cpuPeak)
-            let drops = engine.stats.discontinuities + engine.stats.overloads
-            Indicator("DROP", "\(drops)", color: drops > 0 ? .red : Console.value)
+            Live { CPUMeter(load: engine.stats.cpuLoad, peak: engine.stats.cpuPeak) }
+            Live {
+                let drops = engine.stats.discontinuities + engine.stats.overloads
+                Indicator("DROP", "\(drops)", color: drops > 0 ? .red : Console.value)
+            }
             if remote.isEnabled {
                 Indicator("REMOTE", remote.clients == 0 ? "chờ" : "\(remote.clients) máy",
                           color: remote.clients > 0 ? .green : Console.value)
@@ -246,7 +248,6 @@ private struct ChannelStrip: View {
         @Bindable var engine = engine
         @Bindable var model = model
         let s = engine.settings
-        let d = engine.dynamics
         StripPanel(width: 222) {
             Scribble(title: "CH 1 · MIC", subtitle: devices.selectedInput?.name ?? "—", color: Console.input)
                 .onTapGesture { model.page = .setup }
@@ -259,48 +260,56 @@ private struct ChannelStrip: View {
                         ForEach(InputChannelMode.allCases) { Text($0.label).tag($0) }
                     }
                     .labelsHidden().controlSize(.mini)
-                    HStack(spacing: 4) {
-                        Circle().fill(engine.inputMeter.clipped ? Color.red : Color.red.opacity(0.15)).frame(width: 8, height: 8)
-                        Text("PEAK").font(.system(size: 8, weight: .bold)).foregroundStyle(Console.label)
-                        Text(Fmt.db(engine.inputMeter.peakDb)).font(.system(size: 9).monospacedDigit()).foregroundStyle(Console.value)
+                    Live {
+                        HStack(spacing: 4) {
+                            Circle().fill(engine.inputMeter.clipped ? Color.red : Color.red.opacity(0.15)).frame(width: 8, height: 8)
+                            Text("PEAK").font(.system(size: 8, weight: .bold)).foregroundStyle(Console.label)
+                            Text(Fmt.db(engine.inputMeter.peakDb)).font(.system(size: 9).monospacedDigit()).foregroundStyle(Console.value)
+                        }
                     }
                 }
             }
 
             SectionCaption(text: "XỬ LÝ")
             VStack(spacing: 4) {
-                row("HPF", s.highPass.enabled, Console.hpf, Fmt.hz(s.highPass.frequency), page: .input) {
+                row("HPF", s.highPass.enabled, Console.hpf, { (Fmt.hz(s.highPass.frequency), Console.value) }, page: .input) {
                     engine.settings.highPass.enabled.toggle()
                 }
-                row("GATE", s.gate.enabled, Console.gate, s.gate.enabled ? (d.gateOpen ? "MỞ" : "ĐÓNG") : "—", page: .input,
-                    readoutColor: d.gateOpen ? .green : .orange) {
+                row("GATE", s.gate.enabled, Console.gate, {
+                    let open = engine.dynamics.gateOpen
+                    return (s.gate.enabled ? (open ? "MỞ" : "ĐÓNG") : "—", open ? .green : .orange)
+                }, page: .input) {
                     engine.settings.gate.enabled.toggle()
                 }
-                row("PRE COMP", s.preampComp.enabled, Console.preamp,
-                    s.preampComp.enabled ? String(format: "GR %.1f", d.preampReductionDb) : "—", page: .preamp) {
+                row("PRE COMP", s.preampComp.enabled, Console.preamp, {
+                    (s.preampComp.enabled ? String(format: "GR %.1f", engine.dynamics.preampReductionDb) : "—", Console.value)
+                }, page: .preamp) {
                     engine.settings.preampComp.enabled.toggle()
                 }
-                let fixed = engine.feedback.notches.filter(\.isFixed).count
-                row("CHỐNG HÚ", s.feedback.enabled, Console.feedback,
-                    engine.isLearning ? "ĐANG HỌC" : "\(fixed)+\(engine.feedback.notches.count - fixed) notch", page: .feedback,
-                    readoutColor: engine.isLearning ? .red : Console.value) {
+                row("CHỐNG HÚ", s.feedback.enabled, Console.feedback, {
+                    let fixed = engine.notches.filter(\.isFixed).count
+                    return (engine.isLearning ? "ĐANG HỌC" : "\(fixed)+\(engine.notches.count - fixed) notch",
+                            engine.isLearning ? .red : Console.value)
+                }, page: .feedback) {
                     engine.settings.feedback.enabled.toggle()
                 }
-                row("TUNE", s.autotune.enabled, Console.tune, tuneReadout, page: .tune) {
+                row("TUNE", s.autotune.enabled, Console.tune, { (tuneReadout, Console.value) }, page: .tune) {
                     engine.settings.autotune.enabled.toggle()
                 }
-                row("EQ", s.eq.enabled, Console.eq,
-                    s.eq.bands.map { $0.usesGain ? String(format: "%+.0f", $0.gainDb) : ($0.type == .highPass ? "HP" : "LP") }
-                        .joined(separator: " "), page: .eq) {
+                row("EQ", s.eq.enabled, Console.eq, {
+                    (s.eq.bands.map { $0.usesGain ? String(format: "%+.0f", $0.gainDb) : ($0.type == .highPass ? "HP" : "LP") }
+                        .joined(separator: " "), Console.value)
+                }, page: .eq) {
                     engine.settings.eq.enabled.toggle()
                 }
-                row("COMP", s.compressor.enabled, Console.comp,
-                    s.compressor.enabled ? String(format: "GR %.1f", d.compressorReductionDb) : "—", page: .comp) {
+                row("COMP", s.compressor.enabled, Console.comp, {
+                    (s.compressor.enabled ? String(format: "GR %.1f", engine.dynamics.compressorReductionDb) : "—", Console.value)
+                }, page: .comp) {
                     engine.settings.compressor.enabled.toggle()
                 }
-                GRMeter(db: s.compressor.enabled ? d.compressorReductionDb : 0, maxDb: 20, color: Console.comp)
+                Live { GRMeter(db: s.compressor.enabled ? engine.dynamics.compressorReductionDb : 0, maxDb: 20, color: Console.comp) }
                     .padding(.leading, 20)
-                row("INSERT", false, Console.insert, "Phase 4", page: .insert, locked: true) {}
+                row("INSERT", false, Console.insert, { ("Phase 4", Console.value) }, page: .insert, locked: true) {}
             }
 
             SectionCaption(text: "FX SEND (MIX)")
@@ -322,7 +331,7 @@ private struct ChannelStrip: View {
 
             HStack(alignment: .bottom, spacing: 2) {
                 Fader(id: "ch1", value: $engine.channelFaderDb, taper: .channel, defaultValue: 0, color: Console.input)
-                VMeter(reading: engine.inputMeter, width: 9)
+                Live { VMeter(reading: engine.inputMeter, width: 9) }
             }
             .frame(maxHeight: .infinity)
             .frame(minHeight: 170)
@@ -338,9 +347,9 @@ private struct ChannelStrip: View {
         return TuneScale.name(ofMidi: d.tuneTargetMidi) + String(format: " %+.0f¢", d.tuneCents)
     }
 
-    private func row(_ name: String, _ on: Bool, _ color: Color, _ readout: String, page: MixerPage,
-                     readoutColor: Color = Console.value, locked: Bool = false, toggle: @escaping () -> Void) -> some View {
-        SectionRow(name: name, enabled: on, color: color, readout: readout, readoutColor: readoutColor,
+    private func row(_ name: String, _ on: Bool, _ color: Color, _ readout: @escaping () -> (String, Color), page: MixerPage,
+                     locked: Bool = false, toggle: @escaping () -> Void) -> some View {
+        SectionRow(name: name, enabled: on, color: color, readout: readout,
                    selected: model.page == page, locked: locked, toggle: toggle, select: { model.page = page })
     }
 }
@@ -393,7 +402,7 @@ private struct AppStrip: View {
             Spacer(minLength: 0)
             HStack(alignment: .bottom, spacing: 2) {
                 Fader(id: "ch2", value: $engine.appFaderDb, taper: .channel, defaultValue: 0, color: Console.app)
-                VMeter(reading: engine.appMeter, width: 9)
+                Live { VMeter(reading: engine.appMeter, width: 9) }
             }
             .frame(maxHeight: .infinity)
             .frame(minHeight: 170)
@@ -497,7 +506,7 @@ private struct SubStrip: View {
             Spacer(minLength: 0)
             HStack(alignment: .bottom, spacing: 2) {
                 Fader(id: "sub", value: $engine.sub.levelDb, taper: .channel, defaultValue: 0, color: Console.sub)
-                VMeter(reading: engine.subMeter, width: 9)
+                Live { VMeter(reading: engine.subMeter, width: 9) }
             }
             .frame(maxHeight: .infinity)
             .frame(minHeight: 170)
@@ -538,8 +547,8 @@ private struct MainStrip: View {
             LitButton(title: "MAIN EQ", lit: model.page == .mainEQ, color: Console.main) { model.page = .mainEQ }
             HStack(alignment: .bottom, spacing: 3) {
                 Fader(id: "main", value: $engine.masterVolumeDb, taper: .master, color: Console.main)
-                VMeter(reading: engine.outputMeter, width: 9)
-                VMeter(reading: engine.outputMeter, width: 9)
+                Live { VMeter(reading: engine.outputMeter, width: 9) }
+                Live { VMeter(reading: engine.outputMeter, width: 9) }
             }
             .frame(maxHeight: .infinity).frame(minHeight: 170)
             Text(String(format: "%.1f dB", engine.masterVolumeDb)).font(.system(size: 13, weight: .bold).monospacedDigit())

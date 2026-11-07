@@ -312,7 +312,7 @@ private struct EQPage: View {
     var body: some View {
         @Bindable var engine = engine
         let s = engine.settings
-        let notches = engine.feedback.notches.map { (frequency: $0.frequency, depthDb: $0.depthDb, q: $0.q) }
+        let notches = engine.notches.map { (frequency: $0.frequency, depthDb: $0.depthDb, q: $0.q) }
         PEQEditor(title: "CH 1 · PEQ 4 BAND", color: Console.eq, eq: $engine.settings.eq,
                   note: "Kéo điểm trên đồ thị (ngang = tần số theo bước 1/12 oct, dọc = gain). Nét mờ: tổng gồm HPF + notch chống hú.",
                   extra: { f in Response.highPassDb(s.highPass, at: f) + Response.notchesDb(notches, at: f) },

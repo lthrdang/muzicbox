@@ -79,7 +79,7 @@ final class AppModel {
             if let src { engine.appSource = src }
         }
         // The list of apps that play audio changes as apps start/stop playing.
-        appsTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
+        appsTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.refreshAudioApps() }
         }
     }

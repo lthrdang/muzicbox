@@ -187,7 +187,10 @@ public final class AudioEngineManager {
     public private(set) var outputMeter = MeterReading.silent
     public private(set) var stats = EngineStats()
     public private(set) var dynamics = DynamicsReadout.idle
+    /// Full analyzer snapshot (spectrum ~20×/s) — only the feedback page should read this.
     public private(set) var feedback = FeedbackSnapshot.empty
+    /// Current notches, published only when they change (cheap for views that just list/count them).
+    public private(set) var notches: [NotchInfo] = []
 
     /// "Ring out / Learn": notches placed while on become fixed (saved with the preset).
     public var isLearning = false {
@@ -522,6 +525,7 @@ public final class AudioEngineManager {
         subMeter = .silent
         dynamics = .idle
         feedback = .empty
+        notches = []
         aggregate?.destroy()
         aggregate = nil
         tap?.destroy()   // after the aggregate that contains it
@@ -746,6 +750,7 @@ public final class AudioEngineManager {
     private func receive(_ snap: FeedbackSnapshot) {
         guard let fx = effects else { return }
         feedback = snap
+        if snap.notches != notches { notches = snap.notches }
         // Learned fixed notches flow back into the settings (→ saved with the preset), but only when
         // the snapshot reflects the latest set we sent — otherwise a stale snapshot could undo a preset load.
         if snap.fixedGeneration == fx.currentFixedGeneration, snap.fixed != settings.notches {

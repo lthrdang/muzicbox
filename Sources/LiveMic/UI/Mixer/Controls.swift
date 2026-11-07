@@ -353,12 +353,20 @@ struct LitButton: View {
 
 /// A row of the channel strip's processing section: [LED on/off] NAME ……… readout. Clicking the name
 /// opens the block on the screen.
+/// Evaluates its content in its own body. Live engine values (meters, GR, CPU…) read inside only
+/// redraw this small view, not the whole strip around it.
+struct Live<Content: View>: View {
+    let content: () -> Content
+    init(@ViewBuilder _ content: @escaping () -> Content) { self.content = content }
+    var body: some View { content() }
+}
+
 struct SectionRow: View {
     let name: String
     let enabled: Bool
     let color: Color
-    let readout: String
-    var readoutColor: Color = Console.value
+    /// Evaluated in this row's body (so live readouts redraw only the row).
+    let readout: () -> (String, Color)
     var selected = false
     var locked = false
     let toggle: () -> Void
@@ -380,8 +388,10 @@ struct SectionRow: View {
                 HStack {
                     Text(name).font(.system(size: 10, weight: .bold)).foregroundStyle(enabled ? Console.value : Console.label)
                     Spacer(minLength: 2)
-                    Text(readout).font(.system(size: 10).monospacedDigit()).foregroundStyle(enabled ? readoutColor : Console.label)
-                        .lineLimit(1)
+                    Live {
+                        let (text, c) = readout()
+                        Text(text).font(.system(size: 10).monospacedDigit()).foregroundStyle(enabled ? c : Console.label).lineLimit(1)
+                    }
                 }
                 .padding(.horizontal, 5)
                 .frame(height: 20)
