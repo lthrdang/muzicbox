@@ -33,6 +33,7 @@ enum Snapshot {
         renderMeters(directory: directory)
         let quick = QuickMixerView()
             .environment(model).environment(model.devices).environment(model.engine).environment(model.presets)
+            .environment(model.remote)
         let r = ImageRenderer(content: quick)
         r.scale = 2
         if let img = r.nsImage, let tiff = img.tiffRepresentation,

@@ -29,6 +29,8 @@ struct LiveMicApp: App {
                 .environment(appDelegate.model.devices)
                 .environment(appDelegate.model.engine)
                 .environment(appDelegate.model.presets)
+                .environment(appDelegate.model.remote)
+                .onAppear { appDelegate.model.remote.refreshAddresses() }
         } label: {
             MenuBarIcon().environment(appDelegate.model.engine)
         }

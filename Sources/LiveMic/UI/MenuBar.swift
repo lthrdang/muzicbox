@@ -16,6 +16,7 @@ struct QuickMixerView: View {
     @Environment(AppModel.self) private var model
     @Environment(AudioEngineManager.self) private var engine
     @Environment(DeviceManager.self) private var devices
+    @Environment(RemoteControl.self) private var remote
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
@@ -65,6 +66,29 @@ struct QuickMixerView: View {
                 LitButton(title: "PANIC", lit: false, color: .red, height: 30) { engine.panicMute() }
             }
 
+            Divider()
+            // Browser remote on/off (LAN)
+            HStack(alignment: .center, spacing: 8) {
+                Toggle(isOn: Binding(get: { remote.isEnabled }, set: { on in Task { await remote.setEnabled(on) } })) {
+                    Text("Điều khiển web").font(.system(size: 11, weight: .semibold))
+                }
+                .toggleStyle(.switch).controlSize(.small)
+                Spacer()
+                if remote.isEnabled {
+                    VStack(alignment: .trailing, spacing: 1) {
+                        Text(remote.urls.first ?? "chưa có mạng LAN")
+                            .font(.system(size: 10, weight: .semibold, design: .monospaced)).textSelection(.enabled)
+                        Text("PIN \(remote.pin) · " + (remote.clients == 0 ? "chưa có máy" : "\(remote.clients) máy"))
+                            .font(.system(size: 9).monospacedDigit())
+                            .foregroundStyle(remote.clients > 0 ? .green : Console.label)
+                    }
+                } else {
+                    Text("tắt").font(.system(size: 10)).foregroundStyle(Console.label)
+                }
+            }
+            if let err = remote.lastError {
+                Text(err).font(.system(size: 9)).foregroundStyle(.orange)
+            }
             Divider()
             HStack {
                 Button("Mở mixer") { model.showMainWindow(openWindow) }
