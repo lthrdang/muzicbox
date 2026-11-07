@@ -30,7 +30,11 @@ struct LiveMicApp: App {
                 .environment(appDelegate.model.engine)
                 .environment(appDelegate.model.presets)
                 .environment(appDelegate.model.remote)
-                .onAppear { appDelegate.model.remote.refreshAddresses() }
+                .onAppear {
+                    appDelegate.model.remote.refreshAddresses()
+                    appDelegate.model.panelOpen = true
+                }
+                .onDisappear { appDelegate.model.panelOpen = false }
         } label: {
             MenuBarIcon().environment(appDelegate.model.engine)
         }
@@ -67,6 +71,7 @@ final class AppModel {
         engine = AudioEngineManager(devices: devices)
         if let p = presets.preset(named: currentPresetName) { engine.settings = p.settings }
         remote.attach(self)
+        remote.onClientsChange = { [weak self] in self?.updateMeterDemand() }
         // Sub out: venue tuning + device, remembered across launches.
         if let d = UserDefaults.standard.data(forKey: Self.subKey), let s = SubOutSettings.decodeLenient(d) { engine.sub = s }
         devices.selectedSubOutputUID = UserDefaults.standard.string(forKey: Self.subDeviceKey)
@@ -94,7 +99,10 @@ final class AppModel {
         }
         // The list of apps that play audio changes as apps start/stop playing.
         appsTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refreshAudioApps() }
+            MainActor.assumeIsolated {
+                self?.refreshAudioApps()
+                self?.updateMeterDemand()   // fallback, in case a visibility notification was missed
+            }
         }
     }
 
@@ -169,6 +177,19 @@ final class AppModel {
 
     static let mixerWindowID = "mixer"
 
+    /// The menu-bar panel is open (set by the panel's onAppear/onDisappear).
+    @ObservationIgnored var panelOpen = false { didSet { updateMeterDemand() } }
+
+    /// Fast meters only while someone can see them: a visible (not covered) LiveMic window, the
+    /// menu-bar panel, or a connected web client. Otherwise the engine polls meters at 2 Hz.
+    func updateMeterDemand() {
+        let windowVisible = NSApp.windows.contains { w in
+            w.isVisible && w.occlusionState.contains(.visible) && !String(describing: type(of: w)).contains("StatusBar")
+        }
+        let demand = windowVisible || panelOpen || remote.clients > 0
+        if engine.fastMeters != demand { engine.fastMeters = demand }
+    }
+
     private var mixerWindows: [NSWindow] {
         NSApp.windows.filter { $0.identifier?.rawValue.hasPrefix(Self.mixerWindowID) == true }
     }
@@ -210,6 +231,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if model.permission == .notDetermined { model.requestPermission() }
         installKeyMonitor()
         watchWindowClose()
+        watchVisibility()
         model.remote.startIfEnabled()
     }
 
@@ -244,6 +266,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Closing the mixer window doesn't quit: LiveMic keeps playing from the menu bar (Thoát there, or ⌘Q).
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
+    private func watchVisibility() {
+        let nc = NotificationCenter.default
+        for name in [NSWindow.didChangeOcclusionStateNotification, NSWindow.didMiniaturizeNotification,
+                     NSWindow.didDeminiaturizeNotification, NSApplication.didHideNotification, NSApplication.didUnhideNotification] {
+            nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.model.updateMeterDemand() }
+            }
+        }
+    }
+
     private func watchWindowClose() {
         NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { note in
             guard let w = note.object as? NSWindow, w.identifier?.rawValue.hasPrefix(AppModel.mixerWindowID) == true else { return }
@@ -252,6 +284,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 MainActor.assumeIsolated {
                     let open = NSApp.windows.contains { $0 !== w && $0.isVisible && $0.identifier?.rawValue.hasPrefix(AppModel.mixerWindowID) == true }
                     if !open { NSApp.setActivationPolicy(.accessory) }
+                    (NSApp.delegate as? AppDelegate)?.model.updateMeterDemand()
                 }
             }
         }

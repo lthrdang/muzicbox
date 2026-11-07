@@ -25,9 +25,13 @@ final class MeterTicker {
         }
     }
 
-    func remove(_ v: MeterTicking) { views.remove(v) }
+    func remove(_ v: MeterTicking) {
+        views.remove(v)
+        if views.allObjects.isEmpty { timer?.invalidate(); timer = nil }
+    }
 
     private func tick() {
+        if views.allObjects.isEmpty { timer?.invalidate(); timer = nil; return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for case let v as MeterTicking in views.allObjects where v.window != nil && !(v.isHiddenOrHasHiddenAncestor) {

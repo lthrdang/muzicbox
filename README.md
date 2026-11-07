@@ -118,6 +118,7 @@ Trộn nhạc nền / video (Spotify, YouTube trên Chrome/Safari, Apple Music�
 - Icon LiveMic trên thanh menu (góc phải trên): 🔇 khi MUTE ALL, thanh trượt khi đang chạy. Bấm vào → panel **mixer nhanh**: START/STOP, CPU, fader + meter + mute của **CH 1, CH 2, SUB, MAIN (OUT)**, **MUTE ALL**, **PANIC**, chọn scene, **Mở mixer**, **Thoát**.
 - **Thu nhỏ**: nút ⬆︎ ở cuối thanh trên cùng của cửa sổ mixer (hoặc nút đóng đỏ) → cửa sổ và icon Dock ẩn đi, âm thanh **vẫn chạy**; điều khiển từ icon thanh menu (và từ web). Khi cửa sổ ẩn, giao diện không vẽ nên tốn ít CPU hơn.
 - Công tắc **Điều khiển web** trong panel: bật/tắt điều khiển từ điện thoại; khi bật hiện địa chỉ, PIN và số máy đang kết nối.
+- Tiết kiệm CPU: khi không có gì hiển thị meter (cửa sổ ẩn/bị che, panel đóng, không có điện thoại kết nối), meter chỉ đọc 2 lần/giây; mở panel/cửa sổ hoặc có điện thoại vào là về 30 lần/giây ngay. Âm thanh, chống hú, limiter không bị ảnh hưởng.
 - Mở lại: icon thanh menu → **Mở mixer**. Thoát hẳn: **Thoát** trong panel (hoặc ⌘Q khi cửa sổ mixer đang mở).
 
 ## Điều khiển từ xa qua trình duyệt (LAN)

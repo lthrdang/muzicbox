@@ -14,7 +14,10 @@ final class RemoteControl {
     private(set) var isEnabled = false
     private(set) var port: UInt16?
     private(set) var urls: [String] = []
-    private(set) var clients = 0
+    private(set) var clients = 0 {
+        didSet { if clients != oldValue { onClientsChange?() } }
+    }
+    @ObservationIgnored var onClientsChange: (() -> Void)?
     private(set) var lastError: String?
     private(set) var pin: String
     private(set) var qrImage: NSImage?

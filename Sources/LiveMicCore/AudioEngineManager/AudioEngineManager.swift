@@ -238,6 +238,15 @@ public final class AudioEngineManager {
     private var activeInputUID: String?
     private var activeOutputUID: String?
     private var meterTimer: Timer?
+    /// Meters at full rate (30 Hz) only while something shows them (mixer window, menu-bar panel, a web
+    /// client); otherwise 2 Hz. Audio, feedback suppression and protection are unaffected.
+    public var fastMeters = true {
+        didSet {
+            guard fastMeters != oldValue else { return }
+            record(fastMeters ? "Meter: 30 Hz (đang có giao diện hiển thị)" : "Meter: 2 Hz (không có giao diện nào hiển thị)")
+            startMeterTimer()
+        }
+    }
     private var overloadListener: AudioObjectPropertyListenerBlock?
     private var overloads: UInt64 = 0
     private var carried = EngineStats()  // counters from previous engine instances (auto-restarts)
@@ -688,11 +697,19 @@ public final class AudioEngineManager {
             }
         }
 
-        let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+        startMeterTimer()
+    }
+
+    private func startMeterTimer() {
+        guard runState == .running || runState == .starting || meterTimer != nil else { return }
+        meterTimer?.invalidate()
+        let timer = Timer(timeInterval: fastMeters ? 1.0 / 30.0 : 0.5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.pollMeters() }
         }
+        timer.tolerance = fastMeters ? 0.005 : 0.1
         RunLoop.main.add(timer, forMode: .common)
         meterTimer = timer
+        if runState == .running { pollMeters() }
     }
 
     private func removeDeviceListeners() {
@@ -841,7 +858,7 @@ public final class AudioEngineManager {
         }
         // Observed readouts at ~10 Hz (every 3rd poll): each change costs a SwiftUI update + layout.
         pollCount &+= 1
-        guard pollCount % 3 == 0 else { return }
+        guard !fastMeters || pollCount % 3 == 0 else { return }
         if live.input != inputMeter { inputMeter = live.input }
         if live.output != outputMeter { outputMeter = live.output }
         if live.sub != subMeter { subMeter = live.sub }
