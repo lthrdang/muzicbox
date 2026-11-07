@@ -17,6 +17,14 @@ scripts/build-app.sh release --run   # build rồi mở app
 open build/MuzicBox.app
 ```
 
+### Bộ cài đặt (.pkg)
+
+```bash
+scripts/make-installer.sh       # build release → build/MuzicBox-<version>.pkg
+```
+
+Mở file `.pkg` rồi bấm qua các bước (cần mật khẩu admin), hoặc chạy `sudo installer -pkg build/MuzicBox-0.0.1.pkg -target /`. App được cài vào `/Applications/MuzicBox.app`. Nếu MuzicBox đang chạy, bộ cài tắt nó trước khi thay. Gói chưa ký bằng chứng chỉ Developer ID nên chỉ hợp để cài trên máy build. Trên máy khác, Gatekeeper sẽ chặn: chuột phải → Mở, hoặc vào System Settings → Privacy & Security → Open Anyway.
+
 Lần đầu mở, macOS hỏi quyền micro. Bấm **Allow**. Nếu lỡ bấm từ chối: System Settings → Privacy & Security → Microphone → bật MuzicBox (trong app có nút mở thẳng trang này).
 
 > App được ký ad-hoc (không cần tài khoản Apple Developer), kèm designated requirement theo bundle id. Nhờ vậy macOS giữ quyền mic qua các lần build lại.
@@ -172,6 +180,7 @@ Support/
   LiveMic.entitlements    # com.apple.security.device.audio-input
 scripts/
   build-app.sh            # đóng gói .app và ký ad-hoc
+  make-installer.sh       # bộ cài .pkg → /Applications
   test.sh
 Tests/LiveMicCoreTests/
 ```
