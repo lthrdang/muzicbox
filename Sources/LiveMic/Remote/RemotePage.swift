@@ -37,6 +37,12 @@ button{font:inherit;color:inherit;border:0;cursor:pointer;touch-action:manipulat
 .grow{flex:1;min-width:0}
 .run{font-weight:800;font-size:12px;padding:8px 10px;border-radius:6px;min-width:70px;background:#2fbf4f;color:#000;box-shadow:inset 0 -2px #0005}
 .run.stop{background:#4a4f56;color:#fff}
+.cpuvu{display:flex;flex-direction:column;gap:1px;flex:none;width:52px}
+.cpuvu b{font-size:8px;color:var(--lab);letter-spacing:.5px}
+.cpuvu span{font:600 9px var(--mono);line-height:1}
+.cbar{position:relative;height:6px;border-radius:2px;background:#000;box-shadow:inset 0 0 0 1px #ffffff14;overflow:hidden}
+.cbar i{position:absolute;left:0;top:0;bottom:0;width:0;background:linear-gradient(90deg,#3d4 0,#3d4 50%,#fc3 70%,#f33 90%);background-size:52px 100%;transition:width .12s linear}
+.cbar em{position:absolute;top:0;bottom:0;width:2px;left:0;background:#fff}
 .sdot{width:9px;height:9px;border-radius:50%;background:#555;flex:none;box-shadow:0 0 6px currentColor}
 .sdot.on{background:#3d3;color:#3d3}.sdot.warn{background:#f93;color:#f93}.sdot.err{background:#e33;color:#e33}
 @media(max-width:560px){.ind.opt{display:none}}
@@ -167,7 +173,8 @@ button{font:inherit;color:inherit;border:0;cursor:pointer;touch-action:manipulat
   <button class="btn" id="topMute" style="--c:#f33;padding:8px 8px">MUTE</button>
   <div class="ind grow"><b id="stLab">TRẠNG THÁI</b><span id="status">Đang kết nối…</span></div>
   <div class="ind opt"><b>TRỄ</b><span id="lat">—</span></div>
-  <div class="ind opt"><b>CPU</b><span id="cpu">—</span></div>
+  <div class="cpuvu" title="CPU: thời gian xử lý / thời gian buffer (100% = rớt tiếng)"><b>CPU</b>
+    <div class="cbar"><i id="cpuFill"></i><em id="cpuPk"></em></div><span id="cpu">—</span></div>
 </div>
 
 <div class="layers" id="layers"></div>
@@ -846,7 +853,11 @@ function applyState(s) {
 }
 function meters(m) {
   M = m;
-  $("cpu").textContent = (m[10] || 0).toFixed(0) + "%";
+  const cpu = m[10] || 0, cpk = m[21] ?? cpu;
+  $("cpu").textContent = cpu.toFixed(cpu < 10 ? 1 : 0) + "%";
+  $("cpu").style.color = cpu > 70 ? "#f55" : cpu > 50 ? "#fc3" : "";
+  $("cpuFill").style.width = clamp(cpu, 0, 100) + "%";
+  $("cpuPk").style.left = "calc(" + clamp(cpk, 0, 100) + "% - 1px)";
   $("inPk").textContent = m[0] <= -89 ? "−∞" : m[0].toFixed(1);
   $("clipLed").classList.toggle("on", !!m[11]);
   rowReadouts.forEach(f => f());

@@ -110,7 +110,7 @@ private struct TopBar: View {
                 Indicator("TRỄ", String(format: "%.1f ms", s.estimatedLatencyMs), color: s.estimatedLatencyMs < 15 ? .green : .orange)
                 Indicator("SR/BUF", String(format: "%.0fk / %d", s.sampleRate / 1000, s.bufferFrames))
             }
-            Indicator("CPU", String(format: "%.0f%%", engine.stats.cpuLoad * 100), color: engine.stats.cpuLoad > 0.7 ? .red : Console.value)
+            CPUMeter(load: engine.stats.cpuLoad, peak: engine.stats.cpuPeak)
             let drops = engine.stats.discontinuities + engine.stats.overloads
             Indicator("DROP", "\(drops)", color: drops > 0 ? .red : Console.value)
             if remote.isEnabled {
@@ -160,6 +160,41 @@ private struct TopBar: View {
             .padding(.horizontal, 8).padding(.vertical, 3)
             .background(color.opacity(engine.isRunning && !engine.isMuted ? 0.9 : 0.2), in: RoundedRectangle(cornerRadius: 4))
             .foregroundStyle(engine.isRunning && !engine.isMuted ? Color.white : color)
+    }
+}
+
+/// Small horizontal VU for the audio CPU load (render time / buffer period; 100% = dropouts).
+private struct CPUMeter: View {
+    let load: Float
+    let peak: Float
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 4) {
+                Text("CPU").font(.system(size: 8, weight: .bold)).foregroundStyle(Console.label)
+                Text(String(format: load < 0.1 ? "%.1f%%" : "%.0f%%", load * 100))
+                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(load > 0.7 ? .red : load > 0.5 ? .yellow : Console.value)
+            }
+            GeometryReader { geo in
+                let w = geo.size.width
+                ZStack(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 2).fill(Color.black)
+                    LinearGradient(stops: [.init(color: .green, location: 0), .init(color: .green, location: 0.5),
+                                           .init(color: .yellow, location: 0.7), .init(color: .red, location: 0.9)],
+                                   startPoint: .leading, endPoint: .trailing)
+                        .frame(width: w)
+                        .mask(alignment: .leading) { Rectangle().frame(width: w * CGFloat(min(1, max(0, load)))) }
+                    Rectangle().fill(Color.white).frame(width: 2)
+                        .offset(x: max(0, w * CGFloat(min(1, max(0, peak))) - 1))
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 2))
+                .overlay(RoundedRectangle(cornerRadius: 2).stroke(Color.white.opacity(0.1)))
+            }
+            .frame(height: 6)
+        }
+        .frame(width: 64)
+        .help("CPU âm thanh: thời gian xử lý so với thời gian một buffer. 100% = rớt tiếng. Vạch trắng = đỉnh gần đây.")
     }
 }
 

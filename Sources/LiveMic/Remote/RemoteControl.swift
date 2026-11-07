@@ -125,6 +125,7 @@ final class RemoteControl {
             Float(fixed), Float(e.feedback.notches.count - fixed),
             e.appMeter.peakDb, e.appMeter.rmsDb, e.appMeter.clipped ? 1 : 0,
             e.subMeter.peakDb, e.subMeter.rmsDb, e.subMeter.clipped ? 1 : 0,
+            e.stats.cpuPeak * 100,
         ]
         server.broadcast(event: "m", data: "[" + meters.map { String(format: "%.1f", $0.isFinite ? $0 : -120) }.joined(separator: ",") + "]",
                          droppable: true)
