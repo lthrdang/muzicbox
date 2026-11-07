@@ -12,6 +12,8 @@ void lm_comp_init(LMCompStage *s) {
     s->attackMs = 8.0f;
     s->releaseMs = 150.0f;
     s->makeupDb = 3.0f;
+    s->faderGain = 1.0f;
+    s->faderCur = 1.0f;
     s->sampleRate = 48000.0;
 }
 
@@ -19,6 +21,7 @@ bool lm_comp_allocate(LMCompStage *s, uint32_t inChannels, uint32_t outChannels,
     lm_inbuffer_free(&s->in);
     s->sampleRate = sampleRate > 0 ? sampleRate : 48000.0;
     s->envDb = 0.0f;
+    s->faderCur = lm_load_f(&s->faderGain);
     s->bypassMix = lm_load_i32(&s->enabled) ? 0.0f : 1.0f;
     return lm_inbuffer_alloc(&s->in, inChannels, outChannels, maxFrames);
 }
@@ -57,6 +60,9 @@ void lm_comp_process(LMCompStage *s, const AudioBufferList *in, AudioBufferList 
     const float bypassTarget = lm_load_i32(&s->enabled) ? 0.0f : 1.0f;
     const float bypassStep = 1.0f / (0.010f * sr);  // 10 ms crossfade
     float env = s->envDb, mix = s->bypassMix, minGr = 0.0f;
+    const float faderTarget = lm_load_f(&s->faderGain);
+    const float faderCoef = 1.0f - expf(-1.0f / (0.003f * sr));  // ~10 ms to settle
+    float fader = s->faderCur;
 
     for (uint32_t i = 0; i < frames; i++) {
         float peak = 0.0f;
@@ -73,7 +79,8 @@ void lm_comp_process(LMCompStage *s, const AudioBufferList *in, AudioBufferList 
 
         if (mix < bypassTarget) { mix += bypassStep; if (mix > bypassTarget) mix = bypassTarget; }
         else if (mix > bypassTarget) { mix -= bypassStep; if (mix < bypassTarget) mix = bypassTarget; }
-        float gain = g + (1.0f - g) * mix;
+        fader += (faderTarget - fader) * faderCoef;
+        float gain = (g + (1.0f - g) * mix) * fader;
 
         for (uint32_t c = 0; c < outCh; c++) {
             const float *src = (const float *)in->mBuffers[c < inCh ? c : inCh - 1].mData;
@@ -82,6 +89,7 @@ void lm_comp_process(LMCompStage *s, const AudioBufferList *in, AudioBufferList 
     }
     s->envDb = env > -1e-6f ? 0.0f : env;
     s->bypassMix = mix;
+    s->faderCur = fabsf(fader - faderTarget) < 1e-6f ? faderTarget : fader;
     lm_store_f(&s->reductionDb, mix >= 1.0f ? 0.0f : minGr);
 }
 
@@ -97,3 +105,8 @@ void lm_comp_set(LMCompStage *s, bool enabled, float thresholdDb, float ratio, f
 }
 
 float lm_comp_reduction_db(const LMCompStage *s) { return lm_load_f(&s->reductionDb); }
+
+void lm_comp_set_fader(LMCompStage *s, float faderDb, bool muted) {
+    float g = (muted || faderDb <= -90.0f) ? 0.0f : powf(10.0f, faderDb / 20.0f);
+    lm_store_f(&s->faderGain, g);
+}

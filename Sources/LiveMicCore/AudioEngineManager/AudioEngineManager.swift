@@ -21,6 +21,10 @@ public enum InputChannelMode: Int32, CaseIterable, Identifiable, Sendable {
 public struct MeterReading: Equatable, Sendable {
     public var peakDb: Float
     public var rmsDb: Float
+    /// Peak-hold marker (held ~1.5 s, then falls) — filled in by the engine's meter poller.
+    public var holdDb: Float = MeterReading.floorDb
+    /// A clip happened within the last ~2 s.
+    public var clipped = false
     public static let floorDb: Float = -90
     public static let silent = MeterReading(peakDb: floorDb, rmsDb: floorDb)
 
@@ -115,6 +119,14 @@ public final class AudioEngineManager {
             }
         }
     }
+    /// Channel fader (post-compressor, pre-delay/reverb). Not stored in presets, like the master.
+    public var channelFaderDb: Float = 0 {
+        didSet { effects?.setFader(channelFaderDb, muted: channelMuted) }
+    }
+    public var channelMuted = false {
+        didSet { effects?.setFader(channelFaderDb, muted: channelMuted) }
+    }
+    public static let faderRange: ClosedRange<Float> = -90...10
     public var inputChannelMode: InputChannelMode = .left {
         didSet { if let k = inputUnit?.kernel { lm_input_set_channel_mode(k, inputChannelMode.rawValue) } }
     }
@@ -162,6 +174,8 @@ public final class AudioEngineManager {
     private var restartTask: Task<Void, Never>?
     private var recentRestarts: [Date] = []
     private var generation = 0
+    private var inputHold = PeakHold()
+    private var outputHold = PeakHold()
     private let logger = Logger(subsystem: "local.livemic.LiveMic", category: "engine")
 
     public init(devices: DeviceManager) {
@@ -365,6 +379,7 @@ public final class AudioEngineManager {
 
     private func pushParameters() {
         effects?.apply(settings)
+        effects?.setFader(channelFaderDb, muted: channelMuted)
         if let k = inputUnit?.kernel {
             lm_input_set_gain_db(k, settings.inputGainDb)
             lm_input_set_channel_mode(k, inputChannelMode.rawValue)
@@ -570,8 +585,15 @@ public final class AudioEngineManager {
     // MARK: - Meters
 
     private func pollMeters() {
-        if let k = inputUnit?.kernel { inputMeter = MeterReading(peak: lm_input_peak(k), rms: lm_input_rms(k)) }
-        if let k = outputUnit?.kernel { outputMeter = MeterReading(peak: lm_output_peak(k), rms: lm_output_rms(k)) }
+        let now = Date()
+        if let k = inputUnit?.kernel {
+            inputMeter = inputHold.update(MeterReading(peak: lm_input_peak(k), rms: lm_input_rms(k)),
+                                          clips: lm_input_clips(k), now: now)
+        }
+        if let k = outputUnit?.kernel {
+            outputMeter = outputHold.update(MeterReading(peak: lm_output_peak(k), rms: lm_output_rms(k)),
+                                            clips: lm_output_clips(k), now: now)
+        }
         if let fx = effects {
             let d = fx.readout()
             if d != dynamics { dynamics = d }
@@ -657,5 +679,27 @@ public final class AudioEngineManager {
         let message: String
         init(_ message: String) { self.message = message }
         var errorDescription: String? { message }
+    }
+}
+
+/// Peak hold + clip latch for one meter (UI side, main thread).
+struct PeakHold {
+    private var holdDb = MeterReading.floorDb
+    private var holdSince = Date.distantPast
+    private var lastClips: UInt64 = 0
+    private var clipAt = Date.distantPast
+
+    mutating func update(_ r: MeterReading, clips: UInt64, now: Date) -> MeterReading {
+        if r.peakDb >= holdDb {
+            holdDb = r.peakDb
+            holdSince = now
+        } else if now.timeIntervalSince(holdSince) > 1.5 {
+            holdDb = max(r.peakDb, holdDb - 1.0)   // falls ~30 dB/s at 30 Hz polling
+        }
+        if clips != lastClips { lastClips = clips; clipAt = now }
+        var out = r
+        out.holdDb = holdDb
+        out.clipped = now.timeIntervalSince(clipAt) < 2 || r.peakDb > -0.1
+        return out
     }
 }

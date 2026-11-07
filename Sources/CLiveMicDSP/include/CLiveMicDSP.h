@@ -181,8 +181,12 @@ typedef struct {
     float attackMs;
     float releaseMs;
     float makeupDb;
+    /// Channel fader (linear gain, 0 = channel muted). Applied after the compressor whether or not it
+    /// is enabled, so this stage doubles as the channel fader of the mixer.
+    float faderGain;
     // Audio-thread state
     double sampleRate;
+    float faderCur;       // smoothed fader gain
     float envDb;          // smoothed gain reduction (dB, ≤ 0)
     float bypassMix;      // 0 = processed, 1 = dry (click-free enable/disable)
     LMInBuffer in;
@@ -198,6 +202,8 @@ void lm_comp_process(LMCompStage *s, const AudioBufferList *in, AudioBufferList 
 void lm_comp_set(LMCompStage *s, bool enabled, float thresholdDb, float ratio, float kneeDb,
                  float attackMs, float releaseMs, float makeupDb);
 float lm_comp_reduction_db(const LMCompStage *s);
+/// Channel fader in dB (≤ −90 = −∞) and channel mute; ramped on the audio thread (~10 ms).
+void lm_comp_set_fader(LMCompStage *s, float faderDb, bool muted);
 /// Static gain computer (dB of gain reduction for an input level). Exposed for tests.
 float lm_comp_gain_db(float levelDb, float thresholdDb, float ratio, float kneeDb);
 

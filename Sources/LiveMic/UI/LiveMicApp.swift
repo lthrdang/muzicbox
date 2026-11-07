@@ -12,12 +12,12 @@ struct LiveMicApp: App {
 
     var body: some Scene {
         WindowGroup("LiveMic") {
-            ContentView()
+            MixerView()
                 .environment(appDelegate.model)
                 .environment(appDelegate.model.devices)
                 .environment(appDelegate.model.engine)
                 .environment(appDelegate.model.presets)
-                .frame(minWidth: 980, minHeight: 820)
+                .frame(minWidth: 1320, minHeight: 800)
         }
         .windowResizability(.contentMinSize)
     }
@@ -30,7 +30,7 @@ final class AppModel {
     let engine: AudioEngineManager
     let presets = PresetStore()
     var permission = MicPermission.current
-    var selectedTab = "effects"
+    var page: MixerPage = .eq
 
     // Presets
     var currentPresetName = PresetStore.defaultPresetName

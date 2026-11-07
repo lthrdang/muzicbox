@@ -2,94 +2,9 @@ import AppKit
 import LiveMicCore
 import SwiftUI
 
-struct ContentView: View {
-    @Environment(AppModel.self) private var model
-    @Environment(DeviceManager.self) private var devices
-    @Environment(AudioEngineManager.self) private var engine
-
-    var body: some View {
-        @Bindable var model = model
-        VStack(alignment: .leading, spacing: 12) {
-            HeaderView()
-            if model.permission != .granted { PermissionBanner() }
-            RoutingView()
-            TransportView()
-            LevelsView()
-            SessionInfoView()
-            TabView(selection: $model.selectedTab) {
-                EffectsView()
-                    .tabItem { Text("Hiệu ứng") }
-                    .tag("effects")
-                FeedbackView()
-                    .tabItem { Text("Phổ & chống hú") }
-                    .tag("feedback")
-                DebugView()
-                    .padding(8)
-                    .tabItem { Text("Debug") }
-                    .tag("debug")
-            }
-        }
-        .padding(18)
-        // Device / buffer changes restart a running engine.
-        .onChange(of: devices.selectedInputUID) { Task { await engine.applyRouting() } }
-        .onChange(of: devices.selectedOutputUID) { Task { await engine.applyRouting() } }
-        .onChange(of: engine.bufferSize) { Task { await engine.applyRouting() } }
-    }
-}
-
-// MARK: - Header & permission
-
-private struct HeaderView: View {
-    @Environment(AudioEngineManager.self) private var engine
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text("LiveMic").font(.largeTitle.bold())
-            Text("Phase 3 — phổ & chống hú").foregroundStyle(.secondary)
-            Text("Space: mute • Esc: mute ngay").font(.caption).foregroundStyle(.secondary).padding(.leading, 8)
-            Spacer()
-            statusPill
-        }
-    }
-
-    @ViewBuilder private var statusPill: some View {
-        let (text, color): (String, Color) = {
-            switch engine.runState {
-            case .stopped: return ("Đã dừng", .secondary)
-            case .starting: return ("Đang khởi động…", .orange)
-            case .running: return (engine.isMuted ? "Đang chạy • MUTED" : "Đang phát", engine.isMuted ? .orange : .green)
-            case .failed: return ("Lỗi", .red)
-            }
-        }()
-        Text(text)
-            .font(.callout.weight(.semibold))
-            .padding(.horizontal, 10).padding(.vertical, 4)
-            .background(color.opacity(0.15), in: Capsule())
-            .foregroundStyle(color)
-    }
-}
-
-private struct PermissionBanner: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-            Text("Quyền micro: \(model.permission.rawValue)")
-            if model.permission == .notDetermined {
-                Button("Xin quyền mic") { model.requestPermission() }
-            } else {
-                Button("Mở System Settings") { NSWorkspace.shared.open(MicPermission.settingsURL) }
-            }
-        }
-        .padding(8)
-        .background(.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
-    }
-}
-
 // MARK: - Routing
 
-private struct RoutingView: View {
+struct RoutingView: View {
     @Environment(DeviceManager.self) private var devices
     @Environment(AudioEngineManager.self) private var engine
 
@@ -134,83 +49,6 @@ private struct RoutingView: View {
     }
 }
 
-// MARK: - Transport
-
-private struct TransportView: View {
-    @Environment(AudioEngineManager.self) private var engine
-
-    var body: some View {
-        HStack(spacing: 14) {
-            Button {
-                Task { await engine.toggleRunning() }
-            } label: {
-                Label(engine.isRunning || engine.isBusy ? "STOP" : "START",
-                      systemImage: engine.isRunning || engine.isBusy ? "stop.fill" : "play.fill")
-                    .font(.title2.bold())
-                    .frame(maxWidth: .infinity, minHeight: 52)
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(engine.isRunning || engine.isBusy ? .gray : .green)
-            .focusable(false)
-
-            Button {
-                engine.toggleMute()
-            } label: {
-                Label(engine.isMuted ? "MUTED" : "MUTE",
-                      systemImage: engine.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                    .font(.title2.bold())
-                    .frame(maxWidth: .infinity, minHeight: 52)
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(engine.isMuted ? .red : .blue)
-            .focusable(false)
-            .help("Space để bật/tắt, Esc để mute ngay")
-        }
-        .overlay(alignment: .bottomLeading) {
-            if case .failed(let message) = engine.runState {
-                Text(message).font(.callout).foregroundStyle(.red).offset(y: 22)
-            }
-        }
-        .padding(.bottom, 8)
-    }
-}
-
-// MARK: - Levels
-
-private struct LevelsView: View {
-    @Environment(AudioEngineManager.self) private var engine
-
-    var body: some View {
-        @Bindable var engine = engine
-        Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
-            GridRow {
-                Text("Vào").frame(width: 80, alignment: .leading)
-                MeterBar(reading: engine.inputMeter)
-                Text(dbText(engine.inputMeter.peakDb)).monospacedDigit().frame(width: 64, alignment: .trailing)
-            }
-            GridRow {
-                Text("Input gain").foregroundStyle(.secondary)
-                Slider(value: $engine.settings.inputGainDb, in: -12...24, step: 0.5)
-                Text(String(format: "%+.1f dB", engine.settings.inputGainDb)).monospacedDigit().frame(width: 64, alignment: .trailing)
-            }
-            GridRow {
-                Text("Ra").frame(width: 80, alignment: .leading)
-                MeterBar(reading: engine.outputMeter)
-                Text(dbText(engine.outputMeter.peakDb)).monospacedDigit().frame(width: 64, alignment: .trailing)
-            }
-            GridRow {
-                Text("Master").foregroundStyle(.secondary)
-                Slider(value: $engine.masterVolumeDb, in: -60...0, step: 0.5)
-                Text(String(format: "%.1f dB", engine.masterVolumeDb)).monospacedDigit().frame(width: 64, alignment: .trailing)
-            }
-        }
-    }
-
-    private func dbText(_ db: Float) -> String {
-        db <= MeterReading.floorDb + 0.1 ? "−∞" : String(format: "%.1f", db)
-    }
-}
-
 /// Horizontal level meter, −60…0 dBFS. Bar = RMS, tick = peak.
 struct MeterBar: View {
     let reading: MeterReading
@@ -247,7 +85,7 @@ struct MeterBar: View {
 
 // MARK: - Session info
 
-private struct SessionInfoView: View {
+struct SessionInfoView: View {
     @Environment(AudioEngineManager.self) private var engine
 
     var body: some View {
@@ -284,7 +122,7 @@ private struct SessionInfoView: View {
 
 // MARK: - Debug overlay
 
-private struct DebugView: View {
+struct DebugView: View {
     @Environment(AudioEngineManager.self) private var engine
 
     var body: some View {

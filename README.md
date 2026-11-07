@@ -63,6 +63,20 @@ scripts/test.sh
 
 Script này tự nạp plugin macro của swift-testing. Khi chỉ có Command Line Tools, `swift test` không tự nạp plugin này.
 
+## Giao diện mixer
+
+Cửa sổ được bố trí như một bàn mixer số:
+
+- **Thanh trên cùng**: START/STOP, trạng thái (MUTED / ON AIR), thiết bị vào/ra, độ trễ, CPU, số lần dropout, chọn preset (scene).
+- **CH 1 · MIC**: knob GAIN, đèn PEAK, các khối xử lý theo thứ tự tín hiệu (HPF, GATE, CHỐNG HÚ, TUNE, EQ, COMP, INSERT). Ô đèn bên trái mỗi khối dùng để bật hoặc bypass; bấm vào tên khối để mở trang của nó trên màn hình giữa. Bên dưới có 2 knob FX send (mix của delay và reverb), nút MUTE kênh, fader kênh (−∞…+10 dB, nằm sau compressor và trước delay/reverb) và meter vào.
+- **FX 1 DELAY / FX 2 REVERB**: nút ON, các thông số chính, fader = mix.
+- **Màn hình giữa**: các trang SETUP, HPF/GATE, CHỐNG HÚ, TUNE, EQ (đồ thị có điểm kéo được), COMP (đường cong nén + GR), INSERT, DELAY, REVERB, MAIN, PRESET, DEBUG.
+- **MAIN**: limiter (luôn bật), MUTE (Space), PANIC (Esc), fader master và meter ra.
+
+Thao tác với knob và fader: kéo lên/xuống, giữ ⌥ để chỉnh tinh, nhấp đúp để về giá trị mặc định. Fader MAIN không có giá trị mặc định nên nhấp đúp không làm loa to lên. Fader và mute (cả kênh lẫn master) không được lưu trong preset.
+
+`LiveMic --snapshot DIR` render giao diện của mọi trang ra file PNG mà không cần mở cửa sổ.
+
 ## Cấu trúc
 
 ```
@@ -98,7 +112,7 @@ Tests/LiveMicCoreTests/
 
 ### Autotune
 
-Khối 4 trong chuỗi, nằm sau chống hú và trước EQ. Mặc định tắt và không có trong preset có sẵn. Bật nó trong tab Hiệu ứng.
+Khối 4 trong chuỗi, nằm sau chống hú và trước EQ. Mặc định tắt và không có trong preset có sẵn. Bật nó bằng ô đèn TUNE trên channel strip, chỉnh ở trang TUNE.
 
 - **Dò cao độ:** YIN trên tín hiệu đã giảm mẫu 2× (24 kHz), cửa sổ 21 ms, đo lại mỗi khoảng 5 ms, dải 70–1000 Hz. Tín hiệu nhỏ hơn khoảng −50 dBFS hoặc không có chu kỳ rõ thì app coi là không có cao độ, và trả hệ số chỉnh về 0.
 - **Chọn nốt đích:** nốt gần nhất trong **giọng (key) + thang âm**: chromatic, trưởng, thứ, ngũ cung trưởng, ngũ cung thứ. Có độ trễ chuyển nốt 0,15 cung (hysteresis) để nốt hát lơ lửng không bị nhảy qua lại. Mỗi lần chỉnh tối đa ±3 cung.
@@ -120,7 +134,7 @@ detector thread (5 ms/lần):   ▼
                → NotchBank quyết định → ghi độ sâu notch (atomic) → audio thread ramp 3 dB/30 ms
 ```
 
-Một đỉnh chỉ bị coi là hú khi thoả **tất cả** điều kiện sau. Mỗi ngưỡng đều chỉnh được ở tab "Phổ & chống hú".
+Một đỉnh chỉ bị coi là hú khi thoả **tất cả** điều kiện sau. Mỗi ngưỡng đều chỉnh được ở trang CHỐNG HÚ.
 1. Cao hơn trung bình phổ xung quanh (±4…40 bin) ≥ **PAPR** (mặc định 15 dB).
 2. Tồn tại liên tục ≥ **300 ms**.
 3. Tần số dao động ≤ **4 Hz** trong khoảng đó. Tần số được tính chính xác dưới 1 bin bằng nội suy parabol. Giọng có vibrato ±5 Hz dao động khoảng 10 Hz nên không bị cắt.

@@ -1,0 +1,88 @@
+import CLiveMicDSP
+import Foundation
+
+/// Frequency / transfer responses of the chain's blocks, for drawing curves in the UI.
+/// RBJ cookbook biquads, evaluated on the unit circle. (Apple's EQ shelves are close to RBJ S = 1;
+/// the curves are for display, the audio itself is never computed here.)
+public enum Response {
+    struct Biquad {
+        var b0, b1, b2, a0, a1, a2: Double
+
+        /// Magnitude in dB at frequency `f`.
+        func db(at f: Double, sampleRate: Double) -> Double {
+            let w = 2 * Double.pi * f / sampleRate
+            let c1 = cos(w), s1 = sin(w), c2 = cos(2 * w), s2 = sin(2 * w)
+            let nr = b0 + b1 * c1 + b2 * c2, ni = -(b1 * s1 + b2 * s2)
+            let dr = a0 + a1 * c1 + a2 * c2, di = -(a1 * s1 + a2 * s2)
+            let mag2 = (nr * nr + ni * ni) / max(1e-30, dr * dr + di * di)
+            return 10 * log10(max(1e-30, mag2))
+        }
+    }
+
+    static func peaking(_ f0: Double, gainDb: Double, q: Double, sr: Double) -> Biquad {
+        let a = pow(10, gainDb / 40), w0 = 2 * Double.pi * f0 / sr
+        let alpha = sin(w0) / (2 * q), c = cos(w0)
+        return Biquad(b0: 1 + alpha * a, b1: -2 * c, b2: 1 - alpha * a, a0: 1 + alpha / a, a1: -2 * c, a2: 1 - alpha / a)
+    }
+
+    static func peaking(_ f0: Double, gainDb: Double, octaves bw: Double, sr: Double) -> Biquad {
+        let w0 = 2 * Double.pi * f0 / sr
+        // Bandwidth in octaves → Q (RBJ, digital).
+        let alphaOverSin = sinh(log(2) / 2 * bw * w0 / sin(w0))
+        return peaking(f0, gainDb: gainDb, q: 1 / (2 * alphaOverSin), sr: sr)
+    }
+
+    static func shelf(_ f0: Double, gainDb: Double, high: Bool, sr: Double) -> Biquad {
+        let a = pow(10, gainDb / 40), w0 = 2 * Double.pi * f0 / sr
+        let c = cos(w0), alpha = sin(w0) / 2 * sqrt(2.0), sa = 2 * sqrt(a) * alpha
+        if high {
+            return Biquad(b0: a * ((a + 1) + (a - 1) * c + sa), b1: -2 * a * ((a - 1) + (a + 1) * c),
+                          b2: a * ((a + 1) + (a - 1) * c - sa), a0: (a + 1) - (a - 1) * c + sa,
+                          a1: 2 * ((a - 1) - (a + 1) * c), a2: (a + 1) - (a - 1) * c - sa)
+        }
+        return Biquad(b0: a * ((a + 1) - (a - 1) * c + sa), b1: 2 * a * ((a - 1) - (a + 1) * c),
+                      b2: a * ((a + 1) - (a - 1) * c - sa), a0: (a + 1) + (a - 1) * c + sa,
+                      a1: -2 * ((a - 1) + (a + 1) * c), a2: (a + 1) + (a - 1) * c - sa)
+    }
+
+    static func highPass(_ f0: Double, q: Double, sr: Double) -> Biquad {
+        let w0 = 2 * Double.pi * f0 / sr, c = cos(w0), alpha = sin(w0) / (2 * q)
+        return Biquad(b0: (1 + c) / 2, b1: -(1 + c), b2: (1 + c) / 2, a0: 1 + alpha, a1: -2 * c, a2: 1 - alpha)
+    }
+
+    /// 3-band EQ (0 dB when bypassed).
+    public static func eqDb(_ eq: ChainSettings.EQ, at f: Double, sampleRate sr: Double = 48_000) -> Double {
+        guard eq.enabled else { return 0 }
+        return shelf(Double(eq.lowFrequency), gainDb: Double(eq.lowGainDb), high: false, sr: sr).db(at: f, sampleRate: sr)
+            + peaking(Double(eq.midFrequency), gainDb: Double(eq.midGainDb), octaves: Double(eq.midBandwidth), sr: sr).db(at: f, sampleRate: sr)
+            + shelf(Double(eq.highFrequency), gainDb: Double(eq.highGainDb), high: true, sr: sr).db(at: f, sampleRate: sr)
+    }
+
+    /// 24 dB/oct Butterworth high-pass (two biquads, as in the DSP).
+    public static func highPassDb(_ hp: ChainSettings.HighPass, at f: Double, sampleRate sr: Double = 48_000) -> Double {
+        guard hp.enabled else { return 0 }
+        let fc = Double(hp.frequency)
+        return highPass(fc, q: 0.54119610, sr: sr).db(at: f, sampleRate: sr)
+            + highPass(fc, q: 1.30656296, sr: sr).db(at: f, sampleRate: sr)
+    }
+
+    /// Notch filters of the feedback suppressor (each a peaking cut with its own Q).
+    public static func notchesDb(_ notches: [(frequency: Float, depthDb: Float, q: Float)], at f: Double,
+                                 sampleRate sr: Double = 48_000) -> Double {
+        notches.reduce(0) { sum, n in
+            sum + peaking(Double(n.frequency), gainDb: Double(n.depthDb), q: Double(n.q), sr: sr).db(at: f, sampleRate: sr)
+        }
+    }
+
+    /// Static compressor curve: output level for an input level (LiveMic compressor, makeup included).
+    public static func compressorOutDb(_ c: ChainSettings.Compressor, inputDb: Float) -> Float {
+        guard c.enabled else { return inputDb }
+        if c.type == .apple {
+            // DynamicsProcessor has no ratio knob; headroom ≈ how far above threshold the output may go.
+            let over = max(0, inputDb - c.thresholdDb)
+            let squashed = c.headroomDb * (1 - exp(-over / max(0.1, c.headroomDb)))
+            return (inputDb > c.thresholdDb ? c.thresholdDb + squashed : inputDb) + c.makeupGainDb
+        }
+        return inputDb + lm_comp_gain_db(inputDb, c.thresholdDb, c.ratio, c.kneeDb) + c.makeupGainDb
+    }
+}

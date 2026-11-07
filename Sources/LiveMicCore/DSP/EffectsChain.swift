@@ -141,6 +141,8 @@ final class EffectsChain {
         setParam(limiter, kLimiterParam_DecayTime, s.limiter.releaseMs / 1000)
     }
 
+    func setFader(_ db: Float, muted: Bool) { lm_comp_set_fader(compKernel, db, muted) }
+
     /// Starts the detector thread (after the engine has allocated the stage at `sampleRate`).
     func startAnalysis(sampleRate: Double, settings: ChainSettings, learning: Bool,
                        onSnapshot: @escaping @Sendable (FeedbackSnapshot) -> Void) {

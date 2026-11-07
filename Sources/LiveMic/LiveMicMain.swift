@@ -12,6 +12,10 @@ enum LiveMicMain {
             print(DeviceManager.describe(DeviceManager.fetchDevices()))
             return
         }
+        if let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count {
+            MainActor.assumeIsolated { Snapshot.run(directory: args[i + 1]) }
+            return
+        }
         if args.contains("--selftest") {
             MainActor.assumeIsolated { SelfTest.run(arguments: args) }
         }

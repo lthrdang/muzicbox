@@ -60,7 +60,7 @@ struct FeedbackView: View {
             }
 
             SpectrumView(snapshot: snap, running: engine.isRunning)
-                .frame(minHeight: 200, maxHeight: .infinity)
+                .frame(minHeight: 160, maxHeight: 340)
 
             HStack(alignment: .top, spacing: 16) {
                 NotchList(snapshot: snap)
