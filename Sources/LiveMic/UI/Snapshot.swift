@@ -19,7 +19,7 @@ enum Snapshot {
                 .environment(model.engine)
                 .environment(model.presets)
                 .environment(model.remote)
-                .frame(width: 1400, height: 860)
+                .frame(width: 1500, height: 860)
             let r = ImageRenderer(content: view)
             r.scale = 1
             guard let img = r.nsImage, let tiff = img.tiffRepresentation,

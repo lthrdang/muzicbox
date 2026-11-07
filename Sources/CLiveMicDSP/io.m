@@ -125,10 +125,21 @@ OSStatus lm_io_render(void *refCon, AudioUnitRenderActionFlags *flags, const Aud
         zero_abl(engineOut, frames);
     }
 
-    // 3. Engine stereo → device outputs 1-2 (the output device is the first sub-device); silence the rest.
-    for (uint32_t c = 0; c < ioData->mNumberBuffers; c++) {
+    // 3. Sub out (on the post-master mix; may high-pass the main pair in place), then
+    //    engine stereo → device outputs 1-2 (the output device is the first sub-device); silence the rest.
+    uint32_t nOut = ioData->mNumberBuffers;
+    float *subA = NULL, *subB = NULL;
+    if (io->sub && io->subChannels > 0 && io->subOffset < nOut) {
+        subA = (float *)ioData->mBuffers[io->subOffset].mData;
+        if (io->subChannels > 1 && io->subOffset + 1 < nOut) subB = (float *)ioData->mBuffers[io->subOffset + 1].mData;
+    }
+    if (io->sub) {
+        lm_sub_process(io->sub, (float *)engineOut->mBuffers[0].mData, (float *)engineOut->mBuffers[1].mData,
+                       subA, subB, frames);
+    }
+    for (uint32_t c = 0; c < nOut; c++) {
         float *dst = (float *)ioData->mBuffers[c].mData;
-        if (!dst) continue;
+        if (!dst || dst == subA || dst == subB) continue;
         if (c < 2) memcpy(dst, engineOut->mBuffers[c].mData, frames * sizeof(float));
         else memset(dst, 0, frames * sizeof(float));
     }
@@ -146,6 +157,12 @@ OSStatus lm_io_render(void *refCon, AudioUnitRenderActionFlags *flags, const Aud
 AURenderCallback lm_io_render_callback(void) { return lm_io_render; }
 
 const AudioBufferList *lm_io_app_view(const LMIO *io) { return io->appView; }
+
+void lm_io_set_sub(LMIO *io, LMSubStage *sub, uint32_t subOffset, uint32_t subChannels) {
+    io->sub = sub;
+    io->subOffset = subOffset;
+    io->subChannels = subChannels;
+}
 
 uint64_t lm_io_cycles(const LMIO *io) { return lm_load_u64(&io->cycles); }
 uint64_t lm_io_discontinuities(const LMIO *io) { return lm_load_u64(&io->discontinuities); }

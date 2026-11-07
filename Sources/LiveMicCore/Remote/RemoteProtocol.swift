@@ -9,7 +9,8 @@ import Foundation
 //        {"settings": {…partial ChainSettings…}, "masterDb": −60…0, "muted": bool,
 //         "channelDb": −90…10, "channelMuted": bool, "preset": "name",
 //         "action": "panic" | "start" | "stop" | "learn" | "stopLearn" | "resetNotches",
-//         "appSource": "off" | "all" | "bundle:<id>", "appDb": −90…10, "appMuted": bool}
+//         "appSource": "off" | "all" | "bundle:<id>", "appDb": −90…10, "appMuted": bool,
+//         "sub": {…partial SubOutSettings…}, "subDevice": "<device UID>" | ""}
 
 /// Full state pushed to remotes whenever it changes.
 public struct RemoteState: Codable, Equatable, Sendable {
@@ -38,6 +39,18 @@ public struct RemoteState: Codable, Equatable, Sendable {
         public var status: String?
         /// [key, label, "1" if playing]
         public var choices: [[String]] = []
+        public init() {}
+    }
+    /// Sub out.
+    public var sub = Sub()
+    public struct Sub: Codable, Equatable, Sendable {
+        public var settings = SubOutSettings()
+        public var device = ""
+        public var deviceName = ""
+        /// [uid, name] — output devices other than the main output ("" = none).
+        public var choices: [[String]] = []
+        public var active = false
+        public var status: String?
         public init() {}
     }
     /// Static lists for the page's pickers: [id, label].
@@ -81,6 +94,8 @@ public struct RemoteCommand: Equatable {
     public var appSource: String?
     public var appDb: Float?
     public var appMuted: Bool?
+    public var subPatch: [String: Any]?
+    public var subDevice: String?
 
     public static let actions: Set<String> = ["panic", "start", "stop", "learn", "stopLearn", "resetNotches"]
     public static let masterRange: ClosedRange<Float> = -60...0
@@ -90,7 +105,8 @@ public struct RemoteCommand: Equatable {
     public static func == (a: RemoteCommand, b: RemoteCommand) -> Bool {
         a.masterDb == b.masterDb && a.muted == b.muted && a.channelDb == b.channelDb
             && a.channelMuted == b.channelMuted && a.preset == b.preset && a.action == b.action
-            && a.appSource == b.appSource && a.appDb == b.appDb && a.appMuted == b.appMuted
+            && a.appSource == b.appSource && a.appDb == b.appDb && a.appMuted == b.appMuted && a.subDevice == b.subDevice
+            && (a.subPatch.map { NSDictionary(dictionary: $0) } == b.subPatch.map { NSDictionary(dictionary: $0) })
             && (a.settingsPatch.map { NSDictionary(dictionary: $0) } == b.settingsPatch.map { NSDictionary(dictionary: $0) })
     }
 
@@ -125,6 +141,14 @@ public struct RemoteCommand: Equatable {
         if let v = obj["appSource"] {
             guard let s = v as? String, s == "off" || s == "all" || s.hasPrefix("bundle:") else { throw Invalid(description: "bad appSource") }
             c.appSource = s
+        }
+        if let v = obj["sub"] {
+            guard let d = v as? [String: Any] else { throw Invalid(description: "sub must be an object") }
+            c.subPatch = d
+        }
+        if let v = obj["subDevice"] {
+            guard let s = v as? String else { throw Invalid(description: "subDevice must be a string") }
+            c.subDevice = s
         }
         c.muted = try bool("muted")
         c.channelMuted = try bool("channelMuted")
@@ -196,6 +220,15 @@ extension ChainSettings {
         c(&s.limiter.releaseMs, 1...60)
         s.feedback.maxFixedNotches = min(12, max(0, s.feedback.maxFixedNotches))
         return s
+    }
+}
+
+extension SubOutSettings {
+    /// Partial update from a remote (unknown keys/wrong types ignored), then clamped.
+    public func applying(patch: [String: Any]) throws -> SubOutSettings {
+        let base = try JSONSerialization.jsonObject(with: JSONEncoder().encode(self))
+        let merged = ChainSettings.merge(base, patch)
+        return try JSONDecoder().decode(SubOutSettings.self, from: JSONSerialization.data(withJSONObject: merged)).clamped()
     }
 }
 

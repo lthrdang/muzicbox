@@ -18,7 +18,7 @@ struct LiveMicApp: App {
                 .environment(appDelegate.model.engine)
                 .environment(appDelegate.model.presets)
                 .environment(appDelegate.model.remote)
-                .frame(minWidth: 1320, minHeight: 800)
+                .frame(minWidth: 1440, minHeight: 800)
         }
         .windowResizability(.contentMinSize)
     }
@@ -44,12 +44,20 @@ final class AppModel {
     @ObservationIgnored private var appsTimer: Timer?
     private static let appSourceKey = "app.source"
     private static let appSourceNameKey = "app.sourceName"
+    private static let subKey = "sub.settings"
+    private static let subDeviceKey = "sub.deviceUID"
 
     init() {
         devices = DeviceManager()
         engine = AudioEngineManager(devices: devices)
         if let p = presets.preset(named: currentPresetName) { engine.settings = p.settings }
         remote.attach(self)
+        // Sub out: venue tuning + device, remembered across launches.
+        if let d = UserDefaults.standard.data(forKey: Self.subKey), let s = SubOutSettings.decodeLenient(d) { engine.sub = s }
+        devices.selectedSubOutputUID = UserDefaults.standard.string(forKey: Self.subDeviceKey)
+        engine.onSubChange = { s in
+            if let d = try? JSONEncoder().encode(s) { UserDefaults.standard.set(d, forKey: AppModel.subKey) }
+        }
         refreshAudioApps()
         if let key = UserDefaults.standard.string(forKey: Self.appSourceKey) {
             var src = AppInputSource.from(key: key, apps: audioApps)
@@ -67,6 +75,15 @@ final class AppModel {
     func refreshAudioApps() {
         let apps = ProcessTap.audioApps()
         if apps != audioApps { audioApps = apps }
+    }
+
+    /// nil = no sub device. A running engine restarts (the device joins/leaves the aggregate).
+    func setSubDevice(_ uid: String?) {
+        guard uid != devices.selectedSubOutputUID else { return }
+        devices.selectedSubOutputUID = uid
+        UserDefaults.standard.set(uid, forKey: Self.subDeviceKey)
+        engine.record("SUB: thiết bị → \(uid.flatMap { devices.device(uid: $0)?.name } ?? "không dùng")")
+        // MixerView's onChange(selectedSubOutputUID) restarts a running engine.
     }
 
     func setAppSource(_ src: AppInputSource) {

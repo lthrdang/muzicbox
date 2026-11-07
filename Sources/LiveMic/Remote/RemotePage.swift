@@ -18,7 +18,7 @@ enum RemotePage {
  --bg:#111315;--panel:#1d2024;--panel2:#262a2f;--edge:#ffffff12;--screen:#07090b;
  --lab:#ffffff80;--val:#ffffffeb;
  --input:#f2bf40;--hpf:#4dcccc;--gate:#59bff2;--pre:#ff9940;--fb:#fa7359;--tune:#bf8cff;--eq:#73d966;
- --comp:#6699ff;--dly:#facc4d;--rev:#59d9bf;--main:#f2596b;--app:#f280cc;
+ --comp:#6699ff;--dly:#facc4d;--rev:#59d9bf;--main:#f2596b;--app:#f280cc;--sub:#bfd94d;
  --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
 }
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none}
@@ -477,6 +477,40 @@ const rowReadouts = [];
   fader(st, {path: "reverb.mixPercent", min: 0, max: 80, step: 1, def: 10, c: "var(--rev)", fmt: v => "MIX " + Math.round(v), unit: "%",
     marks: [[80,"80"],[60,"60"],[40,"40"],[20,"20"],[0,"0"]]});
 }
+// SUB
+const subSet = (k, v) => send({sub: nest(k, v)});
+const subGet = k => s => get(s.sub.settings, k);
+{
+  const st = h("div", "strip ap"); bank.appendChild(st);
+  const sc = h("div", "scrib", `<b>SUB</b><span id="subLab">—</span>`); sc.style.background = "var(--sub)"; st.appendChild(sc);
+  const sel = h("select"); st.appendChild(sel);
+  let busy = 0, sig = "";
+  sel.onfocus = () => busy = Date.now() + 60000;
+  sel.onblur = () => { if (busy > Date.now() + 3000) busy = 0; };
+  sel.onchange = () => { busy = Date.now() + 4000; send({subDevice: sel.value}); };
+  const stat = h("div", "stat", ""); st.appendChild(stat);
+  controls.push({apply: s => {
+    const u = s.sub || {}; const ch = u.choices || [];
+    const k = JSON.stringify(ch);
+    if (k !== sig) { sig = k; sel.innerHTML = ""; ch.forEach(([id, label]) => { const o = h("option"); o.value = id; o.textContent = label; sel.appendChild(o); }); }
+    if (busy && u.device === sel.value) busy = 0;
+    if (Date.now() > busy) sel.value = u.device;
+    $("subLab").textContent = u.deviceName || "chưa chọn";
+    stat.textContent = u.status || (u.device && !u.active ? (s.run === "running" ? "đang chờ…" : "bấm START") : "");
+    st.style.opacity = u.settings && u.settings.enabled && u.active ? 1 : .75;
+  }});
+  btn(st, "ON", "var(--sub)", s => s.sub.settings.enabled, () => subSet("enabled", !(S && S.sub.settings.enabled)));
+  const k = h("div", "knobs"); st.appendChild(k);
+  knob(k, {label: "X-OVER", min: 40, max: 200, step: 1, def: 90, taper: logT(40, 200), c: "var(--sub)", fmt: v => Math.round(v) + "Hz", w: 38,
+    get: subGet("crossoverHz"), set: v => subSet("crossoverHz", v)});
+  const r = h("div", "btnrow"); st.appendChild(r);
+  const pol = btn(r, "Ø 0°", "var(--sub)", s => s.sub.settings.invert, () => subSet("invert", !(S && S.sub.settings.invert)));
+  controls.push({apply: s => pol.textContent = s.sub.settings.invert ? "Ø 180°" : "Ø 0°"});
+  btn(st, "MUTE", "#f33", s => s.sub.settings.muted, () => subSet("muted", !(S && S.sub.settings.muted)));
+  btn(st, "EDIT", "var(--sub)", null, () => selectPage("sub"));
+  fader(st, {min: -90, max: 10, step: 0.5, def: 0, taper: CH_T, c: "var(--sub)", get: subGet("levelDb"), set: v => subSet("levelDb", v),
+    marks: [[10,"+10"],[0,"0"],[-10,"10"],[-20,"20"],[-40,"40"],[-90,"∞"]], meters: [() => [M[18] ?? -90, M[19] ?? -90]]});
+}
 // MAIN
 {
   const st = h("div", "strip mn"); bank.appendChild(st);
@@ -586,6 +620,29 @@ addPage("rev", "REVERB", "var(--rev)", "reverb.enabled", "FX 2", (el, c) => {
   }});
   const d = pk(el);
   knob(d, {label: "MIX", path: "reverb.mixPercent", min: 0, max: 80, step: 1, def: 10, c, fmt: fPct, w: 60});
+});
+addPage("sub", "SUB", "var(--sub)", null, "Sub out — lấy từ mix sau MASTER (mono)", (el, c) => {
+  const top = h("div", "btnrow"); el.appendChild(top);
+  btn(top, "SUB ON", c, s => s.sub.settings.enabled, () => subSet("enabled", !(S && S.sub.settings.enabled)));
+  btn(top, "HPF LOA CHÍNH", "var(--main)", s => s.sub.settings.mainHighPass, () => subSet("mainHighPass", !(S && S.sub.settings.mainHighPass)));
+  btn(top, "SUBSONIC", c, s => s.sub.settings.subsonicOn, () => subSet("subsonicOn", !(S && S.sub.settings.subsonicOn)));
+  const pb = btn(top, "Ø 0°", c, s => s.sub.settings.invert, () => subSet("invert", !(S && S.sub.settings.invert)));
+  controls.push({apply: s => pb.textContent = s.sub.settings.invert ? "Ø 180°" : "Ø 0°"});
+  const d = pk(el);
+  const K = (label, key, min, max, step, def, extra) => knob(d, Object.assign({label, min, max, step, def, c, get: subGet(key), set: v => subSet(key, v)}, extra || {}));
+  K("X-OVER", "crossoverHz", 40, 200, 1, 90, {taper: logT(40, 200), fmt: v => Math.round(v) + "Hz", w: 56});
+  K("SUBSONIC", "subsonicHz", 15, 60, 1, 30, {fmt: v => Math.round(v) + "Hz"});
+  K("DELAY", "delayMs", 0, 20, 0.1, 0, {fmt: v => v.toFixed(1) + "ms"});
+  K("LEVEL", "levelDb", -30, 10, 0.5, 0, {fmt: fDb, bipolar: true});
+  const d2 = pk(el);
+  const E = (label, key, min, max, step, def, extra) => knob(d2, Object.assign({label, min, max, step, def, c: "var(--eq)", get: subGet(key), set: v => subSet(key, v)}, extra || {}));
+  E("EQ1 F", "eq1.frequency", 20, 200, 1, 50, {taper: logT(20, 200), fmt: v => Math.round(v) + "Hz"});
+  E("EQ1 G", "eq1.gainDb", -12, 12, 0.5, 0, {fmt: fDb, bipolar: true});
+  E("EQ1 Q", "eq1.q", 0.5, 8, 0.1, 1.4, {taper: logT(0.5, 8), fmt: v => v.toFixed(1)});
+  E("EQ2 F", "eq2.frequency", 20, 200, 1, 80, {taper: logT(20, 200), fmt: v => Math.round(v) + "Hz"});
+  E("EQ2 G", "eq2.gainDb", -12, 12, 0.5, 0, {fmt: fDb, bipolar: true});
+  E("EQ2 Q", "eq2.q", 0.5, 8, 0.1, 1.4, {taper: logT(0.5, 8), fmt: v => v.toFixed(1)});
+  const n = h("div", "small", "Căn pha: đứng ở vị trí khán giả, đổi Ø và chỉnh DELAY tới khi vùng tần số cắt nghe dày nhất."); el.appendChild(n);
 });
 addPage("main", "MAIN", "var(--main)", null, "Limiter luôn bật — bảo vệ loa", (el, c) => {
   const d = pk(el);

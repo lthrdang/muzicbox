@@ -34,6 +34,7 @@ struct ScreenView: View {
                 case .insert: InsertPage()
                 case .delay: DelayPage()
                 case .reverb: ReverbPage()
+                case .sub: SubPage()
                 case .main: MainPage()
                 case .presets: PresetPage()
                 case .debug: DebugView().padding(10)
@@ -688,6 +689,93 @@ private struct DelayPage: View {
             Spacer()
         }
         .padding(12)
+    }
+}
+
+// MARK: - Sub out
+
+private struct SubPage: View {
+    @Environment(AudioEngineManager.self) private var engine
+    @Environment(DeviceManager.self) private var devices
+
+    var body: some View {
+        @Bindable var engine = engine
+        let s = engine.sub
+        VStack(alignment: .leading, spacing: 10) {
+            PageHeader(title: "SUB OUT", color: Console.sub, enabled: $engine.sub.enabled,
+                       note: "Ra: \(devices.selectedSubOutput?.name ?? "chưa chọn thiết bị (strip SUB)") — lấy từ mix sau MASTER, mono")
+            Canvas { ctx, size in
+                FreqGrid.draw(ctx, size, dbRange: 24, labelEvery: 6)
+                func curve(_ f: (Double) -> Double, _ color: Color, dashed: Bool) {
+                    var p = Path()
+                    for i in 0...240 {
+                        let x = size.width * CGFloat(i) / 240
+                        let db = f(FreqGrid.f(x, size.width))
+                        let y = size.height / 2 - CGFloat(max(-26, min(26, db)) / 24) * size.height / 2
+                        if i == 0 { p.move(to: CGPoint(x: x, y: y)) } else { p.addLine(to: CGPoint(x: x, y: y)) }
+                    }
+                    ctx.stroke(p, with: .color(color), style: StrokeStyle(lineWidth: 2, dash: dashed ? [5, 4] : []))
+                }
+                curve({ Response.subMainDb(s, at: $0) }, Console.main.opacity(0.8), dashed: true)
+                curve({ Response.subDb(s, at: $0) }, Console.sub, dashed: false)
+                let xx = FreqGrid.x(Double(s.crossoverHz), size.width)
+                var v = Path(); v.move(to: CGPoint(x: xx, y: 0)); v.addLine(to: CGPoint(x: xx, y: size.height))
+                ctx.stroke(v, with: .color(Console.sub.opacity(0.4)), style: StrokeStyle(lineWidth: 1, dash: [2, 3]))
+                ctx.draw(Text("SUB").font(.system(size: 10, weight: .bold)).foregroundStyle(Console.sub), at: CGPoint(x: 30, y: 12), anchor: .topLeading)
+                ctx.draw(Text("LOA CHÍNH").font(.system(size: 10, weight: .bold)).foregroundStyle(Console.main), at: CGPoint(x: size.width - 6, y: 12), anchor: .topTrailing)
+            }
+            .frame(height: 180)
+            .clipShape(RoundedRectangle(cornerRadius: 4))
+            HStack(alignment: .top, spacing: 14) {
+                group("CROSSOVER") {
+                    Knob(label: "TẦN SỐ", value: $engine.sub.crossoverHz, range: 40...200, defaultValue: 90,
+                         unit: "Hz", log: true, step: 1, color: Console.sub, size: 48)
+                    LitButton(title: "HPF LOA CHÍNH", lit: s.mainHighPass, color: Console.main, width: 110) { engine.sub.mainHighPass.toggle() }
+                }
+                group("SUBSONIC") {
+                    Knob(label: "HPF", value: $engine.sub.subsonicHz, range: 15...60, defaultValue: 30,
+                         unit: "Hz", step: 1, color: Console.sub, size: 40)
+                    LitButton(title: s.subsonicOn ? "ON" : "OFF", lit: s.subsonicOn, color: Console.sub, width: 60) { engine.sub.subsonicOn.toggle() }
+                }
+                group("PHA") {
+                    LitButton(title: s.invert ? "Ø 180°" : "Ø 0°", lit: s.invert, color: Console.sub, width: 70) { engine.sub.invert.toggle() }
+                    Knob(label: "DELAY", value: $engine.sub.delayMs, range: 0...20, defaultValue: 0,
+                         unit: "ms", step: 0.1, color: Console.sub, size: 40, format: { String(format: "%.1f ms", $0) })
+                }
+            }
+            HStack(alignment: .top, spacing: 14) {
+                group("EQ 1") {
+                    HStack(spacing: 4) {
+                        Knob(label: "F1", value: $engine.sub.eq1.frequency, range: 20...200, defaultValue: 50, unit: "Hz", log: true, step: 1, color: Console.eq, size: 34)
+                        Knob(label: "G1", value: $engine.sub.eq1.gainDb, range: -12...12, defaultValue: 0, unit: "dB", step: 0.5, color: Console.eq, size: 34)
+                        Knob(label: "Q1", value: $engine.sub.eq1.q, range: 0.5...8, defaultValue: 1.4, unit: "", log: true, step: 0.1, color: Console.eq, size: 34,
+                             format: { String(format: "%.1f", $0) })
+                    }
+                }
+                group("EQ 2") {
+                    HStack(spacing: 4) {
+                        Knob(label: "F2", value: $engine.sub.eq2.frequency, range: 20...200, defaultValue: 80, unit: "Hz", log: true, step: 1, color: Console.eq, size: 34)
+                        Knob(label: "G2", value: $engine.sub.eq2.gainDb, range: -12...12, defaultValue: 0, unit: "dB", step: 0.5, color: Console.eq, size: 34)
+                        Knob(label: "Q2", value: $engine.sub.eq2.q, range: 0.5...8, defaultValue: 1.4, unit: "", log: true, step: 0.1, color: Console.eq, size: 34,
+                             format: { String(format: "%.1f", $0) })
+                    }
+                }
+            }
+            Text("Căn pha: đứng ở vị trí khán giả, bật/tắt Ø và chỉnh DELAY tới khi vùng tần số cắt nghe dày nhất. Sub chỉ nhận tiếng sau MASTER — MUTE/PANIC tắt cả sub.")
+                .font(.caption).foregroundStyle(Console.label)
+            Spacer()
+        }
+        .padding(12)
+        .opacity(s.enabled ? 1 : 0.7)
+    }
+
+    private func group<C: View>(_ title: String, @ViewBuilder _ content: () -> C) -> some View {
+        VStack(spacing: 6) {
+            Text(title).font(.system(size: 9, weight: .bold)).foregroundStyle(Console.label)
+            content()
+        }
+        .padding(8)
+        .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.04)))
     }
 }
 

@@ -26,6 +26,11 @@ uint64_t lm_now(void);
 /// Seconds per mach tick.
 double lm_ticks_to_seconds(void);
 
+/// Normalized biquad coefficients (a0 = 1).
+typedef struct {
+    float b0, b1, b2, a1, a2;
+} LMBiquadCoefs;
+
 // MARK: - Buffers
 
 /// Pre-allocated buffer the AU pulls its input into.
@@ -151,6 +156,56 @@ float lm_app_peak(const LMAppStage *s);
 float lm_app_rms(const LMAppStage *s);
 uint64_t lm_app_clips(const LMAppStage *s);
 
+// MARK: - Sub out: main mix → mono → subsonic HPF → crossover LPF → 2-band EQ → polarity → delay → level
+//
+// Runs inside the IO callback after the engine (so MASTER, MUTE and PANIC also control the sub).
+// Optionally high-passes the main L/R at the same crossover (Linkwitz-Riley 24 dB/oct: the two
+// halves sum flat and in phase). The struct is permanent (no allocation), parameters are atomics.
+
+#define LM_SUB_DELAY_MAX 4096   // samples (> 20 ms at 96 kHz)
+
+typedef struct { float freq, gainDb, q; } LMSubEQBand;
+
+typedef struct {
+    // Parameters (UI → audio)
+    int32_t enabled;
+    float crossoverHz;      // sub LPF and (optionally) main HPF
+    int32_t mainHighPass;
+    int32_t subsonicOn;
+    float subsonicHz;
+    int32_t invert;         // polarity
+    float delayMs;          // 0…20
+    LMSubEQBand eq[2];
+    float levelDb;          // ≤ −90 = −∞
+    int32_t muted;
+    // Audio-thread state
+    double sampleRate;
+    float cXover, cSubsonic, cEq[2][3], cRate;   // parameter cache for coefficient updates
+    LMBiquadCoefs lp[2], hp[2], ss[2], peq[2];
+    float zLp[2][2], zSs[2][2], zEq[2][2];       // [section][z1,z2]
+    float zHp[2][2][2];                          // [channel][section][z1,z2]
+    float ring[LM_SUB_DELAY_MAX];
+    uint32_t ringPos;
+    float gain, mainMix;    // smoothed sub gain; 0 = main dry … 1 = main high-passed
+    // Meter (audio → UI)
+    LMMeter meter;
+} LMSubStage;
+
+void lm_sub_init(LMSubStage *s);
+/// Resets filter/delay state for a new run at `sampleRate`. Not real-time.
+void lm_sub_reset(LMSubStage *s, double sampleRate);
+/// `main` = 2 channels (modified in place when the main high-pass is on); `subOut` = up to 2 channels
+/// (NULL entries skipped), each gets the same mono sub signal.
+void lm_sub_process(LMSubStage *s, float *mainL, float *mainR, float *subA, float *subB, uint32_t frames);
+void lm_sub_set(LMSubStage *s, bool enabled, float crossoverHz, bool mainHighPass, bool subsonicOn, float subsonicHz,
+                bool invert, float delayMs, float levelDb, bool muted);
+void lm_sub_set_eq(LMSubStage *s, int32_t band, float freq, float gainDb, float q);
+float lm_sub_peak(const LMSubStage *s);
+float lm_sub_rms(const LMSubStage *s);
+uint64_t lm_sub_clips(const LMSubStage *s);
+/// RBJ low-pass biquad. Exposed for tests.
+LMBiquadCoefs lm_biquad_lowpass(double sampleRate, double freq, double q);
+
 // Hardware I/O (exported through this umbrella header).
 #include "LMIO.h"
 
@@ -159,10 +214,6 @@ uint64_t lm_app_clips(const LMAppStage *s);
 // The preamp compressor is a one-knob leveller like the ones built into mic preamps: `amount` (0…1)
 // sets threshold, ratio and automatic make-up together. Opto mode releases slower the harder it
 // works (program dependent, smooth); Fast mode catches plosives and shouts quickly.
-
-typedef struct {
-    float b0, b1, b2, a1, a2;
-} LMBiquadCoefs;
 
 typedef struct {
     // Parameters (UI → audio)

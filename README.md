@@ -89,6 +89,14 @@ Trộn nhạc nền / video (Spotify, YouTube trên Chrome/Safari, Apple Music�
 - Đổi nguồn khi đang chạy sẽ khởi động lại engine (~1,5 s mất tiếng).
 - Trình duyệt phát tiếng qua tiến trình phụ: Chrome = "Google Chrome" (helper), Safari = "Safari / WebKit".
 
+## SUB — ngõ ra loa sub riêng
+
+- Strip **SUB** (Mac và web): chọn **thiết bị ra cho sub** (bất kỳ thiết bị ra nào khác ngõ ra chính, ví dụ "USB Audio Device"), ON, Ø (đảo pha), MUTE, fader level + meter. Trang **SUB** có đồ thị đáp tuyến và đủ tham số.
+- Tín hiệu sub = mix chính **sau MASTER** (MUTE/PANIC tắt cả sub), cộng mono → **HPF subsonic** (15–60 Hz, 24 dB/oct) → **crossover LPF** (40–200 Hz, Linkwitz-Riley 24 dB/oct) → **EQ 2 band** (F/G/Q) → **pha** (0°/180°) → **delay** 0–20 ms (căn thời gian với loa chính) → level.
+- **HPF loa chính**: cắt bass loa chính ở cùng tần số crossover (LR 24 dB/oct — hai nửa cộng lại phẳng, cùng pha). Bật/tắt có crossfade, không lách tách.
+- Thiết bị sub được ghép vào aggregate riêng của LiveMic (bù lệch clock), sau ngõ ra chính: ví dụ loa chính = kênh ra 1–2, sub = 3–4. Đổi thiết bị sub khi đang chạy sẽ khởi động lại engine (~1,5 s).
+- Thiết lập sub thuộc về hệ thống/địa điểm, **không nằm trong preset**; được nhớ giữa các lần mở app.
+
 ## Điều khiển từ xa qua trình duyệt (LAN)
 
 Điều khiển mixer từ điện thoại hoặc iPad bằng trình duyệt, không cần cài app.

@@ -36,11 +36,15 @@ public final class AggregateDevice {
     }
 
     /// `tapUID`: an app-audio process tap to add; its channels come after all sub-device inputs.
-    public static func create(inputUID: String, outputUID: String, tapUID: String? = nil) throws -> AggregateDevice {
+    /// `subUID`: an extra output device (sub out), last in the list, drift-compensated.
+    public static func create(inputUID: String, outputUID: String, tapUID: String? = nil, subUID: String? = nil) throws -> AggregateDevice {
         let uid = uidPrefix + UUID().uuidString
         var subs: [[String: Any]] = [[kAudioSubDeviceUIDKey: outputUID, kAudioSubDeviceDriftCompensationKey: 0]]
         if inputUID != outputUID {
             subs.append([kAudioSubDeviceUIDKey: inputUID, kAudioSubDeviceDriftCompensationKey: 1])
+        }
+        if let subUID, subUID != outputUID, subUID != inputUID {
+            subs.append([kAudioSubDeviceUIDKey: subUID, kAudioSubDeviceDriftCompensationKey: 1])
         }
         var description: [String: Any] = [
             kAudioAggregateDeviceNameKey: "LiveMic (private)",

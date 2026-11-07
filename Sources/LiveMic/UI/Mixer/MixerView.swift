@@ -4,7 +4,7 @@ import SwiftUI
 
 /// Pages of the console's screen.
 enum MixerPage: String, CaseIterable, Identifiable {
-    case setup, input, preamp, feedback, tune, eq, comp, insert, delay, reverb, main, presets, debug
+    case setup, input, preamp, feedback, tune, eq, comp, insert, delay, reverb, sub, main, presets, debug
     var id: String { rawValue }
 
     var title: String {
@@ -19,6 +19,7 @@ enum MixerPage: String, CaseIterable, Identifiable {
         case .insert: return "INSERT"
         case .delay: return "DELAY"
         case .reverb: return "REVERB"
+        case .sub: return "SUB"
         case .main: return "MAIN"
         case .presets: return "PRESET"
         case .debug: return "DEBUG"
@@ -37,6 +38,7 @@ enum MixerPage: String, CaseIterable, Identifiable {
         case .insert: return Console.insert
         case .delay: return Console.delay
         case .reverb: return Console.reverb
+        case .sub: return Console.sub
         case .main: return Console.main
         case .presets: return Color.white
         case .debug: return Color.gray
@@ -60,6 +62,7 @@ struct MixerView: View {
                 DelayStrip()
                 ReverbStrip()
                 ScreenView()
+                SubStrip()
                 MainStrip()
             }
         }
@@ -69,6 +72,7 @@ struct MixerView: View {
         .onChange(of: devices.selectedInputUID) { Task { await engine.applyRouting() } }
         .onChange(of: devices.selectedOutputUID) { Task { await engine.applyRouting() } }
         .onChange(of: engine.bufferSize) { Task { await engine.applyRouting() } }
+        .onChange(of: devices.selectedSubOutputUID) { Task { await engine.applyRouting() } }
     }
 }
 
@@ -422,6 +426,49 @@ private struct ReverbStrip: View {
 }
 
 // MARK: - Main
+
+/// Sub out: device, ON, level fader + meter, mute. Tuning lives on the SUB page.
+private struct SubStrip: View {
+    @Environment(AppModel.self) private var model
+    @Environment(AudioEngineManager.self) private var engine
+    @Environment(DeviceManager.self) private var devices
+
+    var body: some View {
+        @Bindable var engine = engine
+        let on = engine.sub.enabled
+        StripPanel(width: 104) {
+            Scribble(title: "SUB", subtitle: devices.selectedSubOutput?.name ?? "chưa chọn", color: Console.sub)
+                .onTapGesture { model.page = .sub }
+            Picker("Sub", selection: Binding(get: { devices.selectedSubOutputUID ?? "" },
+                                            set: { model.setSubDevice($0.isEmpty ? nil : $0) })) {
+                Text("Không dùng").tag("")
+                ForEach(devices.outputDevices.filter { $0.uid != devices.selectedOutputUID && !$0.uid.hasPrefix(AggregateDevice.uidPrefix) }) {
+                    Text($0.name).tag($0.uid)
+                }
+            }
+            .labelsHidden().controlSize(.mini)
+            if let s = engine.subStatus {
+                Text(s).font(.system(size: 8)).foregroundStyle(.orange).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+            }
+            LitButton(title: on ? "ON" : "OFF", lit: on, color: Console.sub) { engine.sub.enabled.toggle() }
+            Text(String(format: "X-OVER %.0f Hz", engine.sub.crossoverHz)).font(.system(size: 9, weight: .semibold).monospacedDigit())
+                .foregroundStyle(Console.label)
+            LitButton(title: engine.sub.invert ? "Ø 180°" : "Ø 0°", lit: engine.sub.invert, color: Console.sub) { engine.sub.invert.toggle() }
+            LitButton(title: "MUTE", lit: engine.sub.muted, color: .red) { engine.sub.muted.toggle() }
+            LitButton(title: "EDIT", lit: model.page == .sub, color: Console.sub) { model.page = .sub }
+            Spacer(minLength: 0)
+            HStack(alignment: .bottom, spacing: 2) {
+                Fader(id: "sub", value: $engine.sub.levelDb, taper: .channel, defaultValue: 0, color: Console.sub)
+                VMeter(reading: engine.subMeter, width: 9)
+            }
+            .frame(maxHeight: .infinity)
+            .frame(minHeight: 170)
+            Text(Fmt.db(engine.sub.levelDb) + " dB").font(.system(size: 11, weight: .semibold).monospacedDigit())
+                .foregroundStyle(engine.sub.muted ? .red : Console.value)
+        }
+        .opacity(on && engine.subActive ? 1 : 0.75)
+    }
+}
 
 private struct MainStrip: View {
     @Environment(AppModel.self) private var model

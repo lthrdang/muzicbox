@@ -124,6 +124,7 @@ final class RemoteControl {
             e.inputMeter.clipped ? 1 : 0, e.outputMeter.clipped ? 1 : 0,
             Float(fixed), Float(e.feedback.notches.count - fixed),
             e.appMeter.peakDb, e.appMeter.rmsDb, e.appMeter.clipped ? 1 : 0,
+            e.subMeter.peakDb, e.subMeter.rmsDb, e.subMeter.clipped ? 1 : 0,
         ]
         server.broadcast(event: "m", data: "[" + meters.map { String(format: "%.1f", $0.isFinite ? $0 : -120) }.joined(separator: ",") + "]",
                          droppable: true)
@@ -177,6 +178,14 @@ final class RemoteControl {
         if case .app(let id, let name) = e.appSource, !m.audioApps.contains(where: { $0.bundleID == id }) {
             st.app.choices.append(["bundle:" + id, name, ""])
         }
+        st.sub.settings = e.sub
+        st.sub.device = m.devices.selectedSubOutputUID ?? ""
+        st.sub.deviceName = m.devices.selectedSubOutput?.name ?? ""
+        st.sub.choices = [["", "Không dùng"]] + m.devices.outputDevices
+            .filter { $0.uid != m.devices.selectedOutputUID && !$0.uid.hasPrefix(AggregateDevice.uidPrefix) }
+            .map { [$0.uid, $0.name] }
+        st.sub.active = e.subActive
+        st.sub.status = e.subStatus
         return st
     }
 
@@ -241,6 +250,18 @@ final class RemoteControl {
         if let v = c.muted { e.isMuted = v }
         if let v = c.appDb { e.appFaderDb = v }
         if let v = c.appMuted { e.appMuted = v }
+        if let patch = c.subPatch {
+            let s = try e.sub.applying(patch: patch)
+            if s != e.sub { e.sub = s }
+        }
+        if let uid = c.subDevice {
+            if !uid.isEmpty {
+                guard let d = model.devices.device(uid: uid), d.hasOutput, uid != model.devices.selectedOutputUID else {
+                    throw RemoteCommand.Invalid(description: "bad subDevice")
+                }
+            }
+            model.setSubDevice(uid.isEmpty ? nil : uid)
+        }
         if let key = c.appSource {
             guard let src = AppInputSource.from(key: key, apps: model.audioApps) else { throw RemoteCommand.Invalid(description: "bad appSource") }
             model.setAppSource(src)

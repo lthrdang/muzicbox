@@ -45,6 +45,33 @@ public enum Response {
                       a1: -2 * ((a - 1) + (a + 1) * c), a2: (a + 1) + (a - 1) * c - sa)
     }
 
+    static func lowPass(_ f0: Double, q: Double, sr: Double) -> Biquad {
+        let w0 = 2 * Double.pi * f0 / sr, c = cos(w0), alpha = sin(w0) / (2 * q)
+        return Biquad(b0: (1 - c) / 2, b1: 1 - c, b2: (1 - c) / 2, a0: 1 + alpha, a1: -2 * c, a2: 1 - alpha)
+    }
+
+    /// Sub output (level, subsonic, LR4 low-pass, 2 EQ bands), as in lm_sub_process.
+    public static func subDb(_ s: SubOutSettings, at f: Double, sampleRate sr: Double = 48_000) -> Double {
+        guard s.enabled, !s.muted, s.levelDb > -90 else { return -120 }
+        var db = Double(s.levelDb)
+        let x = Double(s.crossoverHz)
+        db += 2 * lowPass(x, q: 0.5.squareRoot(), sr: sr).db(at: f, sampleRate: sr)
+        if s.subsonicOn {
+            db += highPass(Double(s.subsonicHz), q: 0.54119610, sr: sr).db(at: f, sampleRate: sr)
+                + highPass(Double(s.subsonicHz), q: 1.30656296, sr: sr).db(at: f, sampleRate: sr)
+        }
+        for b in [s.eq1, s.eq2] {
+            db += peaking(Double(b.frequency), gainDb: Double(b.gainDb), q: Double(b.q), sr: sr).db(at: f, sampleRate: sr)
+        }
+        return db
+    }
+
+    /// Main pair after the sub stage's optional LR4 high-pass.
+    public static func subMainDb(_ s: SubOutSettings, at f: Double, sampleRate sr: Double = 48_000) -> Double {
+        guard s.enabled, s.mainHighPass else { return 0 }
+        return 2 * highPass(Double(s.crossoverHz), q: 0.5.squareRoot(), sr: sr).db(at: f, sampleRate: sr)
+    }
+
     static func highPass(_ f0: Double, q: Double, sr: Double) -> Biquad {
         let w0 = 2 * Double.pi * f0 / sr, c = cos(w0), alpha = sin(w0) / (2 * q)
         return Biquad(b0: (1 + c) / 2, b1: -(1 + c), b2: (1 + c) / 2, a0: 1 + alpha, a1: -2 * c, a2: 1 - alpha)

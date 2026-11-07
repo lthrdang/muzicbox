@@ -129,6 +129,25 @@ public final class AudioEngineManager {
     }
     public static let faderRange: ClosedRange<Float> = -90...10
 
+    // MARK: Sub out
+
+    /// Sub tuning (live). The device is `DeviceManager.selectedSubOutputUID`; changing it needs a restart.
+    public var sub = SubOutSettings() {
+        didSet { pushSub(); if sub != oldValue { onSubChange?(sub) } }
+    }
+    @ObservationIgnored public var onSubChange: ((SubOutSettings) -> Void)?
+    public private(set) var subMeter = MeterReading.silent
+    /// The sub device is part of the running I/O.
+    public private(set) var subActive = false
+    /// Why the sub isn't playing (device missing, same as main…), nil when fine or none selected.
+    public private(set) var subStatus: String?
+    private let subKernel: UnsafeMutablePointer<LMSubStage> = {
+        let k = UnsafeMutablePointer<LMSubStage>.allocate(capacity: 1)
+        lm_sub_init(k)
+        return k
+    }()
+    private var subHold = PeakHold()
+
     // MARK: CH 2 — app audio (process tap)
 
     /// Which app(s) CH 2 listens to. Changing it while running restarts the engine (~1 s gap).
@@ -296,13 +315,35 @@ public final class AudioEngineManager {
                 guard myGeneration == generation else { tap?.destroy(); tap = nil; return }
             }
 
-            // 2b. One clock domain: same device directly, otherwise a private aggregate
-            //     (always one when CH 2 has a tap: the tap joins the aggregate).
-            if input.id == output.id && tap == nil {
+            // 2b. Sub out device (must be a different device than the main output).
+            subStatus = nil
+            var subDevice: AudioDevice?
+            if let uid = devices.selectedSubOutputUID {
+                if let d = devices.selectedSubOutput {
+                    if d.uid == output.uid {
+                        subStatus = "Sub phải là thiết bị khác ngõ ra chính."
+                    } else if d.uid == input.uid {
+                        subStatus = "Sub trùng thiết bị micro — chưa hỗ trợ."
+                    } else {
+                        subDevice = d
+                        if d.supports(sampleRate: Self.preferredSampleRate), d.nominalSampleRate != Self.preferredSampleRate {
+                            setNominalRate(d.id, Self.preferredSampleRate)
+                        }
+                    }
+                } else {
+                    subStatus = "Không thấy thiết bị sub (\(uid.split(separator: ":").dropFirst().first ?? "?")) — đã rút?"
+                }
+                if let s = subStatus { record("SUB: \(s)") }
+            }
+
+            // 2c. One clock domain: same device directly, otherwise a private aggregate
+            //     (always one when CH 2 has a tap or a sub device is used: they join the aggregate).
+            if input.id == output.id && tap == nil && subDevice == nil {
                 ioDevice = input.id
                 record("Input và output cùng thiết bị → dùng trực tiếp")
             } else {
-                let agg = try AggregateDevice.create(inputUID: input.uid, outputUID: output.uid, tapUID: tap?.uid)
+                let agg = try AggregateDevice.create(inputUID: input.uid, outputUID: output.uid, tapUID: tap?.uid,
+                                                     subUID: subDevice?.uid)
                 aggregate = agg
                 try await agg.waitUntilReady()
                 ioDevice = agg.id
@@ -334,6 +375,20 @@ public final class AudioEngineManager {
             }
             let hardware = try HardwareIO(device: ioDevice, micOffset: micOffset, micChannels: micChannels,
                                           appOffset: appOffset, appChannels: appChannels)
+            // Sub outputs follow the main device's outputs (and the mic device's, if it has any).
+            if let subDevice {
+                let subOffset = UInt32(output.outputChannels) + (input.id != output.id ? UInt32(input.outputChannels) : 0)
+                let subCh = UInt32(min(2, subDevice.outputChannels))
+                if hardware.deviceOutputChannels >= subOffset + subCh, subCh > 0 {
+                    lm_sub_reset(subKernel, hardware.sampleRate)
+                    lm_io_set_sub(hardware.io, subKernel, subOffset, subCh)
+                    subActive = true
+                    record("SUB: \(subDevice.name) = kênh ra \(subOffset + 1)–\(subOffset + subCh)")
+                } else {
+                    subStatus = "Thiết bị sub chưa xuất hiện trong aggregate (\(hardware.deviceOutputChannels) kênh ra)."
+                    record("SUB: \(subStatus!)")
+                }
+            }
             self.hardware = hardware
             let rate = hardware.sampleRate
             record("I/O: device \(ioDevice), \(hardware.deviceInputChannels) in / \(hardware.deviceOutputChannels) out @ \(Int(rate)) Hz, mic = kênh \(micOffset + 1)–\(micOffset + micChannels)"
@@ -441,6 +496,8 @@ public final class AudioEngineManager {
         appEQ = nil
         appActive = false
         appMeter = .silent
+        subActive = false
+        subMeter = .silent
         dynamics = .idle
         feedback = .empty
         aggregate?.destroy()
@@ -454,6 +511,14 @@ public final class AudioEngineManager {
         runningSince = nil
         inputMeter = .silent
         outputMeter = .silent
+    }
+
+    private func pushSub() {
+        let s = sub
+        lm_sub_set(subKernel, s.enabled, s.crossoverHz, s.mainHighPass, s.subsonicOn, s.subsonicHz, s.invert, s.delayMs,
+                   s.levelDb, s.muted)
+        lm_sub_set_eq(subKernel, 0, s.eq1.frequency, s.eq1.gainDb, s.eq1.q)
+        lm_sub_set_eq(subKernel, 1, s.eq2.frequency, s.eq2.gainDb, s.eq2.q)
     }
 
     private func pushApp() {
@@ -477,6 +542,7 @@ public final class AudioEngineManager {
 
     private func pushParameters() {
         pushApp()
+        pushSub()
         effects?.apply(settings)
         effects?.setFader(channelFaderDb, muted: channelMuted)
         if let k = inputUnit?.kernel {
@@ -706,6 +772,10 @@ public final class AudioEngineManager {
         if let k = outputUnit?.kernel {
             outputMeter = outputHold.update(MeterReading(peak: lm_output_peak(k), rms: lm_output_rms(k)),
                                             clips: lm_output_clips(k), now: now)
+        }
+        if subActive {
+            subMeter = subHold.update(MeterReading(peak: lm_sub_peak(subKernel), rms: lm_sub_rms(subKernel)),
+                                      clips: lm_sub_clips(subKernel), now: now)
         }
         if let k = appUnit?.kernel {
             appMeter = appHold.update(MeterReading(peak: lm_app_peak(k), rms: lm_app_rms(k)), clips: lm_app_clips(k), now: now)

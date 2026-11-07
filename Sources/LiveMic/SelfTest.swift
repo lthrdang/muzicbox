@@ -43,6 +43,11 @@ enum SelfTest {
         if let key = value(after: "--app"), let src = AppInputSource.from(key: key == "all" ? "all" : "bundle:" + key, apps: ProcessTap.audioApps()) {
             engine.appSource = src
         }
+        if let name = value(after: "--sub"),
+           let d = devices.outputDevices.first(where: { $0.name.localizedCaseInsensitiveContains(name) && $0.uid != devices.selectedOutputUID }) {
+            devices.selectedSubOutputUID = d.uid
+            engine.sub.enabled = true
+        }
         if arguments.contains("--precomp") {
             engine.settings.preampComp.enabled = true
             engine.settings.preampComp.amountPercent = 80
@@ -72,6 +77,8 @@ enum SelfTest {
                              s.renderCycles, s.restarts, engine.feedback.notches.count, engine.feedback.detections,
                              engine.feedback.spectrum.max() ?? -120, Self.peakHz(engine.feedback.spectrum),
                              engine.dynamics.tuneHz, TuneScale.name(ofMidi: engine.dynamics.tuneTargetMidi), engine.dynamics.tuneCents)
+                      + (devices.selectedSubOutputUID == nil ? "" : String(format: " | SUB %@ pk %6.1f%@", engine.subActive ? "on" : "OFF",
+                                                                              engine.subMeter.peakDb, engine.subStatus.map { " (\($0))" } ?? ""))
                       + (engine.appSource == .off ? "" : String(format: " | CH2 %@ pk %6.1f rms %6.1f%@", engine.appActive ? "on" : "OFF",
                                                                  engine.appMeter.peakDb, engine.appMeter.rmsDb, engine.appStatus.map { " (\($0))" } ?? "")))
             }

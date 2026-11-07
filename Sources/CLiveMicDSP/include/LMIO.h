@@ -19,6 +19,12 @@ typedef struct {
     uint32_t appOffset;
     uint32_t appChannels;      // 0 = no app input
 
+    // Sub out: the sub stage runs on the engine output; its signal goes to `subChannels` device outputs
+    // starting at `subOffset` (0 channels = no sub device). Set before the AUHAL starts.
+    LMSubStage *sub;
+    uint32_t subOffset;
+    uint32_t subChannels;
+
     // Engine output (stereo) before it is copied to the device's output channels.
     LMInBuffer engineOut;
     void *renderBlock;         // retained AVAudioEngineManualRenderingBlock (NULL = output silence)
@@ -41,6 +47,8 @@ typedef struct {
 void lm_io_init(LMIO *io);
 bool lm_io_allocate(LMIO *io, uint32_t deviceInputChannels, uint32_t micOffset, uint32_t micChannels,
                     uint32_t appOffset, uint32_t appChannels, uint32_t maxFrames, double sampleRate);
+/// Attaches the sub stage (permanent, owned by the caller) and where its outputs go. Not real-time.
+void lm_io_set_sub(LMIO *io, LMSubStage *sub, uint32_t subOffset, uint32_t subChannels);
 /// Stable pointer (valid while allocated) for lm_app_set_source.
 const AudioBufferList *lm_io_app_view(const LMIO *io);
 void lm_io_deallocate(LMIO *io);

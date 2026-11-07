@@ -314,3 +314,161 @@ void lm_app_set(LMAppStage *s, float trimDb, float faderDb, bool muted) {
 float lm_app_peak(const LMAppStage *s) { return lm_load_f(&s->meter.peak); }
 float lm_app_rms(const LMAppStage *s) { return lm_load_f(&s->meter.rms); }
 uint64_t lm_app_clips(const LMAppStage *s) { return lm_load_u64(&s->meter.clips); }
+
+// MARK: - Sub out
+
+LMBiquadCoefs lm_biquad_lowpass(double sampleRate, double freq, double q) {
+    double w0 = 2.0 * M_PI * freq / sampleRate;
+    double c = cos(w0), alpha = sin(w0) / (2.0 * q);
+    double a0 = 1.0 + alpha;
+    LMBiquadCoefs k;
+    k.b0 = (float)(((1.0 - c) / 2.0) / a0);
+    k.b1 = (float)((1.0 - c) / a0);
+    k.b2 = k.b0;
+    k.a1 = (float)((-2.0 * c) / a0);
+    k.a2 = (float)((1.0 - alpha) / a0);
+    return k;
+}
+
+static inline float biquad_run(const LMBiquadCoefs *k, float *z, float x) {
+    float y = k->b0 * x + z[0];
+    z[0] = k->b1 * x - k->a1 * y + z[1];
+    z[1] = k->b2 * x - k->a2 * y;
+    return y;
+}
+
+void lm_sub_init(LMSubStage *s) {
+    memset(s, 0, sizeof(*s));
+    s->crossoverHz = 90.0f;
+    s->mainHighPass = 1;
+    s->subsonicOn = 1;
+    s->subsonicHz = 30.0f;
+    s->eq[0] = (LMSubEQBand){50.0f, 0.0f, 1.4f};
+    s->eq[1] = (LMSubEQBand){80.0f, 0.0f, 1.4f};
+    s->sampleRate = 48000.0;
+}
+
+void lm_sub_reset(LMSubStage *s, double sampleRate) {
+    s->sampleRate = sampleRate > 0 ? sampleRate : 48000.0;
+    memset(s->zLp, 0, sizeof(s->zLp));
+    memset(s->zSs, 0, sizeof(s->zSs));
+    memset(s->zEq, 0, sizeof(s->zEq));
+    memset(s->zHp, 0, sizeof(s->zHp));
+    memset(s->ring, 0, sizeof(s->ring));
+    s->ringPos = 0;
+    s->cRate = -1.0f;   // force coefficients
+    int on = lm_load_i32(&s->enabled);
+    float l = lm_load_f(&s->levelDb);
+    s->gain = (!on || lm_load_i32(&s->muted) || l <= -90.0f) ? 0.0f : db_to_lin(l);
+    s->mainMix = (on && lm_load_i32(&s->mainHighPass)) ? 1.0f : 0.0f;
+    s->meter.meanSquare = 0;
+}
+
+static inline float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+static void sub_coefs(LMSubStage *s) {
+    const double sr = s->sampleRate;
+    const float nyq = 0.45f * (float)sr;
+    float x = clampf(lm_load_f(&s->crossoverHz), 30.0f, 300.0f);
+    float ss = clampf(lm_load_f(&s->subsonicHz), 10.0f, 80.0f);
+    bool rate = s->cRate != (float)sr;
+    if (rate || x != s->cXover) {
+        // Linkwitz-Riley 4th order = two identical Butterworth (Q = 1/√2) sections.
+        s->lp[0] = s->lp[1] = lm_biquad_lowpass(sr, x, M_SQRT1_2);
+        s->hp[0] = s->hp[1] = lm_biquad_highpass(sr, x, M_SQRT1_2);
+        s->cXover = x;
+    }
+    if (rate || ss != s->cSubsonic) {
+        s->ss[0] = lm_biquad_highpass(sr, ss, 0.54119610);
+        s->ss[1] = lm_biquad_highpass(sr, ss, 1.30656296);
+        s->cSubsonic = ss;
+    }
+    for (int b = 0; b < 2; b++) {
+        float f = clampf(lm_load_f(&s->eq[b].freq), 20.0f, nyq);
+        float g = clampf(lm_load_f(&s->eq[b].gainDb), -15.0f, 15.0f);
+        float q = clampf(lm_load_f(&s->eq[b].q), 0.3f, 10.0f);
+        if (rate || f != s->cEq[b][0] || g != s->cEq[b][1] || q != s->cEq[b][2]) {
+            s->peq[b] = lm_biquad_peaking(sr, f, q, g);
+            s->cEq[b][0] = f; s->cEq[b][1] = g; s->cEq[b][2] = q;
+        }
+    }
+    s->cRate = (float)sr;
+}
+
+void lm_sub_process(LMSubStage *s, float *mainL, float *mainR, float *subA, float *subB, uint32_t frames) {
+    sub_coefs(s);
+    const int on = lm_load_i32(&s->enabled);
+    const float lvl = lm_load_f(&s->levelDb);
+    const float gainTarget = (!on || lm_load_i32(&s->muted) || lvl <= -90.0f) ? 0.0f : db_to_lin(lvl);
+    const float mixTarget = (on && lm_load_i32(&s->mainHighPass)) ? 1.0f : 0.0f;
+    const float pol = lm_load_i32(&s->invert) ? -1.0f : 1.0f;
+    const int ssOn = lm_load_i32(&s->subsonicOn);
+    float dms = clampf(lm_load_f(&s->delayMs), 0.0f, 20.0f);
+    uint32_t delay = (uint32_t)(dms * 0.001f * (float)s->sampleRate + 0.5f);
+    if (delay >= LM_SUB_DELAY_MAX) delay = LM_SUB_DELAY_MAX - 1;
+    const float coef = smoothing_coef(s->sampleRate, 0.010);
+    const float mixStep = 1.0f / (float)(0.020 * s->sampleRate);
+    float g = s->gain, mix = s->mainMix, peak = 0.0f, sumSq = 0.0f;
+    uint32_t clips = 0, pos = s->ringPos;
+
+    for (uint32_t i = 0; i < frames; i++) {
+        float l = mainL ? mainL[i] : 0.0f, r = mainR ? mainR[i] : 0.0f;
+        // Sub: mono sum → subsonic → LR4 low-pass → EQ.
+        float x = 0.5f * (l + r);
+        if (ssOn) { x = biquad_run(&s->ss[0], s->zSs[0], x); x = biquad_run(&s->ss[1], s->zSs[1], x); }
+        x = biquad_run(&s->lp[0], s->zLp[0], x);
+        x = biquad_run(&s->lp[1], s->zLp[1], x);
+        x = biquad_run(&s->peq[0], s->zEq[0], x);
+        x = biquad_run(&s->peq[1], s->zEq[1], x);
+        // Delay (alignment) and polarity.
+        s->ring[pos] = x;
+        uint32_t rd = (pos + LM_SUB_DELAY_MAX - delay) & (LM_SUB_DELAY_MAX - 1);
+        float y = s->ring[rd] * pol;
+        pos = (pos + 1) & (LM_SUB_DELAY_MAX - 1);
+        g += (gainTarget - g) * coef;
+        y *= g;
+        if (y > 1.0f) { y = 1.0f; clips++; } else if (y < -1.0f) { y = -1.0f; clips++; }
+        if (subA) subA[i] = y;
+        if (subB) subB[i] = y;
+        float a = fabsf(y);
+        if (a > peak) peak = a;
+        sumSq += y * y;
+
+        // Main: LR4 high-pass at the crossover (crossfaded in/out so toggling never clicks).
+        if (mix < mixTarget) { mix += mixStep; if (mix > mixTarget) mix = mixTarget; }
+        else if (mix > mixTarget) { mix -= mixStep; if (mix < mixTarget) mix = mixTarget; }
+        if (mainL && mainR) {
+            float hl = biquad_run(&s->hp[0], s->zHp[0][0], l); hl = biquad_run(&s->hp[1], s->zHp[0][1], hl);
+            float hr = biquad_run(&s->hp[0], s->zHp[1][0], r); hr = biquad_run(&s->hp[1], s->zHp[1][1], hr);
+            if (mix > 0.0f) { mainL[i] = l + (hl - l) * mix; mainR[i] = r + (hr - r) * mix; }
+        }
+    }
+    s->ringPos = pos;
+    s->gain = fabsf(g - gainTarget) < 1e-6f ? gainTarget : g;
+    s->mainMix = mix;
+    meter_commit(&s->meter, peak, frames ? sumSq / (float)frames : 0.0f, clips, frames, s->sampleRate);
+}
+
+void lm_sub_set(LMSubStage *s, bool enabled, float crossoverHz, bool mainHighPass, bool subsonicOn, float subsonicHz,
+                bool invert, float delayMs, float levelDb, bool muted) {
+    lm_store_f(&s->crossoverHz, crossoverHz);
+    lm_store_i32(&s->mainHighPass, mainHighPass ? 1 : 0);
+    lm_store_i32(&s->subsonicOn, subsonicOn ? 1 : 0);
+    lm_store_f(&s->subsonicHz, subsonicHz);
+    lm_store_i32(&s->invert, invert ? 1 : 0);
+    lm_store_f(&s->delayMs, delayMs);
+    lm_store_f(&s->levelDb, levelDb);
+    lm_store_i32(&s->muted, muted ? 1 : 0);
+    lm_store_i32(&s->enabled, enabled ? 1 : 0);
+}
+
+void lm_sub_set_eq(LMSubStage *s, int32_t band, float freq, float gainDb, float q) {
+    if (band < 0 || band > 1) return;
+    lm_store_f(&s->eq[band].freq, freq);
+    lm_store_f(&s->eq[band].gainDb, gainDb);
+    lm_store_f(&s->eq[band].q, q);
+}
+
+float lm_sub_peak(const LMSubStage *s) { return lm_load_f(&s->meter.peak); }
+float lm_sub_rms(const LMSubStage *s) { return lm_load_f(&s->meter.rms); }
+uint64_t lm_sub_clips(const LMSubStage *s) { return lm_load_u64(&s->meter.clips); }

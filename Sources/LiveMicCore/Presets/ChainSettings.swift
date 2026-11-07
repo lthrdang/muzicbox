@@ -247,3 +247,54 @@ public enum TuneScale: String, Codable, CaseIterable, Identifiable, Sendable {
         return noteNames[((n % 12) + 12) % 12] + String(n / 12 - 1)
     }
 }
+
+/// Sub-out tuning. Belongs to the venue/system (not to a voice preset), so it is stored on its own.
+public struct SubOutSettings: Codable, Equatable, Sendable {
+    public var enabled = false
+    /// Crossover: the sub gets everything below, the mains (optionally) everything above. 40…200 Hz.
+    public var crossoverHz: Float = 90
+    /// High-pass the main pair at the crossover (Linkwitz-Riley 24 dB/oct).
+    public var mainHighPass = true
+    /// Subsonic high-pass protecting the sub (24 dB/oct). 15…60 Hz.
+    public var subsonicOn = true
+    public var subsonicHz: Float = 30
+    /// Polarity (0°/180°).
+    public var invert = false
+    /// Delay for time alignment with the mains, 0…20 ms.
+    public var delayMs: Float = 0
+    public var eq1 = Band(frequency: 50, gainDb: 0, q: 1.4)
+    public var eq2 = Band(frequency: 80, gainDb: 0, q: 1.4)
+    public var levelDb: Float = 0          // −90 (−∞)…+10
+    public var muted = false
+
+    public struct Band: Codable, Equatable, Sendable {
+        public var frequency: Float          // 20…200 Hz
+        public var gainDb: Float             // −12…+12
+        public var q: Float                  // 0.5…8
+    }
+
+    public init() {}
+
+    public func clamped() -> SubOutSettings {
+        func c(_ v: Float, _ r: ClosedRange<Float>) -> Float { v.isFinite ? min(r.upperBound, max(r.lowerBound, v)) : r.lowerBound }
+        var s = self
+        s.crossoverHz = c(s.crossoverHz, 40...200)
+        s.subsonicHz = c(s.subsonicHz, 15...60)
+        s.delayMs = c(s.delayMs, 0...20)
+        s.levelDb = c(s.levelDb, -90...10)
+        for k in [\SubOutSettings.eq1, \SubOutSettings.eq2] {
+            s[keyPath: k].frequency = c(s[keyPath: k].frequency, 20...200)
+            s[keyPath: k].gainDb = c(s[keyPath: k].gainDb, -12...12)
+            s[keyPath: k].q = c(s[keyPath: k].q, 0.5...8)
+        }
+        return s
+    }
+
+    /// Decodes with defaults for missing keys (lenient, like presets).
+    public static func decodeLenient(_ data: Data) -> SubOutSettings? {
+        guard let base = try? JSONSerialization.jsonObject(with: JSONEncoder().encode(SubOutSettings())),
+              let stored = try? JSONSerialization.jsonObject(with: data),
+              let merged = try? JSONSerialization.data(withJSONObject: ChainSettings.merge(base, stored)) else { return nil }
+        return (try? JSONDecoder().decode(SubOutSettings.self, from: merged))?.clamped()
+    }
+}

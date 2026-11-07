@@ -15,12 +15,15 @@ public final class DeviceManager {
     /// Selected devices are tracked by UID (stable across reconnects; AudioDeviceID is not).
     public var selectedInputUID: String?
     public var selectedOutputUID: String?
+    /// Sub out device (must differ from the main output). Kept even while unplugged.
+    public var selectedSubOutputUID: String?
 
     public var inputDevices: [AudioDevice] { devices.filter { $0.hasInput && !$0.isHidden } }
     public var outputDevices: [AudioDevice] { devices.filter { $0.hasOutput && !$0.isHidden } }
 
     public var selectedInput: AudioDevice? { devices.first { $0.uid == selectedInputUID } }
     public var selectedOutput: AudioDevice? { devices.first { $0.uid == selectedOutputUID } }
+    public var selectedSubOutput: AudioDevice? { devices.first { $0.uid == selectedSubOutputUID && $0.hasOutput } }
 
     /// Called after every refresh (on main). Phase 1 uses it to rebuild the engine if a selected device vanished.
     @ObservationIgnored public var onDevicesChanged: (() -> Void)?
