@@ -21,7 +21,8 @@ enum RemotePage {
  --comp:#6699ff;--dly:#facc4d;--rev:#59d9bf;--main:#f2596b;--app:#f280cc;--sub:#bfd94d;
  --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
 }
-*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+html{touch-action:manipulation;-webkit-text-size-adjust:100%}
 html,body{margin:0;background:var(--bg);color:var(--val);font:13px/1.25 -apple-system,system-ui,Roboto,sans-serif}
 body{padding:calc(6px + env(safe-area-inset-top)) calc(6px + env(safe-area-inset-right)) calc(16px + env(safe-area-inset-bottom)) calc(6px + env(safe-area-inset-left));
  background:radial-gradient(ellipse at top,#1b1e22,#0d0f11 70%)}
@@ -47,7 +48,28 @@ button{font:inherit;color:inherit;border:0;cursor:pointer;touch-action:manipulat
 .screen{flex:1;min-width:0}
 @media(max-width:999px){.desk{flex-direction:column}}
 .bank>:first-child{margin-left:auto}.bank>:last-child{margin-right:auto}
-@media(min-width:1000px){.desk{height:calc(100vh - 60px - env(safe-area-inset-top) - env(safe-area-inset-bottom));min-height:560px}.lcd{flex:1;overflow-y:auto}.graph{height:260px}.pknobs .knob{--w:56px!important}}
+/* Phones (portrait): fader layers like a console's bank keys; MAIN stays pinned; strips stretch to fill. */
+.layers{display:none;gap:4px;margin-bottom:6px}
+.layers .btn{flex:1;padding:9px 2px;font-size:11px}
+.narrow .layers{display:flex}
+.narrow .bank{width:100%;overflow-x:auto}
+.narrow .bank>*{margin:0!important}
+.narrow .bank .strip{flex:1 0 auto}
+/* Phones in landscape (short screen): compact strips that fit the height; details live on the screen pages. */
+@media (max-height:500px) and (orientation:landscape){
+  .opt{display:none!important}
+  .top{position:static;margin-bottom:4px;padding:3px 8px}
+  .bank{height:calc(100vh - 52px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+        height:calc(100dvh - 52px - env(safe-area-inset-top) - env(safe-area-inset-bottom))}
+  .bank .strip{flex:1 0 auto;padding:4px 4px 6px;gap:4px}
+  .fwrap{min-height:120px}
+  .btn{padding:6px 2px}
+  .scrib{padding:2px}
+  .scrib span{display:none}
+}
+/* iOS zooms into a focused <select> whose text is under 16 px. */
+@supports (-webkit-touch-callout:none){.strip select{font-size:16px;padding:3px 2px}}
+@media(min-width:1000px){.desk{height:calc(100vh - 60px - env(safe-area-inset-top) - env(safe-area-inset-bottom));height:calc(100dvh - 60px - env(safe-area-inset-top) - env(safe-area-inset-bottom));min-height:560px}.lcd{flex:1;overflow-y:auto}.graph{height:260px}.pknobs .knob{--w:56px!important}}
 
 .strip{background:linear-gradient(90deg,#202328,#2a2e34 50%,#202328);border:1px solid var(--edge);border-radius:8px;padding:6px 5px 8px;display:flex;flex-direction:column;gap:5px;flex:none}
 .strip.ch{width:136px}.strip.ap{width:96px}.strip.fx{width:66px}.strip.mn{width:96px}
@@ -142,6 +164,7 @@ button{font:inherit;color:inherit;border:0;cursor:pointer;touch-action:manipulat
   <div class="ind opt"><b>CPU</b><span id="cpu">—</span></div>
 </div>
 
+<div class="layers" id="layers"></div>
 <div class="desk">
   <div class="bank" id="bank"></div>
   <div class="screen" id="screen">
@@ -451,14 +474,14 @@ const rowReadouts = [];
 
 // CH 1
 {
-  const st = h("div", "strip ch"); bank.appendChild(st);
+  const st = h("div", "strip ch"); st.dataset.layer = "ch"; bank.appendChild(st);
   const sc = h("div", "scrib", `<b>CH 1 · MIC</b><span id="chDev">—</span>`); sc.style.background = "var(--input)"; st.appendChild(sc);
   const k = h("div", "knobs"); st.appendChild(k);
   knob(k, {label: "GAIN", path: "inputGainDb", min: -12, max: 24, step: 0.5, def: 0, c: "var(--input)", fmt: v => fDb(v), w: 42});
   const pkx = h("div", "", `<div class="led" id="clipLed" style="--c:#f33;margin:10px auto 2px;width:14px;height:14px;border-radius:50%"></div><div class="kl" style="font-size:8px;color:var(--lab);font-weight:800">PEAK</div><div class="kv" id="inPk" style="font:9px var(--mono)">−∞</div>`);
   pkx.style.textAlign = "center"; k.appendChild(pkx);
-  st.appendChild(h("div", "cap", "XỬ LÝ"));
-  const rows = h("div", "rows"); st.appendChild(rows);
+  st.appendChild(h("div", "cap opt", "XỬ LÝ"));
+  const rows = h("div", "rows opt"); st.appendChild(rows);
   const row = (name, c, enPath, pageId, readout) => {
     const r = h("div", "prow"); r.style.setProperty("--c", c); r.dataset.page = pageId;
     const led = h("button", "led"); led.onclick = toggle(enPath);
@@ -475,8 +498,8 @@ const rowReadouts = [];
   row("TUNE", "var(--tune)", "autotune.enabled", "tune", (s, m) => !s.settings.autotune.enabled ? (s.settings.autotune.hardTune ? "HARD" : "—") : (m[7] > 0 ? noteName(m[8]) : "—"));
   row("EQ", "var(--eq)", "eq.enabled", "eq", s => BAND_KEYS.map(k => { const b = s.settings.eq[k]; return b.type === "highPass" ? "HP" : b.type === "lowPass" ? "LP" : (b.gainDb > 0 ? "+" : "") + b.gainDb.toFixed(0); }).join(" "));
   row("COMP", "var(--comp)", "compressor.enabled", "comp", (s, m) => s.settings.compressor.enabled ? (m[5] || 0).toFixed(1) : "—");
-  st.appendChild(h("div", "cap", "FX SEND"));
-  const sk = h("div", "knobs"); st.appendChild(sk);
+  st.appendChild(h("div", "cap opt", "FX SEND"));
+  const sk = h("div", "knobs opt"); st.appendChild(sk);
   knob(sk, {label: "DLY", path: "delay.mixPercent", min: 0, max: 60, step: 1, def: 12, c: "var(--dly)", fmt: fPct, w: 34});
   knob(sk, {label: "REV", path: "reverb.mixPercent", min: 0, max: 80, step: 1, def: 10, c: "var(--rev)", fmt: fPct, w: 34});
   const br = h("div", "btnrow"); st.appendChild(br);
@@ -487,7 +510,7 @@ const rowReadouts = [];
 }
 // CH 2 · APP (audio of other apps)
 {
-  const st = h("div", "strip ap"); bank.appendChild(st);
+  const st = h("div", "strip ap"); st.dataset.layer = "ch"; bank.appendChild(st);
   const sc = h("div", "scrib", `<b>CH 2 · APP</b><span id="appLab">—</span>`); sc.style.background = "var(--app)"; st.appendChild(sc);
   const sel = h("select"); st.appendChild(sel);
   let busy = 0, sig = "";
@@ -507,9 +530,9 @@ const rowReadouts = [];
   }});
   const k = h("div", "knobs"); st.appendChild(k);
   knob(k, {label: "TRIM", path: "appChannel.trimDb", min: -20, max: 12, step: 0.5, def: 0, c: "var(--app)", fmt: fDb, bipolar: true, w: 38});
-  st.appendChild(h("div", "cap", "EQ"));
-  btn(st, "EQ", "var(--eq)", s => s.settings.appChannel.eq.enabled, toggle("appChannel.eq.enabled"));
-  const ek = h("div", "knobs"); ek.style.flexWrap = "nowrap"; st.appendChild(ek);
+  st.appendChild(h("div", "cap opt", "EQ"));
+  btn(st, "EQ", "var(--eq)", s => s.settings.appChannel.eq.enabled, toggle("appChannel.eq.enabled")).classList.add("opt");
+  const ek = h("div", "knobs opt"); ek.style.flexWrap = "nowrap"; st.appendChild(ek);
   knob(ek, {label: "LO", path: "appChannel.eq.lowGainDb", min: -12, max: 12, step: 0.5, def: 0, c: "var(--eq)", fmt: v => (v > 0 ? "+" : "") + v.toFixed(0), bipolar: true, w: 28});
   knob(ek, {label: "MI", path: "appChannel.eq.midGainDb", min: -12, max: 12, step: 0.5, def: 0, c: "var(--eq)", fmt: v => (v > 0 ? "+" : "") + v.toFixed(0), bipolar: true, w: 28});
   knob(ek, {label: "HI", path: "appChannel.eq.highGainDb", min: -12, max: 12, step: 0.5, def: 0, c: "var(--eq)", fmt: v => (v > 0 ? "+" : "") + v.toFixed(0), bipolar: true, w: 28});
@@ -519,10 +542,10 @@ const rowReadouts = [];
 }
 // FX 1 DELAY
 {
-  const st = h("div", "strip fx"); bank.appendChild(st);
+  const st = h("div", "strip fx"); st.dataset.layer = "fx"; bank.appendChild(st);
   const sc = h("div", "scrib", `<b>FX 1</b><span>DELAY</span>`); sc.style.background = "var(--dly)"; st.appendChild(sc);
   btn(st, "ON", "var(--dly)", s => s.settings.delay.enabled, toggle("delay.enabled"));
-  const k = h("div", "knobs"); st.appendChild(k);
+  const k = h("div", "knobs opt"); st.appendChild(k);
   knob(k, {label: "TIME", path: "delay.timeMs", min: 20, max: 1000, step: 5, def: 180, taper: logT(20, 1000), c: "var(--dly)", fmt: fMs, w: 36});
   knob(k, {label: "FDBK", path: "delay.feedbackPercent", min: 0, max: 90, step: 1, def: 20, c: "var(--dly)", fmt: fPct, w: 36});
   btn(st, "EDIT", "var(--dly)", null, () => selectPage("dly"));
@@ -531,10 +554,10 @@ const rowReadouts = [];
 }
 // FX 2 REVERB
 {
-  const st = h("div", "strip fx"); bank.appendChild(st);
+  const st = h("div", "strip fx"); st.dataset.layer = "fx"; bank.appendChild(st);
   const sc = h("div", "scrib", `<b>FX 2</b><span>REVERB</span>`); sc.style.background = "var(--rev)"; st.appendChild(sc);
   btn(st, "ON", "var(--rev)", s => s.settings.reverb.enabled, toggle("reverb.enabled"));
-  const name = h("div", "small", "—"); name.style.cssText = "text-align:center;font-size:9px;min-height:24px"; st.appendChild(name);
+  const name = h("div", "small opt", "—"); name.style.cssText = "text-align:center;font-size:9px;min-height:24px"; st.appendChild(name);
   controls.push({apply: s => { const p = (s.reverbPresets || []).find(x => x[0] === s.settings.reverb.preset); name.textContent = p ? p[1] : ""; }});
   btn(st, "EDIT", "var(--rev)", null, () => selectPage("rev"));
   fader(st, {path: "reverb.mixPercent", min: 0, max: 80, step: 1, def: 10, c: "var(--rev)", fmt: v => "MIX " + Math.round(v), unit: "%",
@@ -544,7 +567,7 @@ const rowReadouts = [];
 const subSet = (k, v) => send({sub: nest(k, v)});
 const subGet = k => s => get(s.sub.settings, k);
 {
-  const st = h("div", "strip ap"); bank.appendChild(st);
+  const st = h("div", "strip ap"); st.dataset.layer = "out"; bank.appendChild(st);
   const sc = h("div", "scrib", `<b>SUB</b><span id="subLab">—</span>`); sc.style.background = "var(--sub)"; st.appendChild(sc);
   const sel = h("select"); st.appendChild(sel);
   let busy = 0, sig = "";
@@ -563,7 +586,7 @@ const subGet = k => s => get(s.sub.settings, k);
     st.style.opacity = u.settings && u.settings.enabled && u.active ? 1 : .75;
   }});
   btn(st, "ON", "var(--sub)", s => s.sub.settings.enabled, () => subSet("enabled", !(S && S.sub.settings.enabled)));
-  const k = h("div", "knobs"); st.appendChild(k);
+  const k = h("div", "knobs opt"); st.appendChild(k);
   knob(k, {label: "X-OVER", min: 40, max: 200, step: 1, def: 90, taper: logT(40, 200), c: "var(--sub)", fmt: v => Math.round(v) + "Hz", w: 38,
     get: subGet("crossoverHz"), set: v => subSet("crossoverHz", v)});
   const r = h("div", "btnrow"); st.appendChild(r);
@@ -576,7 +599,7 @@ const subGet = k => s => get(s.sub.settings, k);
 }
 // MAIN
 {
-  const st = h("div", "strip mn"); bank.appendChild(st);
+  const st = h("div", "strip mn"); st.dataset.layer = "main"; bank.appendChild(st);
   const sc = h("div", "scrib", `<b>MAIN</b><span>LOA</span>`); sc.style.background = "var(--main)"; st.appendChild(sc);
   const mu = btn(st, "MUTE ALL", "#f33", s => s.muted, () => send({muted: !(S && S.muted)}));
   mu.style.padding = "12px 2px";
@@ -585,12 +608,30 @@ const subGet = k => s => get(s.sub.settings, k);
   btn(outs, "MAIN OUT", "#f33", s => s.mainOutMuted, () => send({mainOutMuted: !(S && S.mainOutMuted)})).style.fontSize = "8px";
   btn(outs, "SUB OUT", "#f33", s => s.sub && s.sub.settings.muted, () => subSet("muted", !(S && S.sub.settings.muted))).style.fontSize = "8px";
   const pn = btn(st, "PANIC", "#f33", null, () => send({action: "panic"})); pn.style.background = "#5a1a1f"; pn.style.color = "#fbb";
-  const lb = h("div", "btnrow"); st.appendChild(lb);
+  const lb = h("div", "btnrow opt"); st.appendChild(lb);
   btn(lb, "EQ", "var(--main)", s => s.mainEQ && s.mainEQ.enabled && BAND_KEYS.some(k => !usesGain(s.mainEQ[k]) || s.mainEQ[k].gainDb !== 0), () => selectPage("meq")).style.fontSize = "9px";
   btn(lb, "LIM", "var(--main)", null, () => selectPage("main")).style.fontSize = "9px";
   fader(st, {min: -60, max: 0, step: 0.5, taper: MA_T, c: "var(--main)", get: s => s.masterDb, set: v => send({masterDb: v}),
     marks: [[0,"0"],[-10,"10"],[-20,"20"],[-30,"30"],[-40,"40"],[-60,"60"]], meters: [() => [M[2] ?? -90, M[3] ?? -90], () => [M[2] ?? -90, M[3] ?? -90]]});
 }
+
+// ---------- layers (phones) ----------
+const LAYERS = [["ch", "KÊNH"], ["fx", "FX"], ["out", "SUB"], ["all", "TẤT CẢ"]];
+let layer = localStorage.getItem("livemic.layer") || "ch";
+const layerBtns = LAYERS.map(([id, label]) => { const b = btn($("layers"), label, "#fff", null, () => { layer = id; localStorage.setItem("livemic.layer", id); applyLayout(); }); return [id, b]; });
+function applyLayout() {
+  // Portrait phones: one layer of strips at a time + MAIN pinned (like a console's fader bank keys).
+  const narrow = window.innerWidth < 700;
+  document.body.classList.toggle("narrow", narrow);
+  [...bank.children].forEach(st => {
+    const l = st.dataset.layer;
+    st.style.display = !narrow || layer === "all" || l === "main" || l === layer ? "" : "none";
+  });
+  layerBtns.forEach(([id, b]) => b.classList.toggle("lit", id === layer));
+  drawChEQ && drawChEQ(); drawMainEQ && drawMainEQ();
+}
+window.addEventListener("resize", applyLayout);
+window.addEventListener("orientationchange", () => setTimeout(applyLayout, 200));
 
 // ---------- pages ----------
 let drawChEQ = null, drawMainEQ = null;
@@ -837,6 +878,7 @@ $("pin").addEventListener("keydown", e => { if (e.key === "Enter") $("pinOk").cl
 document.body.insertAdjacentHTML("beforeend", `<svg width="0" height="0" style="position:absolute"><defs><radialGradient id="kg" cx="40%" cy="30%" r="80%"><stop offset="0" stop-color="#5a6068"/><stop offset=".6" stop-color="#2a2e33"/><stop offset="1" stop-color="#15171a"/></radialGradient></defs></svg>`);
 
 selectPage(PAGES.some(p => p.id === page) ? page : "eq");
+applyLayout();
 if (PIN) checkPin(true); else showLogin("");
 </script>
 </body>
