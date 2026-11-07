@@ -97,6 +97,11 @@ public struct ChainSettings: Codable, Equatable, Sendable {
         public var retuneMs: Float = 40
         /// Percentage of the correction applied.
         public var amountPercent: Float = 100
+        /// Dry/wet blend of the time-aligned dry voice and the tuned voice: 100 = only the tuned voice
+        /// (default), 0 = only the dry voice (still delayed by the tuner's latency while TUNE is on).
+        /// The dry voice is delayed to match the tuner, so there is no comb filtering; values between
+        /// 0 and 100 naturally sound doubled/chorus-like because two slightly different pitches overlap.
+        public var mixPercent: Float = 100
         /// Hard tune for rap/speech: catches rougher voicing, holds the correction through consonants,
         /// and forces instant retune. May also tune breaths/noise, so it is off by default.
         public var hardTune = false

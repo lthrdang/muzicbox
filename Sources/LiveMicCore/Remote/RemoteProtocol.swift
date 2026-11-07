@@ -202,6 +202,7 @@ extension ChainSettings {
         s.autotune.key = min(11, max(0, s.autotune.key))
         c(&s.autotune.retuneMs, 0...400)
         c(&s.autotune.amountPercent, 0...100)
+        c(&s.autotune.mixPercent, 0...100)
         s.eq = s.eq.clamped()
         c(&s.compressor.thresholdDb, -40...0)
         c(&s.compressor.ratio, 1...20)

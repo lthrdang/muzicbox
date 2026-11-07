@@ -10,6 +10,7 @@ void lm_tune_init(LMTuneStage *s) {
     s->scaleMask = 0xFFF;
     s->retuneMs = 40.0f;
     s->amount = 1.0f;
+    s->mix = 1.0f;
     s->sampleRate = 48000.0;
     s->target = -1.0f;
     s->targetMidi = -1.0f;
@@ -26,6 +27,8 @@ bool lm_tune_allocate(LMTuneStage *s, uint32_t inChannels, uint32_t outChannels,
     s->dMin = (float)(0.0013 * s->sampleRate);            // ~1.3 ms safety behind the write head
     s->L = (float)(0.005 * s->sampleRate);                // jump size until a pitch is known
     s->d = s->dMin + 0.5f * s->L;
+    s->dryDelay = s->d;
+    s->mixSmoothed = fminf(1.0f, fmaxf(0.0f, lm_load_f(&s->mix)));
     s->xfade = -1.0f;
     s->wet = lm_load_i32(&s->enabled) ? 1.0f : 0.0f;
     return lm_inbuffer_alloc(&s->in, inChannels, outChannels, maxFrames);
@@ -204,6 +207,10 @@ void lm_tune_process(LMTuneStage *s, const AudioBufferList *in, AudioBufferList 
     const float sr = (float)s->sampleRate;
     const float coef = retune <= 0.5f ? 1.0f : 1.0f - expf(-1.0f / (retune * 0.001f * sr));
     const float wetStep = 1.0f / (0.010f * sr);
+    const float mixTarget = fminf(1.0f, fmaxf(0.0f, lm_load_f(&s->mix)));
+    const float mixCoef = 1.0f - expf(-1.0f / (0.010f * sr));   // ~10 ms one-pole
+    const float drySlew = 0.002f;                                // samples/sample ≈ ±3.5 cents transient
+    const float dryMax = (float)(LM_TUNE_LINE - 8);
     const float *x = (const float *)in->mBuffers[0].mData;
     float *y0 = (float *)out->mBuffers[0].mData;
     const unsigned lm = LM_TUNE_LINE - 1;
@@ -219,6 +226,7 @@ void lm_tune_process(LMTuneStage *s, const AudioBufferList *in, AudioBufferList 
         lm_store_f(&s->targetMidi, -1.0f);
         lm_store_f(&s->correctionCents, 0.0f);
         lm_store_f(&s->latencySeconds, 0.0f);
+        s->dryDelay = s->d;
         return;
     }
 
@@ -246,15 +254,17 @@ void lm_tune_process(LMTuneStage *s, const AudioBufferList *in, AudioBufferList 
 
         // Move the read tap(s): r > 1 reads faster (higher pitch, delay shrinks).
         s->d -= (r - 1.0f);
-        float wetSample;
+        float wetSample, wetDelay;
         if (s->xfade >= 0.0f) {
             s->dOther -= (r - 1.0f);
             float p = s->xfade;
             wetSample = (1.0f - p) * tap(s, s->d) + p * tap(s, s->dOther);
+            wetDelay = (1.0f - p) * s->d + p * s->dOther;
             s->xfade += 1.0f / s->xLen;
             if (s->xfade >= 1.0f) { s->d = s->dOther; s->xfade = -1.0f; }
         } else {
             wetSample = tap(s, s->d);
+            wetDelay = s->d;
             if (s->d < s->dMin || s->d > s->dMin + s->L) {
                 // Jump by whole periods so the other tap is in phase; crossfade over ≤ 5 ms.
                 s->L = jump_size(s);
@@ -265,12 +275,29 @@ void lm_tune_process(LMTuneStage *s, const AudioBufferList *in, AudioBufferList 
                 s->xfade = 0.0f;
             }
         }
+
+        // Dry/wet mix: the dry voice is read from the same line with a delay that tracks the wet tap's
+        // actual (crossfaded) delay, slew-limited so the dry path never pitch-glitches on a jump. When
+        // the voice is in tune (r = 1) dry converges onto the wet tap → identical, no comb filter; while
+        // correcting, the pitches differ anyway (intended doubling). Uses the same w as the wet tap(s).
+        s->mixSmoothed += (mixTarget - s->mixSmoothed) * mixCoef;
+        float dd = wetDelay - s->dryDelay;
+        if (dd > drySlew) dd = drySlew;
+        else if (dd < -drySlew) dd = -drySlew;
+        s->dryDelay += dd;
+        if (s->dryDelay < s->dMin) s->dryDelay = s->dMin;
+        if (s->dryDelay > dryMax) s->dryDelay = dryMax;
+        float mixed = wetSample;
+        if (s->mixSmoothed < 0.9999f) {
+            float drySample = tap(s, s->dryDelay);
+            mixed = drySample + (wetSample - drySample) * s->mixSmoothed;
+        }
         s->w++;
 
         // Enable/disable crossfade between the dry (undelayed) and tuned signal.
         if (enabled && s->wet < 1.0f) s->wet = fminf(1.0f, s->wet + wetStep);
         else if (!enabled && s->wet > 0.0f) s->wet = fmaxf(0.0f, s->wet - wetStep);
-        y0[i] = xi + (wetSample - xi) * s->wet;
+        y0[i] = xi + (mixed - xi) * s->wet;
     }
     for (uint32_t c = 1; c < outCh; c++) {
         float *dst = (float *)out->mBuffers[c].mData;
@@ -280,12 +307,14 @@ void lm_tune_process(LMTuneStage *s, const AudioBufferList *in, AudioBufferList 
     lm_store_f(&s->latencySeconds, (s->dMin + 0.5f * s->L) / sr);
 }
 
-void lm_tune_set(LMTuneStage *s, bool enabled, int32_t key, int32_t scaleMask, float retuneMs, float amount, bool hard) {
+void lm_tune_set(LMTuneStage *s, bool enabled, int32_t key, int32_t scaleMask, float retuneMs, float amount, float mix,
+                 bool hard) {
     lm_store_i32(&s->hard, hard ? 1 : 0);
     lm_store_i32(&s->key, ((key % 12) + 12) % 12);
     lm_store_i32(&s->scaleMask, scaleMask & 0xFFF);
     lm_store_f(&s->retuneMs, retuneMs);
     lm_store_f(&s->amount, amount);
+    lm_store_f(&s->mix, mix != mix ? 1.0f : fminf(1.0f, fmaxf(0.0f, mix)));
     lm_store_i32(&s->enabled, enabled ? 1 : 0);
 }
 

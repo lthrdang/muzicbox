@@ -17,10 +17,17 @@ import Testing
         let input: AVAudioPCMBuffer
         let output: AVAudioPCMBuffer
         var phase = 0.0
+        let params: (enabled: Bool, key: Int32, mask: Int32, retuneMs: Float, amount: Float, hard: Bool)
+        /// Input of the last second of the most recent `run` (aligned with its returned output).
+        var inputTail: [Float] = []
+        /// `dryDelay` after each block of the last second of the most recent `run`.
+        var dryDelayTail: [Float] = []
+        /// `mix: nil` leaves the kernel's default (set by `lm_tune_init`) untouched.
         init(key: Int32 = 0, mask: Int32 = 0xFFF, retuneMs: Float = 0, amount: Float = 1, enabled: Bool = true,
-             hard: Bool = false) {
+             hard: Bool = false, mix: Float? = nil) {
             lm_tune_init(s)
-            lm_tune_set(s, enabled, key, mask, retuneMs, amount, hard)
+            params = (enabled, key, mask, retuneMs, amount, hard)
+            lm_tune_set(s, enabled, key, mask, retuneMs, amount, mix ?? s.pointee.mix, hard)
             _ = lm_tune_allocate(s, 2, 2, 4096, AutotuneTests.rate)
             let f = AVAudioFormat(standardFormatWithSampleRate: AutotuneTests.rate, channels: 2)!
             input = AVAudioPCMBuffer(pcmFormat: f, frameCapacity: AVAudioFrameCount(block))!
@@ -29,6 +36,10 @@ import Testing
             output.frameLength = AVAudioFrameCount(block)
         }
         deinit { lm_tune_deallocate(s); s.deallocate() }
+
+        func setMix(_ mix: Float) {
+            lm_tune_set(s, params.enabled, params.key, params.mask, params.retuneMs, params.amount, mix, params.hard)
+        }
 
         var noiseState: UInt64 = 99
         func noise() -> Float {
@@ -40,6 +51,8 @@ import Testing
         /// `noise` adds breathiness; `level` scales the tone (0 = silence).
         func run(hz: Double, seconds: Double, vibrato: Double = 0, noise noiseLevel: Float = 0, level: Double = 0.2) -> [Float] {
             var tail: [Float] = []
+            inputTail = []
+            dryDelayTail = []
             let blocks = Int(seconds * AutotuneTests.rate) / block
             var t = 0.0
             for b in 0..<blocks {
@@ -56,6 +69,8 @@ import Testing
                 lm_tune_process(s, input.audioBufferList, output.mutableAudioBufferList, UInt32(block))
                 if b >= blocks - Int(AutotuneTests.rate) / block {
                     tail += UnsafeBufferPointer(start: output.floatChannelData![0], count: block)
+                    inputTail += UnsafeBufferPointer(start: input.floatChannelData![0], count: block)
+                    dryDelayTail.append(s.pointee.dryDelay)
                 }
             }
             return tail
@@ -190,6 +205,83 @@ import Testing
         for i in 1..<out.count { maxStep = max(maxStep, abs(out[i] - out[i - 1])) }
         // Input max step for this tone ≈ 0.2·Σ(2πfh/sr) ≈ 0.03; allow 3×.
         #expect(maxStep < 0.1, "max sample step \(maxStep)")
+    }
+
+    // MARK: Mix (dry/wet)
+
+    @Test func mixOneIsSampleIdenticalToDefault() {
+        let sung = Self.midiHz(57 - 0.4)
+        let a = Rig(mask: Self.chromatic, retuneMs: 0).run(hz: sung, seconds: 1.5)
+        let b = Rig(mask: Self.chromatic, retuneMs: 0, mix: 1.0).run(hz: sung, seconds: 1.5)
+        #expect(a == b)
+    }
+
+    @Test func mixZeroIsTimeAlignedDryVoice() {
+        // 452 Hz is ~+47 cents off A4 (440): with mix 1 it would be pulled to a semitone.
+        let sung = 452.0
+        let rig = Rig(mask: Self.chromatic, retuneMs: 0, amount: 1, mix: 0)
+        // A little noise makes the cross-correlation peak unique (a pure periodic tone repeats every period).
+        let out = rig.run(hz: sung, seconds: 2, noise: 0.03)
+        let inp = rig.inputTail
+        #expect(abs(lm_tune_correction_cents(rig.s)) > 20, "the tuner itself is still correcting")
+        let c = Self.cents(Self.roughPitch(of: out), Self.roughPitch(of: inp))
+        #expect(abs(c) < 5, "mix 0 must keep the input pitch, off by \(c)¢")
+
+        // Dry follows the wet tap's actual delay (slew-limited). While correcting, the wet delay is a
+        // sawtooth across [dMin, dMin + L] and dry wanders slowly inside it, so the lag is compared
+        // with the mean dryDelay over the correlated output window.
+        let n = 24_000, start = 1000
+        let reported = Double(lm_tune_latency(rig.s)) * Self.rate
+        let b0 = (start + Int(reported)) / rig.block, b1 = (start + n + Int(reported)) / rig.block
+        let meanDry = rig.dryDelayTail[b0..<b1].reduce(0.0) { $0 + Double($1) } / Double(b1 - b0)
+        let expectedLag = Int(meanDry.rounded())
+        // The latency readout still describes the average shifter delay (centre of the tap window),
+        // and dry stays within that window.
+        #expect(abs(reported - Double(rig.s.pointee.dMin + 0.5 * rig.s.pointee.L)) < 0.5)
+        #expect(abs(meanDry - reported) <= Double(rig.s.pointee.L) / 2 + 1, "mean dry \(meanDry) vs latency \(reported)")
+        var bestLag = 0
+        var best = -Double.infinity
+        for lag in 0..<600 {
+            var acc = 0.0
+            for i in 0..<n { acc += Double(out[i + lag + start]) * Double(inp[i + start]) }
+            if acc > best { best = acc; bestLag = lag }
+        }
+        #expect(abs(bestLag - expectedLag) <= 2, "lag \(bestLag) vs mean dryDelay \(meanDry) samples (latency \(reported))")
+    }
+
+    @Test func mixHalfNoCombAfterRetune() {
+        // A detuned note makes the wet tap drift and jump; then an in-tune note (r = 1) freezes it
+        // wherever it ended up. Dry must sit on the same delay, or mix 0.5 comb-filters / cancels.
+        let rig = Rig(mask: Self.chromatic, retuneMs: 0, amount: 1, mix: 0.5)
+        _ = rig.run(hz: 452, seconds: 1.0)
+        let out = rig.run(hz: 440, seconds: 1.5)
+        let inp = rig.inputTail
+        func rms(_ x: ArraySlice<Float>) -> Double { sqrt(x.reduce(0) { $0 + Double($1) * Double($1) } / Double(x.count)) }
+        let half = out.count / 2
+        let ratio = rms(out[half...]) / rms(inp[half...])
+        #expect(ratio >= 0.95, "RMS out/in \(ratio), wet d \(rig.s.pointee.d), dry \(rig.s.pointee.dryDelay)")
+    }
+
+    @Test func mixSweepHasNoClicks() {
+        let rig = Rig(mask: Self.chromatic, retuneMs: 0, mix: 0.5)
+        let sung = Self.midiHz(57 - 0.45)
+        var out = rig.run(hz: sung, seconds: 1)
+        rig.setMix(0)
+        out += rig.run(hz: sung, seconds: 0.05)
+        for k in 0...20 {
+            rig.setMix(Float(k) / 20)
+            out += rig.run(hz: sung, seconds: 0.02)
+        }
+        out += rig.run(hz: sung, seconds: 0.3)
+        var maxStep: Float = 0
+        for i in 1..<out.count { maxStep = max(maxStep, abs(out[i] - out[i - 1])) }
+        #expect(maxStep < 0.1, "max sample step \(maxStep)")
+    }
+
+    @Test func presetWithoutMixDecodesTo100() throws {
+        let json = #"{"autotune": {"enabled": true, "amountPercent": 60, "retuneMs": 20}}"#
+        let s = try ChainSettings.decodeLenient(from: Data(json.utf8))
+        #expect(s.autotune.enabled && s.autotune.amountPercent == 60 && s.autotune.mixPercent == 100)
     }
 
     @Test func snapHysteresis() {

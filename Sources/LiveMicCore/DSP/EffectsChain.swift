@@ -100,7 +100,8 @@ final class EffectsChain {
         }
 
         let t = s.autotune
-        lm_tune_set(tuneKernel, t.enabled, Int32(t.key), t.scale.mask, t.retuneMs, t.amountPercent / 100, t.hardTune)
+        lm_tune_set(tuneKernel, t.enabled, Int32(t.key), t.scale.mask, t.retuneMs, t.amountPercent / 100, t.mixPercent / 100,
+                    t.hardTune)
 
         Self.configure(eq, s.eq)
 

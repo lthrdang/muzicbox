@@ -381,6 +381,7 @@ typedef struct {
     int32_t scaleMask;      // bit i = semitone i above the key is allowed
     float retuneMs;         // 0 = instant ("robot"), larger = more natural
     float amount;           // 0…1 of the correction applied
+    float mix;              // 0…1 dry/wet: 1 = fully tuned (default), 0 = time-aligned dry only
     int32_t hard;           // Hard tune (rap): looser voicing, hold across consonants, instant retune
     // Readouts (audio → UI)
     float detectedHz;       // 0 when unvoiced
@@ -408,6 +409,8 @@ typedef struct {
     uint32_t w;
     float d, dOther, L, xfade, xLen, dMin;
     float wet;              // 0…1 enable crossfade
+    float mixSmoothed;      // one-pole smoothed `mix` (~10 ms)
+    float dryDelay;         // dry tap delay, slew-limited toward the wet tap's actual (crossfaded) delay
 } LMTuneStage;
 
 void lm_tune_init(LMTuneStage *s);
@@ -416,7 +419,8 @@ void lm_tune_deallocate(LMTuneStage *s);
 AudioBufferList *lm_tune_prepare(LMTuneStage *s, uint32_t frames);
 void lm_tune_process(LMTuneStage *s, const AudioBufferList *in, AudioBufferList *out, uint32_t frames);
 
-void lm_tune_set(LMTuneStage *s, bool enabled, int32_t key, int32_t scaleMask, float retuneMs, float amount, bool hard);
+void lm_tune_set(LMTuneStage *s, bool enabled, int32_t key, int32_t scaleMask, float retuneMs, float amount, float mix,
+                 bool hard);
 float lm_tune_detected_hz(const LMTuneStage *s);
 float lm_tune_target_midi(const LMTuneStage *s);
 float lm_tune_correction_cents(const LMTuneStage *s);
