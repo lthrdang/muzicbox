@@ -98,8 +98,14 @@ button{font:inherit;color:inherit;border:0;cursor:pointer;touch-action:manipulat
 
 /* knobs */
 .knobs{display:flex;justify-content:space-around;gap:2px;flex-wrap:wrap}
-.knob{display:flex;flex-direction:column;align-items:center;width:var(--w,44px);touch-action:none;cursor:ns-resize}
-.knob svg{width:var(--w,44px);height:var(--w,44px);overflow:visible}
+.knob{display:flex;flex-direction:column;align-items:center;width:calc(var(--w,44px) * var(--ks,1));touch-action:none;cursor:ns-resize}
+.knob svg{width:calc(var(--w,44px) * var(--ks,1));height:calc(var(--w,44px) * var(--ks,1));overflow:visible}
+/* Phones: bigger knobs (fingers, not a mouse). */
+.narrow .knob{--ks:1.4}
+.narrow .knob .kl{font-size:9px}.narrow .knob .kv{font-size:10px}
+.narrow .pknobs .knob{--ks:1.45}
+.narrow .strip.ap .knobs[style*="nowrap"] .knob{--ks:1.3}
+@media (max-height:500px) and (orientation:landscape){.knob{--ks:1.25}}
 .knob .kl{font-size:8px;font-weight:800;color:var(--lab);letter-spacing:.5px;margin-top:1px;white-space:nowrap}
 .knob .kv{font:600 9px var(--mono);color:var(--val);white-space:nowrap}
 .knob.drag .kv{color:var(--c)}

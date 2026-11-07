@@ -64,6 +64,12 @@ final class AppModel {
         engine.onSubChange = { s in
             if let d = try? JSONEncoder().encode(s) { UserDefaults.standard.set(d, forKey: AppModel.subKey) }
         }
+        // Safe start: every channel and every output begins muted (MUTE ALL is already on by default).
+        // Unmute deliberately, one by one, once the levels are set.
+        engine.channelMuted = true
+        engine.appMuted = true
+        engine.mainOutMuted = true
+        engine.sub.muted = true
         refreshAudioApps()
         if let key = UserDefaults.standard.string(forKey: Self.appSourceKey) {
             var src = AppInputSource.from(key: key, apps: audioApps)

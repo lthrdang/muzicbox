@@ -100,6 +100,8 @@ Trộn nhạc nền / video (Spotify, YouTube trên Chrome/Safari, Apple Music�
 
 ## Mute đầu ra
 
+- **Khi mở app, tất cả đều MUTE**: MUTE ALL, CH 1, CH 2, MAIN OUT và SUB OUT. Bỏ mute từng cái sau khi đã đặt mức.
+
 - **MUTE ALL** (Space): tắt tất cả (loa chính + sub). **PANIC** (Esc): như MUTE ALL, ngay lập tức.
 - **MAIN OUT**: chỉ tắt loa chính (sub vẫn chạy). **SUB OUT**: chỉ tắt sub (loa chính vẫn chạy). Đều có ramp 5–10 ms, không lách tách.
 
