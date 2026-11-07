@@ -112,6 +112,7 @@ public final class AudioEngineManager {
         didSet {
             if let k = inputUnit?.kernel { lm_input_set_gain_db(k, settings.inputGainDb) }
             effects?.apply(settings)
+            pushApp()
             // Switching compressor type / limiter attack changes the chain's look-ahead.
             if let fx = effects, var info = session {
                 let frames = UInt32((fx.latency * info.sampleRate).rounded())
@@ -127,6 +128,18 @@ public final class AudioEngineManager {
         didSet { effects?.setFader(channelFaderDb, muted: channelMuted) }
     }
     public static let faderRange: ClosedRange<Float> = -90...10
+
+    // MARK: CH 2 — app audio (process tap)
+
+    /// Which app(s) CH 2 listens to. Changing it while running restarts the engine (~1 s gap).
+    public var appSource: AppInputSource = .off
+    public var appFaderDb: Float = 0 { didSet { pushApp() } }
+    public var appMuted = false { didSet { pushApp() } }
+    public private(set) var appMeter = MeterReading.silent
+    /// Why CH 2 isn't delivering audio (tap failed, permission…), nil when fine or off.
+    public private(set) var appStatus: String?
+    /// CH 2 is part of the running graph.
+    public private(set) var appActive = false
     public var inputChannelMode: InputChannelMode = .left {
         didSet { if let k = inputUnit?.kernel { lm_input_set_channel_mode(k, inputChannelMode.rawValue) } }
     }
@@ -164,6 +177,10 @@ public final class AudioEngineManager {
     private var aggregate: AggregateDevice?
     private var inputUnit: InputStageUnit?
     private var outputUnit: OutputStageUnit?
+    private var appUnit: AppSourceUnit?
+    private var appEQ: AVAudioUnitEQ?
+    private var tap: ProcessTap?
+    private var appHold = PeakHold()
     private var ioDevice = AudioDeviceID(kAudioObjectUnknown)
     private var activeInputUID: String?
     private var activeOutputUID: String?
@@ -259,12 +276,33 @@ public final class AudioEngineManager {
             // 1. Unify the sample rate at 48 kHz when both devices support it.
             await unifySampleRate(input: input, output: output)
 
-            // 2. One clock domain: same device directly, otherwise a private aggregate.
-            if input.id == output.id {
+            // 2a. CH 2: a process tap for the chosen app(s). A failure only disables CH 2.
+            appStatus = nil
+            if appSource != .off {
+                // Right after an aggregate is torn down (restart), the HAL can refuse a new tap for a
+                // moment (returns noErr but no object) — retry briefly.
+                for attempt in 0..<15 {
+                    do {
+                        tap = try ProcessTap.create(appSource)
+                        record("CH 2: tap [\(tap!.id)] cho \(appSource.label)" + (attempt > 0 ? " (lần thử \(attempt + 1))" : ""))
+                        appStatus = nil
+                        break
+                    } catch {
+                        appStatus = error.localizedDescription
+                        try? await Task.sleep(for: .milliseconds(100))
+                    }
+                }
+                if let s = appStatus { record("CH 2: \(s)") }
+                guard myGeneration == generation else { tap?.destroy(); tap = nil; return }
+            }
+
+            // 2b. One clock domain: same device directly, otherwise a private aggregate
+            //     (always one when CH 2 has a tap: the tap joins the aggregate).
+            if input.id == output.id && tap == nil {
                 ioDevice = input.id
                 record("Input và output cùng thiết bị → dùng trực tiếp")
             } else {
-                let agg = try AggregateDevice.create(inputUID: input.uid, outputUID: output.uid)
+                let agg = try AggregateDevice.create(inputUID: input.uid, outputUID: output.uid, tapUID: tap?.uid)
                 aggregate = agg
                 try await agg.waitUntilReady()
                 ioDevice = agg.id
@@ -280,12 +318,26 @@ public final class AudioEngineManager {
 
             // 4. Hardware I/O on our device. In an aggregate the output device is the first sub-device,
             //    so its input channels (if any) come first; the mic's channels follow.
-            let micOffset = aggregate != nil ? UInt32(output.inputChannels) : 0
+            let micOffset = aggregate != nil && input.id != output.id ? UInt32(output.inputChannels) : 0
             let micChannels = UInt32(min(2, max(1, input.inputChannels)))
-            let hardware = try HardwareIO(device: ioDevice, micOffset: micOffset, micChannels: micChannels)
+            // The tap's (stereo) channels come after every sub-device input.
+            let totalIn = UInt32(CA.channelCount(ioDevice, scope: kAudioObjectPropertyScopeInput))
+            var appOffset: UInt32 = 0, appChannels: UInt32 = 0
+            if tap != nil {
+                if totalIn >= micOffset + micChannels + 2 {
+                    appOffset = totalIn - 2
+                    appChannels = 2
+                } else {
+                    appStatus = "Tap app không xuất hiện trong thiết bị (\(totalIn) kênh vào)."
+                    record("CH 2: \(appStatus!)")
+                }
+            }
+            let hardware = try HardwareIO(device: ioDevice, micOffset: micOffset, micChannels: micChannels,
+                                          appOffset: appOffset, appChannels: appChannels)
             self.hardware = hardware
             let rate = hardware.sampleRate
-            record("I/O: device \(ioDevice), \(hardware.deviceInputChannels) in / \(hardware.deviceOutputChannels) out @ \(Int(rate)) Hz, mic = kênh \(micOffset + 1)–\(micOffset + micChannels)")
+            record("I/O: device \(ioDevice), \(hardware.deviceInputChannels) in / \(hardware.deviceOutputChannels) out @ \(Int(rate)) Hz, mic = kênh \(micOffset + 1)–\(micOffset + micChannels)"
+                   + (appChannels > 0 ? ", app = kênh \(appOffset + 1)–\(appOffset + appChannels)" : ""))
 
             // 5. AVAudioEngine in manual-rendering realtime mode, driven by the AUHAL callback.
             let stereo = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2)!
@@ -303,20 +355,41 @@ public final class AudioEngineManager {
                 throw Failure("Không nạp được DSP stage nội bộ.")
             }
             let fx = try await EffectsChain.make()
+            var appAV: AVAudioUnit?
+            if appChannels > 0 {
+                appAV = try await AVAudioUnit.instantiate(with: StageUnits.appDescription, options: [])
+            }
             guard myGeneration == generation else { return }
             inputUnit = inStage
             outputUnit = outStage
             effects = fx
+            if let appAV, let unit = appAV.auAudioUnit as? AppSourceUnit {
+                appUnit = unit
+                appEQ = EffectsChain.makeEQ()
+                lm_app_set_source(unit.kernel, hardware.appView)
+            }
             pushParameters()
 
-            // mic → input stage → HPF/gate → EQ → comp → delay → reverb → limiter → output stage → mixer
-            // (HPF/gate → feedback suppressor → EQ → …, see EffectsChain.nodes)
-            let chain: [AVAudioNode] = [inAV] + fx.nodes + [outAV]
-            chain.forEach(engine.attach)
+            // CH 1: mic → input stage → HPF/gate/pre comp → feedback → tune → EQ → comp (+ fader) → delay → reverb ┐
+            // CH 2: app tap → trim/fader → EQ ──────────────────────────────────────────────────────────────── bus ┘
+            // bus → limiter → output stage (master/mute) → speakers
+            let bus = AVAudioMixerNode()
+            let chain: [AVAudioNode] = [inAV] + fx.channelNodes
+            (chain + [bus, fx.limiter, outAV]).forEach(engine.attach)
             engine.connect(engine.inputNode, to: inAV, format: micFormat)
             for (from, to) in zip(chain, chain.dropFirst()) {
                 engine.connect(from, to: to, format: stereo)
             }
+            engine.connect(chain.last!, to: bus, fromBus: 0, toBus: 0, format: stereo)
+            if let appAV, let appEQ {
+                engine.attach(appAV)
+                engine.attach(appEQ)
+                engine.connect(appAV, to: appEQ, format: stereo)
+                engine.connect(appEQ, to: bus, fromBus: 0, toBus: 1, format: stereo)
+                appActive = true
+            }
+            engine.connect(bus, to: fx.limiter, format: stereo)
+            engine.connect(fx.limiter, to: outAV, format: stereo)
             engine.connect(outAV, to: engine.mainMixerNode, format: stereo)
             engine.mainMixerNode.outputVolume = 1
 
@@ -364,10 +437,16 @@ public final class AudioEngineManager {
         inputUnit = nil
         outputUnit = nil
         effects = nil
+        appUnit = nil
+        appEQ = nil
+        appActive = false
+        appMeter = .silent
         dynamics = .idle
         feedback = .empty
         aggregate?.destroy()
         aggregate = nil
+        tap?.destroy()   // after the aggregate that contains it
+        tap = nil
         ioDevice = AudioDeviceID(kAudioObjectUnknown)
         activeInputUID = nil
         activeOutputUID = nil
@@ -377,7 +456,27 @@ public final class AudioEngineManager {
         outputMeter = .silent
     }
 
+    private func pushApp() {
+        if let k = appUnit?.kernel { lm_app_set(k, settings.appChannel.trimDb, appFaderDb, appMuted) }
+        if let e = appEQ { EffectsChain.configure(e, settings.appChannel.eq) }
+    }
+
+    /// Changes CH 2's source; restarts a running engine so the tap is rebuilt.
+    public func setAppSource(_ source: AppInputSource) async {
+        guard source != appSource else { return }
+        appSource = source
+        record("CH 2 nguồn: \(source.label)")
+        if runState == .running || runState == .starting {
+            restartTask?.cancel()
+            teardown()
+            await startEngine()
+        } else {
+            appStatus = nil
+        }
+    }
+
     private func pushParameters() {
+        pushApp()
         effects?.apply(settings)
         effects?.setFader(channelFaderDb, muted: channelMuted)
         if let k = inputUnit?.kernel {
@@ -466,8 +565,13 @@ public final class AudioEngineManager {
         ]
         for (selector, label) in watched {
             var a = CA.address(selector, kAudioObjectPropertyScopeWildcard)
+            let device = ioDevice
             let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-                MainActor.assumeIsolated { self?.configurationChanged(label) }
+                // A notification can arrive after a restart replaced the device: only act on our current one.
+                MainActor.assumeIsolated {
+                    guard let self, self.ioDevice == device else { return }
+                    self.configurationChanged(label)
+                }
             }
             if AudioObjectAddPropertyListenerBlock(ioDevice, &a, DispatchQueue.main, listener) == noErr {
                 deviceListeners.append((a, listener))
@@ -602,6 +706,9 @@ public final class AudioEngineManager {
         if let k = outputUnit?.kernel {
             outputMeter = outputHold.update(MeterReading(peak: lm_output_peak(k), rms: lm_output_rms(k)),
                                             clips: lm_output_clips(k), now: now)
+        }
+        if let k = appUnit?.kernel {
+            appMeter = appHold.update(MeterReading(peak: lm_app_peak(k), rms: lm_app_rms(k)), clips: lm_app_clips(k), now: now)
         }
         if let fx = effects {
             let d = fx.readout()

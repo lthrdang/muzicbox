@@ -28,6 +28,8 @@ static void free_capture(LMIO *io) {
     memset(&io->engineOut, 0, sizeof(io->engineOut));
     free(io->micView);
     io->micView = NULL;
+    free(io->appView);
+    io->appView = NULL;
 }
 
 static bool alloc_buffer(LMInBuffer *b, uint32_t channels, uint32_t capacity) {
@@ -43,19 +45,23 @@ static bool alloc_buffer(LMInBuffer *b, uint32_t channels, uint32_t capacity) {
 }
 
 bool lm_io_allocate(LMIO *io, uint32_t deviceInputChannels, uint32_t micOffset, uint32_t micChannels,
-                    uint32_t maxFrames, double sampleRate) {
+                    uint32_t appOffset, uint32_t appChannels, uint32_t maxFrames, double sampleRate) {
     free_capture(io);
     if (deviceInputChannels == 0 || deviceInputChannels > LM_MAX_CHANNELS || micChannels == 0 || micChannels > 2 ||
-        micOffset + micChannels > deviceInputChannels || maxFrames == 0) {
+        micOffset + micChannels > deviceInputChannels || maxFrames == 0 || appChannels > 2 ||
+        (appChannels > 0 && appOffset + appChannels > deviceInputChannels)) {
         return false;
     }
+    io->appOffset = appOffset;
+    io->appChannels = appChannels;
     io->sampleRate = sampleRate > 0 ? sampleRate : 48000.0;
     io->micOffset = micOffset;
     io->micChannels = micChannels;
     io->hasExpected = 0;
     bool ok = alloc_buffer(&io->capture, deviceInputChannels, maxFrames) && alloc_buffer(&io->engineOut, 2, maxFrames);
     io->micView = (AudioBufferList *)calloc(1, offsetof(AudioBufferList, mBuffers) + sizeof(AudioBuffer) * micChannels);
-    if (!ok || !io->micView) {
+    io->appView = (AudioBufferList *)calloc(1, offsetof(AudioBufferList, mBuffers) + sizeof(AudioBuffer) * 2);
+    if (!ok || !io->micView || !io->appView) {
         free_capture(io);
         return false;
     }
@@ -105,6 +111,10 @@ OSStatus lm_io_render(void *refCon, AudioUnitRenderActionFlags *flags, const Aud
     for (uint32_t c = 0; c < io->micChannels; c++) {
         io->micView->mBuffers[c] = capture->mBuffers[io->micOffset + c];
     }
+    if (io->appView) {
+        for (uint32_t c = 0; c < io->appChannels; c++) io->appView->mBuffers[c] = capture->mBuffers[io->appOffset + c];
+        io->appView->mNumberBuffers = io->appChannels;
+    }
 
     // 2. Run the AVAudioEngine graph (it pulls micView through the input block).
     __unsafe_unretained AVAudioEngineManualRenderingBlock render = (__bridge AVAudioEngineManualRenderingBlock)blockPtr;
@@ -134,6 +144,8 @@ OSStatus lm_io_render(void *refCon, AudioUnitRenderActionFlags *flags, const Aud
 }
 
 AURenderCallback lm_io_render_callback(void) { return lm_io_render; }
+
+const AudioBufferList *lm_io_app_view(const LMIO *io) { return io->appView; }
 
 uint64_t lm_io_cycles(const LMIO *io) { return lm_load_u64(&io->cycles); }
 uint64_t lm_io_discontinuities(const LMIO *io) { return lm_load_u64(&io->discontinuities); }

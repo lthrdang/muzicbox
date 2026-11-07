@@ -14,6 +14,10 @@ typedef struct {
     AudioBufferList *micView;
     uint32_t micOffset;        // first mic channel within the device's inputs
     uint32_t micChannels;      // channels exposed to the engine (1 or 2)
+    // App audio (process tap) channels inside the same capture; read by the app-channel stage.
+    AudioBufferList *appView;  // always allocated (2 buffers); mNumberBuffers = 0 when there is no tap
+    uint32_t appOffset;
+    uint32_t appChannels;      // 0 = no app input
 
     // Engine output (stereo) before it is copied to the device's output channels.
     LMInBuffer engineOut;
@@ -36,7 +40,9 @@ typedef struct {
 
 void lm_io_init(LMIO *io);
 bool lm_io_allocate(LMIO *io, uint32_t deviceInputChannels, uint32_t micOffset, uint32_t micChannels,
-                    uint32_t maxFrames, double sampleRate);
+                    uint32_t appOffset, uint32_t appChannels, uint32_t maxFrames, double sampleRate);
+/// Stable pointer (valid while allocated) for lm_app_set_source.
+const AudioBufferList *lm_io_app_view(const LMIO *io);
 void lm_io_deallocate(LMIO *io);
 
 /// The AURenderCallback installed on the AUHAL's output element. refCon = LMIO *.

@@ -8,7 +8,8 @@ import Foundation
 //   POST /api/cmd          → header `X-PIN`, JSON body with any of:
 //        {"settings": {…partial ChainSettings…}, "masterDb": −60…0, "muted": bool,
 //         "channelDb": −90…10, "channelMuted": bool, "preset": "name",
-//         "action": "panic" | "start" | "stop" | "learn" | "stopLearn" | "resetNotches"}
+//         "action": "panic" | "start" | "stop" | "learn" | "stopLearn" | "resetNotches",
+//         "appSource": "off" | "all" | "bundle:<id>", "appDb": −90…10, "appMuted": bool}
 
 /// Full state pushed to remotes whenever it changes.
 public struct RemoteState: Codable, Equatable, Sendable {
@@ -26,6 +27,19 @@ public struct RemoteState: Codable, Equatable, Sendable {
     public var presets: [String]
     public var modified: Bool
     public var settings: ChainSettings
+    /// CH 2 (app audio).
+    public var app = App()
+    public struct App: Codable, Equatable, Sendable {
+        public var source = "off"
+        public var label = "Tắt"
+        public var faderDb: Float = 0
+        public var muted = false
+        public var active = false
+        public var status: String?
+        /// [key, label, "1" if playing]
+        public var choices: [[String]] = []
+        public init() {}
+    }
     /// Static lists for the page's pickers: [id, label].
     public var reverbPresets: [[String]] = ReverbPreset.allCases.map { [$0.rawValue, $0.label] }
     public var scales: [[String]] = TuneScale.allCases.map { [$0.rawValue, $0.label] }
@@ -64,6 +78,9 @@ public struct RemoteCommand: Equatable {
     public var channelMuted: Bool?
     public var preset: String?
     public var action: String?
+    public var appSource: String?
+    public var appDb: Float?
+    public var appMuted: Bool?
 
     public static let actions: Set<String> = ["panic", "start", "stop", "learn", "stopLearn", "resetNotches"]
     public static let masterRange: ClosedRange<Float> = -60...0
@@ -73,6 +90,7 @@ public struct RemoteCommand: Equatable {
     public static func == (a: RemoteCommand, b: RemoteCommand) -> Bool {
         a.masterDb == b.masterDb && a.muted == b.muted && a.channelDb == b.channelDb
             && a.channelMuted == b.channelMuted && a.preset == b.preset && a.action == b.action
+            && a.appSource == b.appSource && a.appDb == b.appDb && a.appMuted == b.appMuted
             && (a.settingsPatch.map { NSDictionary(dictionary: $0) } == b.settingsPatch.map { NSDictionary(dictionary: $0) })
     }
 
@@ -102,6 +120,12 @@ public struct RemoteCommand: Equatable {
         }
         c.masterDb = try float("masterDb").map { min(masterRange.upperBound, max(masterRange.lowerBound, $0)) }
         c.channelDb = try float("channelDb").map { min(channelRange.upperBound, max(channelRange.lowerBound, $0)) }
+        c.appDb = try float("appDb").map { min(channelRange.upperBound, max(channelRange.lowerBound, $0)) }
+        c.appMuted = try bool("appMuted")
+        if let v = obj["appSource"] {
+            guard let s = v as? String, s == "off" || s == "all" || s.hasPrefix("bundle:") else { throw Invalid(description: "bad appSource") }
+            c.appSource = s
+        }
         c.muted = try bool("muted")
         c.channelMuted = try bool("channelMuted")
         if let v = obj["preset"] {
@@ -160,6 +184,14 @@ extension ChainSettings {
         c(&s.delay.lowPassCutoff, 1000...15000)
         c(&s.delay.mixPercent, 0...100)
         c(&s.reverb.mixPercent, 0...100)
+        c(&s.appChannel.trimDb, -20...12)
+        c(&s.appChannel.eq.lowGainDb, -12...12)
+        c(&s.appChannel.eq.midGainDb, -12...12)
+        c(&s.appChannel.eq.highGainDb, -12...12)
+        c(&s.appChannel.eq.lowFrequency, 60...500)
+        c(&s.appChannel.eq.midFrequency, 250...8000)
+        c(&s.appChannel.eq.midBandwidth, 0.2...3)
+        c(&s.appChannel.eq.highFrequency, 3000...16000)
         c(&s.limiter.attackMs, 1...30)
         c(&s.limiter.releaseMs, 1...60)
         s.feedback.maxFixedNotches = min(12, max(0, s.feedback.maxFixedNotches))

@@ -122,6 +122,35 @@ float lm_output_cpu_load(const LMOutputStage *s);
 float lm_output_cpu_peak(const LMOutputStage *s);
 uint64_t lm_output_over_budget(const LMOutputStage *s);
 
+// MARK: - App channel: audio of other apps (Core Audio process tap) → trim → fader/mute → meter
+//
+// A generator: it has no engine input. Each cycle it reads the tap's channels straight from the
+// hardware capture of the same IO cycle (`source`, owned by LMIO), so no extra buffering or latency.
+
+typedef struct {
+    // Parameters (UI → audio)
+    float trimDb;
+    float faderDb;          // ≤ −90 = −∞
+    int32_t muted;
+    // Audio-thread state
+    const AudioBufferList *source;  // set before the engine starts; NULL = silence
+    double sampleRate;
+    float trim, fader, coef;
+    LMInBuffer out;
+    // Meter (audio → UI): post-trim, pre-fader
+    LMMeter meter;
+} LMAppStage;
+
+void lm_app_init(LMAppStage *s);
+bool lm_app_allocate(LMAppStage *s, uint32_t outChannels, uint32_t maxFrames, double sampleRate);
+void lm_app_deallocate(LMAppStage *s);
+void lm_app_set_source(LMAppStage *s, const AudioBufferList *source);
+void lm_app_process(LMAppStage *s, AudioBufferList *out, uint32_t frames);
+void lm_app_set(LMAppStage *s, float trimDb, float faderDb, bool muted);
+float lm_app_peak(const LMAppStage *s);
+float lm_app_rms(const LMAppStage *s);
+uint64_t lm_app_clips(const LMAppStage *s);
+
 // Hardware I/O (exported through this umbrella header).
 #include "LMIO.h"
 

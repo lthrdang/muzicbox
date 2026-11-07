@@ -36,8 +36,14 @@ enum StageUnits {
         componentManufacturer: manufacturer, componentFlags: 0, componentFlagsMask: 0
     )
 
+    static let appDescription = AudioComponentDescription(
+        componentType: kAudioUnitType_Generator, componentSubType: fourCC("lmap"),
+        componentManufacturer: manufacturer, componentFlags: 0, componentFlagsMask: 0
+    )
+
     /// Registers the subclasses once per process.
     static let register: Void = {
+        AUAudioUnit.registerSubclass(AppSourceUnit.self, as: appDescription, name: "LiveMic: App Channel", version: 1)
         AUAudioUnit.registerSubclass(TuneStageUnit.self, as: tuneDescription, name: "LiveMic: Autotune", version: 1)
         AUAudioUnit.registerSubclass(FeedbackStageUnit.self, as: feedbackDescription, name: "LiveMic: Feedback Suppressor", version: 1)
         AUAudioUnit.registerSubclass(CompStageUnit.self, as: compDescription, name: "LiveMic: Compressor", version: 1)
@@ -337,6 +343,55 @@ public final class TuneStageUnit: StageUnitBase {
             let status = pull(&flags, timestamp, frameCount, 0, input)
             if status != noErr { return status }
             lm_tune_process(kernel, input, outputData, frameCount)
+            return noErr
+        }
+    }
+}
+
+/// CH 2 source: other apps' audio (process tap) read straight from the hardware capture of the same
+/// IO cycle → trim → fader/mute → meter. A generator (no engine input).
+public final class AppSourceUnit: AUAudioUnit {
+    let kernel: UnsafeMutablePointer<LMAppStage>
+    private var outBusArray: AUAudioUnitBusArray!
+    private var inBusArray: AUAudioUnitBusArray!
+
+    public override init(componentDescription: AudioComponentDescription, options: AudioComponentInstantiationOptions = []) throws {
+        kernel = .allocate(capacity: 1)
+        lm_app_init(kernel)
+        try super.init(componentDescription: componentDescription, options: options)
+        let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
+        let outBus = try AUAudioUnitBus(format: format)
+        outBus.maximumChannelCount = 2
+        outBusArray = AUAudioUnitBusArray(audioUnit: self, busType: .output, busses: [outBus])
+        inBusArray = AUAudioUnitBusArray(audioUnit: self, busType: .input, busses: [])
+        maximumFramesToRender = 4096
+    }
+
+    deinit {
+        lm_app_deallocate(kernel)
+        kernel.deallocate()
+    }
+
+    public override var inputBusses: AUAudioUnitBusArray { inBusArray }
+    public override var outputBusses: AUAudioUnitBusArray { outBusArray }
+
+    public override func allocateRenderResources() throws {
+        try super.allocateRenderResources()
+        let f = outputBusses[0].format
+        guard lm_app_allocate(kernel, f.channelCount, maximumFramesToRender, f.sampleRate) else {
+            throw StageUnitBase.allocationError()
+        }
+    }
+
+    public override func deallocateRenderResources() {
+        lm_app_deallocate(kernel)
+        super.deallocateRenderResources()
+    }
+
+    public override var internalRenderBlock: AUInternalRenderBlock {
+        let kernel = self.kernel
+        return { _, _, frameCount, _, outputData, _, _ in
+            lm_app_process(kernel, outputData, frameCount)
             return noErr
         }
     }

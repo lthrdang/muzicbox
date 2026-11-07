@@ -244,3 +244,73 @@ uint64_t lm_output_clips(const LMOutputStage *s) { return lm_load_u64(&s->meter.
 float lm_output_cpu_load(const LMOutputStage *s) { return lm_load_f(&s->cpuLoad); }
 float lm_output_cpu_peak(const LMOutputStage *s) { return lm_load_f(&s->cpuPeak); }
 uint64_t lm_output_over_budget(const LMOutputStage *s) { return lm_load_u64(&s->overBudget); }
+
+// MARK: - App channel
+
+void lm_app_init(LMAppStage *s) {
+    memset(s, 0, sizeof(*s));
+    s->faderDb = 0.0f;
+    s->sampleRate = 48000.0;
+    s->trim = s->fader = 1.0f;
+}
+
+bool lm_app_allocate(LMAppStage *s, uint32_t outChannels, uint32_t maxFrames, double sampleRate) {
+    lm_inbuffer_free(&s->out);
+    s->sampleRate = sampleRate > 0 ? sampleRate : 48000.0;
+    s->coef = smoothing_coef(s->sampleRate, 0.010);
+    s->trim = db_to_lin(lm_load_f(&s->trimDb));
+    float f = lm_load_f(&s->faderDb);
+    s->fader = (lm_load_i32(&s->muted) || f <= -90.0f) ? 0.0f : db_to_lin(f);
+    s->meter.meanSquare = 0;
+    return lm_inbuffer_alloc(&s->out, outChannels, outChannels, maxFrames);
+}
+
+void lm_app_deallocate(LMAppStage *s) { lm_inbuffer_free(&s->out); }
+
+void lm_app_set_source(LMAppStage *s, const AudioBufferList *source) { s->source = source; }
+
+void lm_app_process(LMAppStage *s, AudioBufferList *out, uint32_t frames) {
+    route_output(&s->out, out, frames);
+    uint32_t outCh = out->mNumberBuffers;
+    if (outCh == 0) return;
+    const AudioBufferList *src = s->source;
+    uint32_t srcCh = src ? src->mNumberBuffers : 0;
+
+    const float trimTarget = db_to_lin(lm_load_f(&s->trimDb));
+    const float fdb = lm_load_f(&s->faderDb);
+    const float faderTarget = (lm_load_i32(&s->muted) || fdb <= -90.0f) ? 0.0f : db_to_lin(fdb);
+    const float coef = s->coef;
+    float t = s->trim, f = s->fader, peak = 0.0f, sumSq = 0.0f;
+    uint32_t clips = 0;
+
+    for (uint32_t i = 0; i < frames; i++) {
+        t += (trimTarget - t) * coef;
+        f += (faderTarget - f) * coef;
+        for (uint32_t c = 0; c < outCh; c++) {
+            float x = 0.0f;
+            if (srcCh > 0) {
+                const float *in = (const float *)src->mBuffers[c < srcCh ? c : srcCh - 1].mData;
+                if (in) x = in[i];
+            }
+            float pre = x * t;
+            float a = fabsf(pre);
+            if (a > peak) peak = a;
+            if (a >= 1.0f) clips++;
+            if (c == 0) sumSq += pre * pre;
+            ((float *)out->mBuffers[c].mData)[i] = pre * f;
+        }
+    }
+    s->trim = t;
+    s->fader = fabsf(f - faderTarget) < 1e-6f ? faderTarget : f;
+    meter_commit(&s->meter, peak, frames ? sumSq / (float)frames : 0.0f, clips, frames, s->sampleRate);
+}
+
+void lm_app_set(LMAppStage *s, float trimDb, float faderDb, bool muted) {
+    lm_store_f(&s->trimDb, trimDb);
+    lm_store_f(&s->faderDb, faderDb);
+    lm_store_i32(&s->muted, muted ? 1 : 0);
+}
+
+float lm_app_peak(const LMAppStage *s) { return lm_load_f(&s->meter.peak); }
+float lm_app_rms(const LMAppStage *s) { return lm_load_f(&s->meter.rms); }
+uint64_t lm_app_clips(const LMAppStage *s) { return lm_load_u64(&s->meter.clips); }

@@ -107,14 +107,7 @@ final class EffectsChain {
         let t = s.autotune
         lm_tune_set(tuneKernel, t.enabled, Int32(t.key), t.scale.mask, t.retuneMs, t.amountPercent / 100, t.hardTune)
 
-        eq.bypass = !s.eq.enabled
-        eq.bands[0].frequency = s.eq.lowFrequency
-        eq.bands[0].gain = s.eq.lowGainDb
-        eq.bands[1].frequency = s.eq.midFrequency
-        eq.bands[1].gain = s.eq.midGainDb
-        eq.bands[1].bandwidth = s.eq.midBandwidth
-        eq.bands[2].frequency = s.eq.highFrequency
-        eq.bands[2].gain = s.eq.highGainDb
+        Self.configure(eq, s.eq)
 
         let c = s.compressor
         lm_comp_set(compKernel, c.enabled && c.type == .liveMic, c.thresholdDb, c.ratio, c.kneeDb,
@@ -143,6 +136,31 @@ final class EffectsChain {
         setParam(limiter, kLimiterParam_AttackTime, s.limiter.attackMs / 1000)
         setParam(limiter, kLimiterParam_DecayTime, s.limiter.releaseMs / 1000)
     }
+
+    /// A 3-band AVAudioUnitEQ like the channel EQ (low shelf, parametric mid, high shelf).
+    static func makeEQ() -> AVAudioUnitEQ {
+        let e = AVAudioUnitEQ(numberOfBands: 3)
+        e.bands[0].filterType = .lowShelf
+        e.bands[1].filterType = .parametric
+        e.bands[2].filterType = .highShelf
+        for band in e.bands { band.bypass = false }
+        e.globalGain = 0
+        return e
+    }
+
+    static func configure(_ eq: AVAudioUnitEQ, _ s: ChainSettings.EQ) {
+        eq.bypass = !s.enabled
+        eq.bands[0].frequency = s.lowFrequency
+        eq.bands[0].gain = s.lowGainDb
+        eq.bands[1].frequency = s.midFrequency
+        eq.bands[1].gain = s.midGainDb
+        eq.bands[1].bandwidth = s.midBandwidth
+        eq.bands[2].frequency = s.highFrequency
+        eq.bands[2].gain = s.highGainDb
+    }
+
+    /// Mic-channel blocks before the mix bus (everything except the limiter).
+    var channelNodes: [AVAudioUnit] { Array(nodes.dropLast()) }
 
     func setFader(_ db: Float, muted: Bool) { lm_comp_set_fader(compKernel, db, muted) }
 

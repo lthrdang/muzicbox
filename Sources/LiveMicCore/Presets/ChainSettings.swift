@@ -17,6 +17,8 @@ public struct ChainSettings: Codable, Equatable, Sendable {
     public var delay = Delay()
     public var reverb = Reverb()
     public var limiter = Limiter()
+    /// CH 2 (audio of other apps): trim + its own 3-band EQ. Its fader/mute and source are not in presets.
+    public var appChannel = AppChannel()
 
     public init() {}
 
@@ -41,6 +43,11 @@ public struct ChainSettings: Codable, Equatable, Sendable {
         public var fast = false
         /// Trim after the automatic make-up, −12…+12 dB.
         public var outputDb: Float = 0
+    }
+
+    public struct AppChannel: Codable, Equatable, Sendable {
+        public var trimDb: Float = 0                 // −20…+12
+        public var eq = EQ()
     }
 
     public struct FixedNotch: Codable, Equatable, Sendable {

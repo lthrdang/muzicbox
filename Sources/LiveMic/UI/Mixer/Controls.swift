@@ -17,6 +17,7 @@ enum Console {
     static let hpf = Color(red: 0.30, green: 0.80, blue: 0.80)
     static let gate = Color(red: 0.35, green: 0.75, blue: 0.95)
     static let preamp = Color(red: 1.0, green: 0.60, blue: 0.25)
+    static let app = Color(red: 0.95, green: 0.50, blue: 0.80)
     static let feedback = Color(red: 0.98, green: 0.45, blue: 0.35)
     static let tune = Color(red: 0.75, green: 0.55, blue: 1.0)
     static let eq = Color(red: 0.45, green: 0.85, blue: 0.40)

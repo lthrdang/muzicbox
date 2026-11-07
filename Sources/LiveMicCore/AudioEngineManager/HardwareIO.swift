@@ -22,7 +22,7 @@ final class HardwareIO {
 
     static let maxFrames: UInt32 = 4096
 
-    init(device: AudioDeviceID, micOffset: UInt32, micChannels: UInt32) throws {
+    init(device: AudioDeviceID, micOffset: UInt32, micChannels: UInt32, appOffset: UInt32 = 0, appChannels: UInt32 = 0) throws {
         self.device = device
         io = .allocate(capacity: 1)
         lm_io_init(io)
@@ -36,7 +36,7 @@ final class HardwareIO {
         guard deviceInputChannels > 0, deviceOutputChannels > 0 else {
             throw AudioEngineManager.Failure("Thiết bị I/O thiếu kênh (in \(deviceInputChannels), out \(deviceOutputChannels)).")
         }
-        guard lm_io_allocate(io, deviceInputChannels, micOffset, micChannels, Self.maxFrames, sampleRate) else {
+        guard lm_io_allocate(io, deviceInputChannels, micOffset, micChannels, appOffset, appChannels, Self.maxFrames, sampleRate) else {
             throw AudioEngineManager.Failure("Không cấp phát được buffer I/O (in \(deviceInputChannels), mic offset \(micOffset)).")
         }
         try makeUnit()
@@ -106,6 +106,9 @@ final class HardwareIO {
             throw AudioEngineManager.Failure("Không nối được AVAudioEngine (manual rendering) với I/O.")
         }
     }
+
+    /// The app-audio channels of the capture (for the app-channel stage). Stable while allocated.
+    var appView: UnsafePointer<AudioBufferList>? { lm_io_app_view(io) }
 
     func start() throws {
         guard let unit else { return }

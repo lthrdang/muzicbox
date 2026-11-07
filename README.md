@@ -77,6 +77,18 @@ Thao tác với knob và fader: kéo lên/xuống, giữ ⌥ để chỉnh tinh,
 
 `LiveMic --snapshot DIR` render giao diện của mọi trang ra file PNG mà không cần mở cửa sổ.
 
+## CH 2 · APP — âm thanh từ các app trên Mac
+
+Trộn nhạc nền / video (Spotify, YouTube trên Chrome/Safari, Apple Music…) vào loa cùng micro, không cần driver ảo.
+
+- Strip **CH 2 · APP** (trên Mac và trên web): chọn nguồn **Tắt / Tất cả app / một app** → TRIM, EQ 3 band (LO/MI/HI), MUTE, fader, meter.
+- Dùng Core Audio *process tap* (macOS 14.2+; chọn theo bundle ID trên macOS 26+, nên app tắt/mở lại vẫn được bắt). Tap nằm trong aggregate device riêng của LiveMic: cùng một chu kỳ I/O và cùng clock với mic.
+- Khi LiveMic đang lấy tiếng của app, tiếng gốc của app bị tắt (để không nghe 2 lần). Tắt CH 2 hoặc thoát LiveMic → app phát bình thường lại.
+- Lần đầu macOS hỏi quyền **ghi âm thanh hệ thống** → Cho phép (System Settings → Privacy & Security → Screen & System Audio Recording).
+- CH 2 đi thẳng vào bus chính (không qua chống hú/tune/comp/delay/reverb của mic), sau đó chung limiter và MASTER.
+- Đổi nguồn khi đang chạy sẽ khởi động lại engine (~1,5 s mất tiếng).
+- Trình duyệt phát tiếng qua tiến trình phụ: Chrome = "Google Chrome" (helper), Safari = "Safari / WebKit".
+
 ## Điều khiển từ xa qua trình duyệt (LAN)
 
 Điều khiển mixer từ điện thoại hoặc iPad bằng trình duyệt, không cần cài app.

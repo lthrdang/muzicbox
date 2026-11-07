@@ -35,22 +35,28 @@ public final class AggregateDevice {
         self.outputUID = outputUID
     }
 
-    public static func create(inputUID: String, outputUID: String) throws -> AggregateDevice {
+    /// `tapUID`: an app-audio process tap to add; its channels come after all sub-device inputs.
+    public static func create(inputUID: String, outputUID: String, tapUID: String? = nil) throws -> AggregateDevice {
         let uid = uidPrefix + UUID().uuidString
-        let description: [String: Any] = [
+        var subs: [[String: Any]] = [[kAudioSubDeviceUIDKey: outputUID, kAudioSubDeviceDriftCompensationKey: 0]]
+        if inputUID != outputUID {
+            subs.append([kAudioSubDeviceUIDKey: inputUID, kAudioSubDeviceDriftCompensationKey: 1])
+        }
+        var description: [String: Any] = [
             kAudioAggregateDeviceNameKey: "LiveMic (private)",
             kAudioAggregateDeviceUIDKey: uid,
             kAudioAggregateDeviceIsPrivateKey: 1,
             kAudioAggregateDeviceIsStackedKey: 0,
             kAudioAggregateDeviceMainSubDeviceKey: outputUID,
             kAudioAggregateDeviceClockDeviceKey: outputUID,
-            kAudioAggregateDeviceSubDeviceListKey: [
-                // Order matters for channel layout: output first (its outputs become aggregate outs 1-2),
-                // then the mic (its inputs become aggregate ins 1-n; the output device has no inputs).
-                [kAudioSubDeviceUIDKey: outputUID, kAudioSubDeviceDriftCompensationKey: 0],
-                [kAudioSubDeviceUIDKey: inputUID, kAudioSubDeviceDriftCompensationKey: 1],
-            ],
+            // Order matters for channel layout: output first (its outputs become aggregate outs 1-2),
+            // then the mic (its inputs follow the output device's inputs, if it has any).
+            kAudioAggregateDeviceSubDeviceListKey: subs,
         ]
+        if let tapUID {
+            description[kAudioAggregateDeviceTapListKey] = [[kAudioSubTapUIDKey: tapUID, kAudioSubTapDriftCompensationKey: 1]]
+            description[kAudioAggregateDeviceTapAutoStartKey] = 1
+        }
         var id = AudioDeviceID(kAudioObjectUnknown)
         let status = AudioHardwareCreateAggregateDevice(description as CFDictionary, &id)
         guard status == noErr, id != kAudioObjectUnknown else { throw Failure.create(status) }

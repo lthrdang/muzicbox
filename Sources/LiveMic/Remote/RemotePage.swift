@@ -18,7 +18,7 @@ enum RemotePage {
  --bg:#111315;--panel:#1d2024;--panel2:#262a2f;--edge:#ffffff12;--screen:#07090b;
  --lab:#ffffff80;--val:#ffffffeb;
  --input:#f2bf40;--hpf:#4dcccc;--gate:#59bff2;--pre:#ff9940;--fb:#fa7359;--tune:#bf8cff;--eq:#73d966;
- --comp:#6699ff;--dly:#facc4d;--rev:#59d9bf;--main:#f2596b;
+ --comp:#6699ff;--dly:#facc4d;--rev:#59d9bf;--main:#f2596b;--app:#f280cc;
  --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
 }
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none}
@@ -45,11 +45,14 @@ button{font:inherit;color:inherit;border:0;cursor:pointer;touch-action:manipulat
 .bank{display:flex;gap:4px;flex:none;overflow-x:auto;scrollbar-width:none}
 .bank::-webkit-scrollbar{display:none}
 .screen{flex:1;min-width:0}
-@media(max-width:999px){.desk{flex-direction:column}.bank{justify-content:center}}
+@media(max-width:999px){.desk{flex-direction:column}}
+.bank>:first-child{margin-left:auto}.bank>:last-child{margin-right:auto}
 @media(min-width:1000px){.desk{height:calc(100vh - 60px - env(safe-area-inset-top) - env(safe-area-inset-bottom));min-height:560px}.lcd{flex:1;overflow-y:auto}.graph{height:260px}.pknobs .knob{--w:56px!important}}
 
 .strip{background:linear-gradient(90deg,#202328,#2a2e34 50%,#202328);border:1px solid var(--edge);border-radius:8px;padding:6px 5px 8px;display:flex;flex-direction:column;gap:5px;flex:none}
-.strip.ch{width:136px}.strip.fx{width:66px}.strip.mn{width:96px}
+.strip.ch{width:136px}.strip.ap{width:96px}.strip.fx{width:66px}.strip.mn{width:96px}
+.strip select{font:600 10px -apple-system,system-ui,sans-serif;color:#ddd;background:#0008;border:1px solid #ffffff20;border-radius:4px;padding:5px 2px;width:100%}
+.stat{font-size:8px;color:#f93;text-align:center;min-height:10px}
 .scrib{border-radius:4px;padding:4px 3px;text-align:center;color:#000;box-shadow:inset 0 1px #fff6,inset 0 -2px #0003}
 .scrib b{display:block;font-size:11px;font-weight:900;letter-spacing:.5px}
 .scrib span{display:block;font-size:8px;opacity:.75;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -133,6 +136,7 @@ button{font:inherit;color:inherit;border:0;cursor:pointer;touch-action:manipulat
 <div class="top">
   <span class="sdot" id="dot"></span><span class="logo">LIVEMIC</span>
   <button class="run" id="run">START</button>
+  <button class="btn" id="topMute" style="--c:#f33;padding:8px 8px">MUTE</button>
   <div class="ind grow"><b id="stLab">TRẠNG THÁI</b><span id="status">Đang kết nối…</span></div>
   <div class="ind opt"><b>TRỄ</b><span id="lat">—</span></div>
   <div class="ind opt"><b>CPU</b><span id="cpu">—</span></div>
@@ -418,6 +422,38 @@ const rowReadouts = [];
   fader(st, {min: -90, max: 10, step: 0.5, def: 0, taper: CH_T, c: "var(--input)", get: s => s.channelDb, set: v => send({channelDb: v}),
     marks: [[10,"+10"],[5,"+5"],[0,"0"],[-10,"10"],[-20,"20"],[-40,"40"],[-90,"∞"]], meters: [() => [M[0] ?? -90, M[1] ?? -90]]});
 }
+// CH 2 · APP (audio of other apps)
+{
+  const st = h("div", "strip ap"); bank.appendChild(st);
+  const sc = h("div", "scrib", `<b>CH 2 · APP</b><span id="appLab">—</span>`); sc.style.background = "var(--app)"; st.appendChild(sc);
+  const sel = h("select"); st.appendChild(sel);
+  let busy = 0, sig = "";
+  sel.onfocus = () => busy = Date.now() + 60000;
+  sel.onblur = () => { if (busy > Date.now() + 3000) busy = 0; };
+  sel.onchange = () => { busy = Date.now() + 4000; send({appSource: sel.value}); };
+  const stat = h("div", "stat", ""); st.appendChild(stat);
+  controls.push({apply: s => {
+    const a = s.app || {}; const ch = a.choices || [];
+    const k = JSON.stringify(ch);
+    if (k !== sig) { sig = k; sel.innerHTML = ""; ch.forEach(([id, label, playing]) => { const o = h("option"); o.value = id; o.textContent = (playing ? "▶ " : "") + label; sel.appendChild(o); }); }
+    if (busy && a.source === sel.value) busy = 0;
+    if (Date.now() > busy) sel.value = a.source;
+    $("appLab").textContent = a.label || "—";
+    stat.textContent = a.status ? a.status : (a.source !== "off" && !a.active ? (s.run === "running" ? "đang chờ…" : "bấm START") : "");
+    st.style.opacity = a.source === "off" ? .7 : 1;
+  }});
+  const k = h("div", "knobs"); st.appendChild(k);
+  knob(k, {label: "TRIM", path: "appChannel.trimDb", min: -20, max: 12, step: 0.5, def: 0, c: "var(--app)", fmt: fDb, bipolar: true, w: 38});
+  st.appendChild(h("div", "cap", "EQ"));
+  btn(st, "EQ", "var(--eq)", s => s.settings.appChannel.eq.enabled, toggle("appChannel.eq.enabled"));
+  const ek = h("div", "knobs"); ek.style.flexWrap = "nowrap"; st.appendChild(ek);
+  knob(ek, {label: "LO", path: "appChannel.eq.lowGainDb", min: -12, max: 12, step: 0.5, def: 0, c: "var(--eq)", fmt: v => (v > 0 ? "+" : "") + v.toFixed(0), bipolar: true, w: 28});
+  knob(ek, {label: "MI", path: "appChannel.eq.midGainDb", min: -12, max: 12, step: 0.5, def: 0, c: "var(--eq)", fmt: v => (v > 0 ? "+" : "") + v.toFixed(0), bipolar: true, w: 28});
+  knob(ek, {label: "HI", path: "appChannel.eq.highGainDb", min: -12, max: 12, step: 0.5, def: 0, c: "var(--eq)", fmt: v => (v > 0 ? "+" : "") + v.toFixed(0), bipolar: true, w: 28});
+  btn(st, "MUTE", "#f33", s => s.app && s.app.muted, () => send({appMuted: !(S && S.app && S.app.muted)}));
+  fader(st, {min: -90, max: 10, step: 0.5, def: 0, taper: CH_T, c: "var(--app)", get: s => s.app ? s.app.faderDb : 0, set: v => send({appDb: v}),
+    marks: [[10,"+10"],[0,"0"],[-10,"10"],[-20,"20"],[-40,"40"],[-90,"∞"]], meters: [() => [M[15] ?? -90, M[16] ?? -90]]});
+}
 // FX 1 DELAY
 {
   const st = h("div", "strip fx"); bank.appendChild(st);
@@ -611,6 +647,8 @@ function drawEQ(cv, s) {
 // ---------- state & meters ----------
 let REV = -1, BOOT = "";
 let runPending = null;   // {from: run state when tapped, until: ms}
+$("topMute").onclick = () => send({muted: !(S && S.muted)});
+controls.push({apply: s => { $("topMute").classList.toggle("lit", s.muted); $("topMute").textContent = s.muted ? "MUTED" : "MUTE"; }});
 $("run").onclick = () => {
   if (!S || (runPending && Date.now() < runPending.until)) return;
   const stopping = S.run === "running" || S.run === "starting";

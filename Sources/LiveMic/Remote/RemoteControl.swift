@@ -123,6 +123,7 @@ final class RemoteControl {
             d.tuneHz, d.tuneTargetMidi, d.tuneCents, e.stats.cpuLoad * 100,
             e.inputMeter.clipped ? 1 : 0, e.outputMeter.clipped ? 1 : 0,
             Float(fixed), Float(e.feedback.notches.count - fixed),
+            e.appMeter.peakDb, e.appMeter.rmsDb, e.appMeter.clipped ? 1 : 0,
         ]
         server.broadcast(event: "m", data: "[" + meters.map { String(format: "%.1f", $0.isFinite ? $0 : -120) }.joined(separator: ",") + "]",
                          droppable: true)
@@ -159,12 +160,24 @@ final class RemoteControl {
         case .running: run = "running"
         case .failed(let msg): run = "failed"; err = msg
         }
-        return RemoteState(run: run, runError: err, muted: e.isMuted, masterDb: e.masterVolumeDb,
+        var st = RemoteState(run: run, runError: err, muted: e.isMuted, masterDb: e.masterVolumeDb,
                            channelDb: e.channelFaderDb, channelMuted: e.channelMuted, learning: e.isLearning,
                            latencyMs: e.session?.estimatedLatencyMs,
                            input: m.devices.selectedInput?.name ?? "—", output: m.devices.selectedOutput?.name ?? "—",
                            preset: m.currentPresetName, presets: m.presets.all.map(\.name), modified: m.presetModified,
                            settings: e.settings)
+        st.app.source = e.appSource.key
+        st.app.label = e.appSource.label
+        st.app.faderDb = e.appFaderDb
+        st.app.muted = e.appMuted
+        st.app.active = e.appActive
+        st.app.status = e.appStatus
+        st.app.choices = [["off", "Tắt", ""], ["all", "Tất cả app", ""]]
+            + m.audioApps.map { ["bundle:" + $0.bundleID, $0.name, $0.isPlaying ? "1" : ""] }
+        if case .app(let id, let name) = e.appSource, !m.audioApps.contains(where: { $0.bundleID == id }) {
+            st.app.choices.append(["bundle:" + id, name, ""])
+        }
+        return st
     }
 
     // MARK: - Requests
@@ -226,6 +239,12 @@ final class RemoteControl {
         if let v = c.channelDb { e.channelFaderDb = v }
         if let v = c.channelMuted { e.channelMuted = v }
         if let v = c.muted { e.isMuted = v }
+        if let v = c.appDb { e.appFaderDb = v }
+        if let v = c.appMuted { e.appMuted = v }
+        if let key = c.appSource {
+            guard let src = AppInputSource.from(key: key, apps: model.audioApps) else { throw RemoteCommand.Invalid(description: "bad appSource") }
+            model.setAppSource(src)
+        }
         switch c.action {
         case "panic": e.panicMute()
         case "start": Task { await e.start() }

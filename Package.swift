@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "LiveMic",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS("14.2")],
     products: [
         .executable(name: "LiveMic", targets: ["LiveMic"]),
         .library(name: "LiveMicCore", targets: ["LiveMicCore"]),

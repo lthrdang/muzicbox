@@ -40,6 +40,9 @@ enum SelfTest {
             engine.settings.autotune.enabled = true
             engine.settings.autotune.hardTune = true
         }
+        if let key = value(after: "--app"), let src = AppInputSource.from(key: key == "all" ? "all" : "bundle:" + key, apps: ProcessTap.audioApps()) {
+            engine.appSource = src
+        }
         if arguments.contains("--precomp") {
             engine.settings.preampComp.enabled = true
             engine.settings.preampComp.amountPercent = 80
@@ -68,7 +71,9 @@ enum SelfTest {
                              s.cpuLoad * 100, s.cpuPeak * 100, s.discontinuities, s.overloads, s.overBudget, s.ioErrors,
                              s.renderCycles, s.restarts, engine.feedback.notches.count, engine.feedback.detections,
                              engine.feedback.spectrum.max() ?? -120, Self.peakHz(engine.feedback.spectrum),
-                             engine.dynamics.tuneHz, TuneScale.name(ofMidi: engine.dynamics.tuneTargetMidi), engine.dynamics.tuneCents))
+                             engine.dynamics.tuneHz, TuneScale.name(ofMidi: engine.dynamics.tuneTargetMidi), engine.dynamics.tuneCents)
+                      + (engine.appSource == .off ? "" : String(format: " | CH2 %@ pk %6.1f rms %6.1f%@", engine.appActive ? "on" : "OFF",
+                                                                 engine.appMeter.peakDb, engine.appMeter.rmsDb, engine.appStatus.map { " (\($0))" } ?? "")))
             }
             print("")
             print(engine.debugReport())

@@ -16,8 +16,10 @@
     <string>0.0.1</string>
     <key>CFBundleVersion</key>
     <string>1</string>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>LiveMic thu âm thanh của app bạn chọn (nhạc nền, video) để trộn vào loa cùng micro (kênh CH 2).</string>
     <key>LSMinimumSystemVersion</key>
-    <string>14.0</string>
+    <string>14.2</string>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSPrincipalClass</key>

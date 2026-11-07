@@ -39,11 +39,40 @@ final class AppModel {
     var newPresetName = ""
     var presetMessage: String?
 
+    // CH 2 (app audio)
+    var audioApps: [AudioApp] = []
+    @ObservationIgnored private var appsTimer: Timer?
+    private static let appSourceKey = "app.source"
+    private static let appSourceNameKey = "app.sourceName"
+
     init() {
         devices = DeviceManager()
         engine = AudioEngineManager(devices: devices)
         if let p = presets.preset(named: currentPresetName) { engine.settings = p.settings }
         remote.attach(self)
+        refreshAudioApps()
+        if let key = UserDefaults.standard.string(forKey: Self.appSourceKey) {
+            var src = AppInputSource.from(key: key, apps: audioApps)
+            if case .app(let id, _)? = src, let name = UserDefaults.standard.string(forKey: Self.appSourceNameKey) {
+                src = .app(bundleID: id, name: name)
+            }
+            if let src { engine.appSource = src }
+        }
+        // The list of apps that play audio changes as apps start/stop playing.
+        appsTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshAudioApps() }
+        }
+    }
+
+    func refreshAudioApps() {
+        let apps = ProcessTap.audioApps()
+        if apps != audioApps { audioApps = apps }
+    }
+
+    func setAppSource(_ src: AppInputSource) {
+        UserDefaults.standard.set(src.key, forKey: Self.appSourceKey)
+        UserDefaults.standard.set(src.label, forKey: Self.appSourceNameKey)
+        Task { await engine.setAppSource(src) }
     }
 
     var currentPreset: Preset? { presets.preset(named: currentPresetName) }

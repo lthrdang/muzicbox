@@ -56,6 +56,7 @@ struct MixerView: View {
             if model.permission != .granted { PermissionBanner() }
             HStack(spacing: 6) {
                 ChannelStrip()
+                AppStrip()
                 DelayStrip()
                 ReverbStrip()
                 ScreenView()
@@ -303,6 +304,63 @@ private struct ChannelStrip: View {
 }
 
 // MARK: - FX returns
+
+/// CH 2: audio of other apps (process tap) — source, trim, 3-band EQ, mute, fader.
+private struct AppStrip: View {
+    @Environment(AppModel.self) private var model
+    @Environment(AudioEngineManager.self) private var engine
+
+    var body: some View {
+        @Bindable var engine = engine
+        let src = engine.appSource
+        let eqOn = engine.settings.appChannel.eq.enabled
+        StripPanel(width: 118) {
+            Scribble(title: "CH 2 · APP", subtitle: src.label, color: Console.app)
+            Menu {
+                Button("Tắt") { model.setAppSource(.off) }
+                Button("Tất cả app (trừ LiveMic)") { model.setAppSource(.allApps) }
+                Divider()
+                if model.audioApps.isEmpty { Text("Chưa có app nào phát âm thanh") }
+                ForEach(model.audioApps) { a in
+                    Button((a.isPlaying ? "▶︎ " : "") + a.name) { model.setAppSource(.app(bundleID: a.bundleID, name: a.name)) }
+                }
+            } label: {
+                Text(src == .off ? "Chọn app…" : "Đổi nguồn…").font(.system(size: 10, weight: .semibold))
+            }
+            .menuStyle(.borderlessButton).controlSize(.small).fixedSize()
+            .onTapGesture { model.refreshAudioApps() }
+            if let status = engine.appStatus {
+                Text(status).font(.system(size: 8)).foregroundStyle(.orange).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+            } else if src != .off && !engine.appActive {
+                Text(engine.isRunning ? "Đang chờ…" : "Bấm START").font(.system(size: 8)).foregroundStyle(Console.label)
+            }
+            Knob(label: "TRIM", value: $engine.settings.appChannel.trimDb, range: -20...12, defaultValue: 0,
+                 unit: "dB", step: 0.5, color: Console.app, size: 36)
+            SectionCaption(text: "EQ")
+            LitButton(title: eqOn ? "EQ ON" : "EQ OFF", lit: eqOn, color: Console.eq) { engine.settings.appChannel.eq.enabled.toggle() }
+            HStack(spacing: 2) {
+                Knob(label: "LO", value: $engine.settings.appChannel.eq.lowGainDb, range: -12...12, defaultValue: 0,
+                     unit: "dB ", step: 0.5, color: Console.eq, size: 28)
+                Knob(label: "MI", value: $engine.settings.appChannel.eq.midGainDb, range: -12...12, defaultValue: 0,
+                     unit: "dB ", step: 0.5, color: Console.eq, size: 28)
+                Knob(label: "HI", value: $engine.settings.appChannel.eq.highGainDb, range: -12...12, defaultValue: 0,
+                     unit: "dB ", step: 0.5, color: Console.eq, size: 28)
+            }
+            .opacity(eqOn ? 1 : 0.45)
+            LitButton(title: "MUTE", lit: engine.appMuted, color: .red) { engine.appMuted.toggle() }
+            Spacer(minLength: 0)
+            HStack(alignment: .bottom, spacing: 2) {
+                Fader(id: "ch2", value: $engine.appFaderDb, taper: .channel, defaultValue: 0, color: Console.app)
+                VMeter(reading: engine.appMeter, width: 9)
+            }
+            .frame(maxHeight: .infinity)
+            .frame(minHeight: 170)
+            Text(Fmt.db(engine.appFaderDb) + " dB").font(.system(size: 11, weight: .semibold).monospacedDigit())
+                .foregroundStyle(engine.appMuted ? .red : Console.value)
+        }
+        .opacity(src == .off ? 0.75 : 1)
+    }
+}
 
 private struct DelayStrip: View {
     @Environment(AppModel.self) private var model
