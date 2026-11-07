@@ -136,6 +136,13 @@ private struct TopBar: View {
                 Text("đã sửa").font(.caption).foregroundStyle(.orange)
             }
             Button("Lưu…") { model.page = .presets }.controlSize(.small).focusable(false)
+            Button {
+                model.minimizeToMenuBar()
+            } label: {
+                Image(systemName: "menubar.arrow.up.rectangle")
+            }
+            .controlSize(.small).focusable(false)
+            .help("Thu nhỏ vào thanh menu — âm thanh vẫn chạy, điều chỉnh nhanh từ icon trên thanh menu")
         }
         .padding(.horizontal, 10)
         .frame(height: 40)

@@ -11,7 +11,7 @@ struct LiveMicApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     var body: some Scene {
-        WindowGroup("LiveMic") {
+        WindowGroup("LiveMic", id: AppModel.mixerWindowID) {
             MixerView()
                 .environment(appDelegate.model)
                 .environment(appDelegate.model.devices)
@@ -21,6 +21,18 @@ struct LiveMicApp: App {
                 .frame(minWidth: 1440, minHeight: 800)
         }
         .windowResizability(.contentMinSize)
+
+        // Menu-bar icon with a quick mixer. Closing the main window keeps LiveMic running here.
+        MenuBarExtra {
+            QuickMixerView()
+                .environment(appDelegate.model)
+                .environment(appDelegate.model.devices)
+                .environment(appDelegate.model.engine)
+                .environment(appDelegate.model.presets)
+        } label: {
+            MenuBarIcon().environment(appDelegate.model.engine)
+        }
+        .menuBarExtraStyle(.window)
     }
 }
 
@@ -151,6 +163,31 @@ final class AppModel {
 
     func refreshPermission() { permission = MicPermission.current }
 
+    // MARK: - Main window / menu bar
+
+    static let mixerWindowID = "mixer"
+
+    private var mixerWindows: [NSWindow] {
+        NSApp.windows.filter { $0.identifier?.rawValue.hasPrefix(Self.mixerWindowID) == true }
+    }
+
+    /// Hides the mixer window and the Dock icon; audio keeps running, control stays in the menu bar.
+    func minimizeToMenuBar() {
+        mixerWindows.forEach { $0.close() }
+        NSApp.setActivationPolicy(.accessory)
+    }
+
+    /// Brings the mixer window back (re-creating it if it was closed) with the Dock icon.
+    func showMainWindow(_ openWindow: OpenWindowAction) {
+        NSApp.setActivationPolicy(.regular)
+        if let w = mixerWindows.first {
+            w.makeKeyAndOrderFront(nil)
+        } else {
+            openWindow(id: Self.mixerWindowID)
+        }
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
     func requestPermission() {
         MicPermission.request { [weak self] p in
             MainActor.assumeIsolated { self?.permission = p }
@@ -170,6 +207,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Ask for the mic up front so the prompt doesn't interrupt the first START.
         if model.permission == .notDetermined { model.requestPermission() }
         installKeyMonitor()
+        watchWindowClose()
         model.remote.startIfEnabled()
     }
 
@@ -201,5 +239,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.engine.stop()
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    /// Closing the mixer window doesn't quit: LiveMic keeps playing from the menu bar (Thoát there, or ⌘Q).
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    private func watchWindowClose() {
+        NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { note in
+            guard let w = note.object as? NSWindow, w.identifier?.rawValue.hasPrefix(AppModel.mixerWindowID) == true else { return }
+            // Last mixer window gone → no Dock icon; the menu-bar icon remains.
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    let open = NSApp.windows.contains { $0 !== w && $0.isVisible && $0.identifier?.rawValue.hasPrefix(AppModel.mixerWindowID) == true }
+                    if !open { NSApp.setActivationPolicy(.accessory) }
+                }
+            }
+        }
+    }
 }

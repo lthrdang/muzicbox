@@ -31,6 +31,14 @@ enum Snapshot {
             print(url.path)
         }
         renderMeters(directory: directory)
+        let quick = QuickMixerView()
+            .environment(model).environment(model.devices).environment(model.engine).environment(model.presets)
+        let r = ImageRenderer(content: quick)
+        r.scale = 2
+        if let img = r.nsImage, let tiff = img.tiffRepresentation,
+           let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+            try? png.write(to: URL(fileURLWithPath: directory).appendingPathComponent("menubar.png"))
+        }
     }
 
     /// The Core Animation meters aren't drawn by ImageRenderer: render a few with sample values.

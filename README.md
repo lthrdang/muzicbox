@@ -113,6 +113,12 @@ Trộn nhạc nền / video (Spotify, YouTube trên Chrome/Safari, Apple Music�
 - Thiết bị sub được ghép vào aggregate riêng của LiveMic (bù lệch clock), sau ngõ ra chính: ví dụ loa chính = kênh ra 1–2, sub = 3–4. Đổi thiết bị sub khi đang chạy sẽ khởi động lại engine (~1,5 s).
 - Thiết lập sub thuộc về hệ thống/địa điểm, **không nằm trong preset**; được nhớ giữa các lần mở app.
 
+## Thanh menu macOS — mixer nhanh, thu nhỏ
+
+- Icon LiveMic trên thanh menu (góc phải trên): 🔇 khi MUTE ALL, thanh trượt khi đang chạy. Bấm vào → panel **mixer nhanh**: START/STOP, CPU, fader + meter + mute của **CH 1, CH 2, SUB, MAIN (OUT)**, **MUTE ALL**, **PANIC**, chọn scene, **Mở mixer**, **Thoát**.
+- **Thu nhỏ**: nút ⬆︎ ở cuối thanh trên cùng của cửa sổ mixer (hoặc nút đóng đỏ) → cửa sổ và icon Dock ẩn đi, âm thanh **vẫn chạy**; điều khiển từ icon thanh menu (và từ web). Khi cửa sổ ẩn, giao diện không vẽ nên tốn ít CPU hơn.
+- Mở lại: icon thanh menu → **Mở mixer**. Thoát hẳn: **Thoát** trong panel (hoặc ⌘Q khi cửa sổ mixer đang mở).
+
 ## Điều khiển từ xa qua trình duyệt (LAN)
 
 Điều khiển mixer từ điện thoại hoặc iPad bằng trình duyệt, không cần cài app.
