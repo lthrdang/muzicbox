@@ -184,6 +184,9 @@ final class RemoteControl {
             if let deny = checkPIN(req.headers["x-pin"] ?? req.query["pin"], req) { return deny }
             _ = current()
             return .json(Data(lastStateJSON.utf8))
+        case ("GET", "/api/debug"):
+            if let deny = checkPIN(req.headers["x-pin"] ?? req.query["pin"], req) { return deny }
+            return .text(model?.engine.debugReport() ?? "", status: 200)
         case ("POST", "/api/cmd"):
             if let deny = checkPIN(req.headers["x-pin"], req) { return deny }
             do {
@@ -193,7 +196,7 @@ final class RemoteControl {
             } catch {
                 return .text("\(error)", status: 400)
             }
-        case (_, "/"), (_, "/api/cmd"), (_, "/api/events"), (_, "/api/auth"), (_, "/api/state"):
+        case (_, "/"), (_, "/api/cmd"), (_, "/api/debug"), (_, "/api/events"), (_, "/api/auth"), (_, "/api/state"):
             return .text("Method not allowed", status: 405)
         default:
             return .text("Not found", status: 404)

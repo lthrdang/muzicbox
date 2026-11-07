@@ -497,6 +497,12 @@ public final class AudioEngineManager {
     }
 
     private func configurationChanged(_ what: String) {
+        // Core Audio can deliver a change that was queued before STOP removed the listeners
+        // (stopping the hardware itself triggers some). Never restart an engine the user stopped.
+        guard runState == .running || runState == .starting else {
+            record("Bỏ qua đổi cấu hình (\(what)) — đang dừng")
+            return
+        }
         carried.configChanges += 1
         record("Thiết bị đổi cấu hình: \(what) → khởi động lại")
         scheduleRestart()
@@ -522,9 +528,12 @@ public final class AudioEngineManager {
 
     private func scheduleRestart() {
         restartTask?.cancel()
+        let scheduledGeneration = generation
         restartTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(300))
             guard !Task.isCancelled, let self else { return }
+            // STOP (or any other start/stop) since this was scheduled wins.
+            guard self.generation == scheduledGeneration, self.runState == .running || self.runState == .starting else { return }
             let now = Date()
             self.recentRestarts = self.recentRestarts.filter { now.timeIntervalSince($0) < 10 } + [now]
             if self.recentRestarts.count > 5 {
