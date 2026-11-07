@@ -716,6 +716,7 @@ addPage("tune", "TUNE", "var(--tune)", "autotune.enabled", "", (el, c) => {
   const d = pk(el);
   knob(d, {label: "RETUNE", path: "autotune.retuneMs", min: 0, max: 400, step: 1, def: 40, c, fmt: fMs});
   knob(d, {label: "AMOUNT", path: "autotune.amountPercent", min: 0, max: 100, step: 1, def: 100, c, fmt: fPct});
+  knob(d, {label: "MIX", path: "autotune.mixPercent", min: 0, max: 100, step: 1, def: 100, c, fmt: fPct});
   const r = h("div", "btnrow"); el.appendChild(r);
   btn(r, "THƯỜNG", c, s => !s.settings.autotune.hardTune, () => setting("autotune.hardTune", false));
   btn(r, "HARD TUNE (rap)", c, s => s.settings.autotune.hardTune, () => setting("autotune.hardTune", true));

@@ -257,6 +257,8 @@ private struct TunePage: View {
                             .opacity(t.hardTune ? 0.4 : 1).disabled(t.hardTune)
                         Knob(label: "ĐỘ MẠNH", value: $engine.settings.autotune.amountPercent, range: 0...100, defaultValue: 100,
                              unit: "%", step: 1, color: Console.tune, size: 52)
+                        Knob(label: "MIX", value: $engine.settings.autotune.mixPercent, range: 0...100, defaultValue: 100,
+                             unit: "%", step: 1, color: Console.tune, size: 52)
                         VStack(alignment: .leading, spacing: 4) {
                             LitButton(title: "HARD TUNE (RAP)", lit: t.hardTune, color: .pink, width: 140, height: 30) {
                                 engine.settings.autotune.hardTune.toggle()
