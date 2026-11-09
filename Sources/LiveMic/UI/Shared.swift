@@ -13,21 +13,18 @@ struct RoutingView: View {
         @Bindable var engine = engine
         Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
             GridRow {
-                Label("Input", systemImage: "mic").frame(width: 80, alignment: .leading)
-                Picker("Input", selection: $devices.selectedInputUID) {
+                Label("Interface", systemImage: "mic").frame(width: 90, alignment: .leading)
+                Picker("Interface", selection: $devices.selectedInputUID) {
                     ForEach(devices.inputDevices) { Text($0.name).tag(Optional($0.uid)) }
                 }
                 .labelsHidden()
-                Picker("Kênh", selection: $engine.inputChannelMode) {
-                    ForEach(InputChannelMode.allCases) { Text($0.label).tag($0) }
-                }
-                .labelsHidden()
-                .frame(width: 130)
-                .help("Kênh mic dùng để xử lý (tín hiệu ra loa luôn là mono ở cả 2 bên)")
+                .help("Một interface (ngõ vào) cho cả 8 kênh: mỗi kênh chọn kênh vào mono hoặc cặp stereo trên strip")
+                Text(engine.micEnabled ? "MIC ON" : "MIC OFF — interface không được mở")
+                    .font(.caption.weight(.semibold)).foregroundStyle(engine.micEnabled ? Color.secondary : .orange)
                 Text(summary(devices.selectedInput, input: true)).font(.caption).foregroundStyle(.secondary)
             }
             GridRow {
-                Label("Output", systemImage: "hifispeaker").frame(width: 80, alignment: .leading)
+                Label("Loa (MAIN)", systemImage: "hifispeaker").frame(width: 90, alignment: .leading)
                 Picker("Output", selection: $devices.selectedOutputUID) {
                     ForEach(devices.outputDevices) { Text($0.name).tag(Optional($0.uid)) }
                 }
@@ -39,6 +36,22 @@ struct RoutingView: View {
                 .frame(width: 200)
                 .help("Buffer (frames). Nhỏ hơn = trễ thấp hơn nhưng dễ lách tách hơn.")
                 Text(summary(devices.selectedOutput, input: false)).font(.caption).foregroundStyle(.secondary)
+            }
+            GridRow {
+                Label("Monitor", systemImage: "headphones").frame(width: 90, alignment: .leading)
+                MonitorDevicePicker().labelsHidden()
+                Text(engine.monitorStatus ?? "bus MON").font(.caption).foregroundStyle(engine.monitorStatus == nil ? Color.secondary : .orange)
+                Text(summary(devices.selectedMonitorOutput, input: false)).font(.caption).foregroundStyle(.secondary)
+            }
+            GridRow {
+                Label("Sub", systemImage: "speaker.wave.3").frame(width: 90, alignment: .leading)
+                SubDevicePicker().labelsHidden()
+                Picker("Nguồn sub", selection: $engine.sub.source) {
+                    ForEach(SubOutSettings.SubSource.allCases, id: \.self) { Text($0.label).tag($0) }
+                }
+                .labelsHidden().frame(width: 200)
+                Text(engine.subStatus ?? summary(devices.selectedSubOutput, input: false)).font(.caption)
+                    .foregroundStyle(engine.subStatus == nil ? Color.secondary : .orange)
             }
         }
     }

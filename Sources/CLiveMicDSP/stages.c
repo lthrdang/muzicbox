@@ -87,6 +87,11 @@ static inline void meter_commit(LMMeter *m, float blockPeak, float blockMeanSqua
     if (clips) lm_add_u64(&m->clips, clips);
 }
 
+void lm_meter_commit(LMMeter *m, float blockPeak, float blockMeanSquare, uint32_t clips, uint32_t frames,
+                     double sampleRate) {
+    meter_commit(m, blockPeak, blockMeanSquare, clips, frames, sampleRate);
+}
+
 // MARK: - Input stage
 
 void lm_input_init(LMInputStage *s) {
@@ -362,6 +367,7 @@ void lm_sub_reset(LMSubStage *s, double sampleRate) {
     s->gain = (!on || lm_load_i32(&s->muted) || l <= -90.0f) ? 0.0f : db_to_lin(l);
     s->mainMix = (on && lm_load_i32(&s->mainHighPass)) ? 1.0f : 0.0f;
     s->mainGain = lm_load_i32(&s->mainMuted) ? 0.0f : 1.0f;
+    s->auxMix = lm_load_i32(&s->auxMode) ? 1.0f : 0.0f;
     s->meter.meanSquare = 0;
 }
 
@@ -397,12 +403,21 @@ static void sub_coefs(LMSubStage *s) {
 }
 
 void lm_sub_process(LMSubStage *s, float *mainL, float *mainR, float *subA, float *subB, uint32_t frames) {
+    lm_sub_process_aux(s, mainL, mainR, NULL, subA, subB, frames);
+}
+
+void lm_sub_process_aux(LMSubStage *s, float *mainL, float *mainR, const float *auxIn, float *subA, float *subB,
+                        uint32_t frames) {
     sub_coefs(s);
+    // Source: crossover from the mains (0) or the aux input (1), crossfaded over 20 ms.
+    const float auxTarget = lm_load_i32(&s->auxMode) ? 1.0f : 0.0f;
+    float am = s->auxMix;
     const int on = lm_load_i32(&s->enabled);
     const float lvl = lm_load_f(&s->levelDb);
     const float gainTarget = (!on || lm_load_i32(&s->muted) || lvl <= -90.0f) ? 0.0f : db_to_lin(lvl);
     // The mains are only high-passed when a sub actually plays the low end.
-    const float mixTarget = (on && lm_load_i32(&s->mainHighPass) && (subA || subB)) ? 1.0f : 0.0f;
+    // In aux mode the sub has its own feed, so the mains stay full range.
+    const float mixTarget = (on && lm_load_i32(&s->mainHighPass) && (subA || subB) && auxTarget == 0.0f) ? 1.0f : 0.0f;
     const float mainTarget = lm_load_i32(&s->mainMuted) ? 0.0f : 1.0f;
     const float muteStep = 1.0f / (float)(0.005 * s->sampleRate);   // 5 ms, like the master mute
     float mg = s->mainGain;
@@ -420,6 +435,14 @@ void lm_sub_process(LMSubStage *s, float *mainL, float *mainR, float *subA, floa
         float l = mainL ? mainL[i] : 0.0f, r = mainR ? mainR[i] : 0.0f;
         // Sub: mono sum → subsonic → LR4 low-pass → EQ.
         float x = 0.5f * (l + r);
+        if (am != auxTarget) {
+            if (am < auxTarget) { am += mixStep; if (am > auxTarget) am = auxTarget; }
+            else { am -= mixStep; if (am < auxTarget) am = auxTarget; }
+        }
+        if (am > 0.0f) {
+            float a = auxIn ? auxIn[i] : 0.0f;
+            x += (a - x) * am;
+        }
         if (ssOn) { x = biquad_run(&s->ss[0], s->zSs[0], x); x = biquad_run(&s->ss[1], s->zSs[1], x); }
         x = biquad_run(&s->lp[0], s->zLp[0], x);
         x = biquad_run(&s->lp[1], s->zLp[1], x);
@@ -456,6 +479,7 @@ void lm_sub_process(LMSubStage *s, float *mainL, float *mainR, float *subA, floa
     s->gain = fabsf(g - gainTarget) < 1e-6f ? gainTarget : g;
     s->mainMix = mix;
     s->mainGain = mg;
+    s->auxMix = am;
     meter_commit(&s->meter, peak, frames ? sumSq / (float)frames : 0.0f, clips, frames, s->sampleRate);
 }
 
@@ -480,7 +504,68 @@ void lm_sub_set_eq(LMSubStage *s, int32_t band, float freq, float gainDb, float 
 }
 
 void lm_sub_set_main_muted(LMSubStage *s, bool muted) { lm_store_i32(&s->mainMuted, muted ? 1 : 0); }
+void lm_sub_set_aux(LMSubStage *s, bool aux) { lm_store_i32(&s->auxMode, aux ? 1 : 0); }
 
 float lm_sub_peak(const LMSubStage *s) { return lm_load_f(&s->meter.peak); }
 float lm_sub_rms(const LMSubStage *s) { return lm_load_f(&s->meter.rms); }
 uint64_t lm_sub_clips(const LMSubStage *s) { return lm_load_u64(&s->meter.clips); }
+
+// MARK: - Gain stage (FX return)
+
+void lm_gain_init(LMGainStage *s) {
+    memset(s, 0, sizeof(*s));
+    s->levelDb = 0.0f;
+    s->gain = 1.0f;
+    s->sampleRate = 48000.0;
+}
+
+static inline float gain_target(const LMGainStage *s) {
+    const float db = lm_load_f(&s->levelDb);
+    return (lm_load_i32(&s->muted) || db <= -90.0f) ? 0.0f : db_to_lin(db);
+}
+
+bool lm_gain_allocate(LMGainStage *s, uint32_t inChannels, uint32_t outChannels, uint32_t maxFrames, double sampleRate) {
+    lm_inbuffer_free(&s->in);
+    s->sampleRate = sampleRate > 0 ? sampleRate : 48000.0;
+    s->coef = smoothing_coef(s->sampleRate, 0.010);
+    s->gain = gain_target(s);
+    s->meter.meanSquare = 0;
+    return lm_inbuffer_alloc(&s->in, inChannels, outChannels, maxFrames);
+}
+
+void lm_gain_deallocate(LMGainStage *s) { lm_inbuffer_free(&s->in); }
+
+AudioBufferList *lm_gain_prepare(LMGainStage *s, uint32_t frames) { return lm_inbuffer_prepare(&s->in, frames); }
+
+void lm_gain_process(LMGainStage *s, const AudioBufferList *in, AudioBufferList *out, uint32_t frames) {
+    route_output(&s->in, out, frames);
+    const uint32_t inCh = in->mNumberBuffers, outCh = out->mNumberBuffers;
+    if (inCh == 0 || outCh == 0) return;
+    const float target = gain_target(s), coef = s->coef;
+    float g = s->gain, peak = 0.0f, sumSq = 0.0f;
+    uint32_t clips = 0;
+    for (uint32_t i = 0; i < frames; i++) {
+        g += (target - g) * coef;
+        for (uint32_t c = 0; c < outCh; c++) {
+            const float *src = (const float *)in->mBuffers[c < inCh ? c : inCh - 1].mData;
+            // All reads of frame i happen before its write, so in-place (out aliasing in) is safe.
+            const float y = (src ? src[i] : 0.0f) * g;
+            ((float *)out->mBuffers[c].mData)[i] = y;
+            const float a = fabsf(y);
+            if (a > peak) peak = a;
+            if (a >= 1.0f) clips++;
+            if (c == 0) sumSq += y * y;
+        }
+    }
+    s->gain = fabsf(g - target) < 1e-6f ? target : g;
+    meter_commit(&s->meter, peak, frames ? sumSq / (float)frames : 0.0f, clips, frames, s->sampleRate);
+}
+
+void lm_gain_set(LMGainStage *s, float levelDb, bool muted) {
+    lm_store_f(&s->levelDb, levelDb);
+    lm_store_i32(&s->muted, muted ? 1 : 0);
+}
+
+float lm_gain_peak(const LMGainStage *s) { return lm_load_f(&s->meter.peak); }
+float lm_gain_rms(const LMGainStage *s) { return lm_load_f(&s->meter.rms); }
+uint64_t lm_gain_clips(const LMGainStage *s) { return lm_load_u64(&s->meter.clips); }

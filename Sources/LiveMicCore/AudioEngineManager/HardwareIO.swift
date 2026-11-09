@@ -3,9 +3,13 @@ import AudioToolbox
 import CLiveMicDSP
 import CoreAudio
 
-/// One AUHAL with input and output enabled on a single device (our aggregate, or a device that does both).
-/// Its render callback (`lm_io_render`, C/ObjC) reads the mic, runs the AVAudioEngine graph in
-/// manual-rendering realtime mode and writes the speakers — one IO cycle, one clock.
+/// One AUHAL on a single device (our aggregate, or a device that does both). Output is always enabled;
+/// input only when something is captured (mic and/or app tap). Its render callback (`lm_io_render`,
+/// C/ObjC) reads the inputs, runs the AVAudioEngine graph in manual-rendering realtime mode and writes
+/// the speakers — one IO cycle, one clock.
+///
+/// With MIC OFF and no tap the input element stays disabled (EnableIO input = 0): the HAL then never
+/// starts any input stream for us, so the macOS mic indicator stays off.
 ///
 /// Why not AVAudioEngine's own input/output nodes: on macOS, creating `engine.inputNode` makes the
 /// engine build its own aggregate from the *system default* input/output devices, and switching the
@@ -14,6 +18,7 @@ import CoreAudio
 final class HardwareIO {
     let io: UnsafeMutablePointer<LMIO>
     let device: AudioDeviceID
+    /// Input channels captured (0 = input element disabled).
     let deviceInputChannels: UInt32
     let deviceOutputChannels: UInt32
     let sampleRate: Double
@@ -22,22 +27,33 @@ final class HardwareIO {
 
     static let maxFrames: UInt32 = 4096
 
-    init(device: AudioDeviceID, micOffset: UInt32, micChannels: UInt32, appOffset: UInt32 = 0, appChannels: UInt32 = 0) throws {
+    /// `micFromDevice` false = MIC OFF: the engine gets `micChannels` of silence. `enableInput` false =
+    /// output-only AUHAL (nothing to capture); then no channel of the device is read.
+    /// Mixer form: the whole capture goes to `mixer` (already allocated); the engine's input node serves
+    /// the MAIN bus (bind with a stereo format).
+    convenience init(device: AudioDeviceID, enableInput: Bool, mixer: UnsafeMutablePointer<LMMixer>) throws {
+        try self.init(device: device, enableInput: enableInput, micFromDevice: false, micOffset: 0, micChannels: 1)
+        guard lm_io_set_mixer(io, mixer) else { throw AudioEngineManager.Failure("Không cấp phát được buffer mixer I/O.") }
+    }
+
+    init(device: AudioDeviceID, enableInput: Bool = true, micFromDevice: Bool = true, micOffset: UInt32, micChannels: UInt32,
+         appOffset: UInt32 = 0, appChannels: UInt32 = 0) throws {
         self.device = device
         io = .allocate(capacity: 1)
         lm_io_init(io)
 
-        deviceInputChannels = UInt32(CA.channelCount(device, scope: kAudioObjectPropertyScopeInput))
+        deviceInputChannels = enableInput ? UInt32(CA.channelCount(device, scope: kAudioObjectPropertyScopeInput)) : 0
         deviceOutputChannels = UInt32(CA.channelCount(device, scope: kAudioObjectPropertyScopeOutput))
         sampleRate = CA.get(device, CA.address(kAudioDevicePropertyNominalSampleRate), as: Float64.self) ?? 48_000
 
         // Every stored property is initialized at this point, so if anything below throws, Swift
         // still runs `deinit` — which disposes the unit and frees `io`. No manual cleanup here.
-        guard deviceInputChannels > 0, deviceOutputChannels > 0 else {
+        guard !enableInput || deviceInputChannels > 0, deviceOutputChannels > 0 else {
             throw AudioEngineManager.Failure("Thiết bị I/O thiếu kênh (in \(deviceInputChannels), out \(deviceOutputChannels)).")
         }
-        guard lm_io_allocate(io, deviceInputChannels, micOffset, micChannels, appOffset, appChannels, Self.maxFrames, sampleRate) else {
-            throw AudioEngineManager.Failure("Không cấp phát được buffer I/O (in \(deviceInputChannels), mic offset \(micOffset)).")
+        guard lm_io_allocate(io, deviceInputChannels, micFromDevice, micOffset, micChannels, appOffset, appChannels,
+                             Self.maxFrames, sampleRate) else {
+            throw AudioEngineManager.Failure("Không cấp phát được buffer I/O (in \(deviceInputChannels) — tối đa \(LM_MAX_CAPTURE_CHANNELS), mic offset \(micOffset)).")
         }
         try makeUnit()
     }
@@ -59,8 +75,12 @@ final class HardwareIO {
         self.unit = unit
         io.pointee.unit = unit
 
+        let captures = deviceInputChannels > 0
         var one: UInt32 = 1
-        try check(AudioUnitSetProperty(unit, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Input, 1, &one, 4), "EnableIO input")
+        var input: UInt32 = captures ? 1 : 0
+        // Set explicitly even when 0: the AUHAL's default for the input element must not decide whether
+        // the mic gets opened.
+        try check(AudioUnitSetProperty(unit, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Input, 1, &input, 4), "EnableIO input")
         try check(AudioUnitSetProperty(unit, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Output, 0, &one, 4), "EnableIO output")
 
         var dev = device
@@ -75,11 +95,13 @@ final class HardwareIO {
         var inFormat = Self.floatFormat(sampleRate: sampleRate, channels: deviceInputChannels)
         var outFormat = Self.floatFormat(sampleRate: sampleRate, channels: deviceOutputChannels)
         let asbdSize = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
-        var hwIn = AudioStreamBasicDescription()
-        var hwSize = asbdSize
-        AudioUnitGetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 1, &hwIn, &hwSize)
-        try check(AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 1, &inFormat, asbdSize),
-                  "input format (HAL \(hwIn.mChannelsPerFrame) ch @ \(hwIn.mSampleRate), muốn \(inFormat.mChannelsPerFrame) ch @ \(inFormat.mSampleRate) flags \(inFormat.mFormatFlags))")
+        if captures {
+            var hwIn = AudioStreamBasicDescription()
+            var hwSize = asbdSize
+            AudioUnitGetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 1, &hwIn, &hwSize)
+            try check(AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 1, &inFormat, asbdSize),
+                      "input format (HAL \(hwIn.mChannelsPerFrame) ch @ \(hwIn.mSampleRate), muốn \(inFormat.mChannelsPerFrame) ch @ \(inFormat.mSampleRate) flags \(inFormat.mFormatFlags))")
+        }
         try check(AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &outFormat, asbdSize), "output format")
 
         var callback = AURenderCallbackStruct(inputProc: lm_io_render_callback(), inputProcRefCon: UnsafeMutableRawPointer(io))
@@ -109,6 +131,8 @@ final class HardwareIO {
 
     /// The app-audio channels of the capture (for the app-channel stage). Stable while allocated.
     var appView: UnsafePointer<AudioBufferList>? { lm_io_app_view(io) }
+    /// The mixer FX bus (for the FX source stage). Stable while the mixer is attached.
+    var fxView: UnsafePointer<AudioBufferList>? { lm_io_fx_view(io) }
 
     func start() throws {
         guard let unit else { return }

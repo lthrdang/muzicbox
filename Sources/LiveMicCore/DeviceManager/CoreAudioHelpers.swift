@@ -92,6 +92,10 @@ enum CA {
         return list.reduce(0) { $0 + Int($1.mNumberChannels) }
     }
 
+    static func isRunningSomewhere(_ device: AudioDeviceID) -> Bool? {
+        get(device, address(kAudioDevicePropertyDeviceIsRunningSomewhere), as: UInt32.self).map { $0 != 0 }
+    }
+
     static func fourCC(_ value: UInt32) -> String {
         let bytes = [24, 16, 8, 0].map { UInt8((value >> UInt32($0)) & 0xFF) }
         if bytes.allSatisfy({ $0 >= 32 && $0 < 127 }) {

@@ -10,7 +10,10 @@
 #include <stdint.h>
 #include <CoreAudio/CoreAudioTypes.h>
 
-#define LM_MAX_CHANNELS 16
+#define LM_MAX_CHANNELS 64
+/// Hardware capture (LMIO / mixer sources): every input of the aggregate — an interface with many
+/// inputs, the other members' inputs and up to 8 stereo taps. Only buffer pointers scale with it.
+#define LM_MAX_CAPTURE_CHANNELS 256
 
 // MARK: - Atomics
 
@@ -179,6 +182,7 @@ typedef struct {
     float levelDb;          // ≤ −90 = −∞
     int32_t muted;
     int32_t mainMuted;      // MAIN OUT mute (main L/R only; the sub keeps playing)
+    int32_t auxMode;        // 0 = crossover from main (default), 1 = aux input (lm_sub_process_aux)
     // Audio-thread state
     double sampleRate;
     float cXover, cSubsonic, cEq[2][3], cRate;   // parameter cache for coefficient updates
@@ -189,6 +193,7 @@ typedef struct {
     uint32_t ringPos;
     float gain, mainMix;    // smoothed sub gain; 0 = main dry … 1 = main high-passed
     float mainGain;         // smoothed MAIN OUT gain (mute ramp)
+    float auxMix;           // smoothed source: 0 = crossover from main … 1 = aux input
     // Meter (audio → UI)
     LMMeter meter;
 } LMSubStage;
@@ -209,8 +214,32 @@ uint64_t lm_sub_clips(const LMSubStage *s);
 /// RBJ low-pass biquad. Exposed for tests.
 LMBiquadCoefs lm_biquad_lowpass(double sampleRate, double freq, double q);
 
-// Hardware I/O (exported through this umbrella header).
-#include "LMIO.h"
+// MARK: - Gain stage: level (dB, smoothed) → mute → meter. The FX bus return of the mixer.
+//
+// An effect (in → out, any channel count) with no clamp: FX returns may legitimately exceed 0 dBFS
+// before the main limiter. Gain is one-pole smoothed (10 ms) so level moves and mutes never click.
+
+typedef struct {
+    // Parameters (UI → audio)
+    float levelDb;          // ≤ −90 = −∞
+    int32_t muted;
+    // Audio-thread state
+    double sampleRate;
+    float gain, coef;
+    LMInBuffer in;
+    // Meter (audio → UI): post-gain
+    LMMeter meter;
+} LMGainStage;
+
+void lm_gain_init(LMGainStage *s);
+bool lm_gain_allocate(LMGainStage *s, uint32_t inChannels, uint32_t outChannels, uint32_t maxFrames, double sampleRate);
+void lm_gain_deallocate(LMGainStage *s);
+AudioBufferList *lm_gain_prepare(LMGainStage *s, uint32_t frames);
+void lm_gain_process(LMGainStage *s, const AudioBufferList *in, AudioBufferList *out, uint32_t frames);
+void lm_gain_set(LMGainStage *s, float levelDb, bool muted);
+float lm_gain_peak(const LMGainStage *s);
+float lm_gain_rms(const LMGainStage *s);
+uint64_t lm_gain_clips(const LMGainStage *s);
 
 // MARK: - Clean stage: high-pass (24 dB/oct Butterworth) → noise gate → preamp compressor
 //
@@ -435,3 +464,9 @@ float lm_yin_ex(const float *x, double rate, float minHz, float maxHz, float thr
                 float minEnergy, float *scratchD);
 /// Nearest allowed MIDI note for `midi` (with hysteresis around `current`, −1 = none).
 float lm_tune_snap(float midi, int32_t key, int32_t scaleMask, float current);
+
+// 8-input mixer core (strips, buses, monitor stage).
+#include "LMMixer.h"
+
+// Hardware I/O (exported through this umbrella header). Last: LMIO refers to the mixer and monitor types.
+#include "LMIO.h"

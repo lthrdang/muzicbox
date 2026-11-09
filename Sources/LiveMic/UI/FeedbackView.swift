@@ -1,42 +1,68 @@
 import LiveMicCore
 import SwiftUI
 
-/// Spectrum analyzer + feedback suppressor controls + Ring out.
+/// Spectrum analyzer + feedback suppressor controls + Ring out, for the selected channel.
+/// At most `MixerSettings.maxFeedbackChannels` channels may run the suppressor.
 struct FeedbackView: View {
+    @Environment(AppModel.self) private var model
     @Environment(AudioEngineManager.self) private var engine
 
     var body: some View {
         @Bindable var engine = engine
-        let snap = engine.feedback
+        let i = model.selectedChannel
+        let ch = engine.mixer.channels[i]
+        let fb = $engine.mixer.channels[i].feedback
+        let snap = engine.channelFeedback[i]
         let fixedCount = snap.notches.filter(\.isFixed).count
-        VStack(alignment: .leading, spacing: 10) {
+        let learning = engine.learning[i]
+        let locked = limitReason(engine, channel: i, users: engine.mixer.feedbackChannels,
+                                 max: MixerSettings.maxFeedbackChannels, what: "Chống hú")
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
-                Toggle("Chống hú", isOn: $engine.settings.feedback.enabled).toggleStyle(.switch)
+                Toggle("Chống hú", isOn: Binding(get: { engine.mixer.channels[i].feedback.enabled },
+                                                 set: { engine.mixer.setFeedback($0, channel: i) }))
+                    .toggleStyle(.switch)
+                    .disabled(locked != nil)
                 Button {
-                    engine.isLearning.toggle()
+                    engine.learning[i].toggle()
                 } label: {
-                    Label(engine.isLearning ? "DỪNG HỌC" : "Ring out / Learn",
-                          systemImage: engine.isLearning ? "stop.circle.fill" : "waveform.badge.magnifyingglass")
+                    Label(learning ? "DỪNG HỌC" : "Ring out / Learn",
+                          systemImage: learning ? "stop.circle.fill" : "waveform.badge.magnifyingglass")
                         .frame(minWidth: 150)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(engine.isLearning ? .red : .accentColor)
-                .disabled(!engine.isRunning)
+                .tint(learning ? .red : .accentColor)
+                .disabled(!engine.isRunning || !ch.feedback.enabled)
                 .focusable(false)
-                Button("Reset notch động") { engine.resetNotches(includeFixed: false) }.focusable(false)
-                Button("Reset tất cả", role: .destructive) { engine.resetNotches(includeFixed: true) }.focusable(false)
+                Button("Reset notch động") { engine.resetNotches(channel: i, includeFixed: false) }.focusable(false)
+                    .disabled(!ch.feedback.enabled)
+                Button("Reset tất cả", role: .destructive) { engine.resetNotches(channel: i, includeFixed: true) }.focusable(false)
                 Spacer()
                 Text("Cố định: \(fixedCount)/\(snap.fixedLimit) • Động: \(snap.notches.count - fixedCount) • Tổng \(snap.notches.count)/12 • Phát hiện: \(snap.detections)")
                     .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
             }
             .controlSize(.small)
 
-            if engine.isLearning {
+            if let locked {
+                Label(locked, systemImage: "lock.fill")
+                    .font(.callout).foregroundStyle(.orange)
+                    .padding(6)
+                    .background(.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
+            } else if !ch.feedback.enabled {
+                Text("Chống hú đang TẮT ở CH \(i + 1). Bật công tắc “Chống hú” ở trên để phân tích phổ và tự đặt notch khi hú "
+                     + "(tối đa \(MixerSettings.maxFeedbackChannels) kênh; thường chỉ cần cho kênh mic). \(ch.notches.count) notch cố định đã lưu.")
+                    .font(.callout).foregroundStyle(Console.label)
+                    .padding(6)
+                    .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
+            } else if engine.channelRouting[i].source.isOff {
+                Text("CH \(i + 1) chưa có nguồn — chọn nguồn trên strip để phân tích.").font(.callout).foregroundStyle(.orange)
+            }
+            if learning {
                 Text("ĐANG HỌC: tăng Master từ từ (0,5–1 dB mỗi lần). Mỗi khi hú, app tự đặt notch CỐ ĐỊNH. "
                      + "Khi đã đủ to mà không còn hú, bấm DỪNG HỌC rồi lưu preset để giữ các notch này.")
                     .font(.callout).foregroundStyle(.red)
             }
-            if engine.isLearning && snap.fixedLimitHits > 0 {
+            if learning && snap.fixedLimitHits > 0 {
                 Text("Đã đủ \(snap.fixedLimit) notch cố định — notch mới sẽ là notch động (vẫn chống hú nhưng không lưu). "
                      + "Nếu vẫn còn hú, dùng cắt EQ rộng bên dưới hoặc giảm Master.")
                     .font(.callout).foregroundStyle(.orange)
@@ -47,9 +73,9 @@ struct FeedbackView: View {
                     Text(String(format: "%d notch dồn ở %@–%@ (trung bình %.0f dB): cả dải này đang hú — notch hẹp chỉ đuổi theo tiếng hú. Nên cắt rộng bằng EQ.",
                                 c.count, NotchList.hz(c.lowHz), NotchList.hz(c.highHz), c.averageDepthDb))
                         .font(.callout)
-                    Button(String(format: "Cắt EQ tại %@", NotchList.hz(c.centerHz))) { engine.applyEQCut(for: c) }
+                    Button(String(format: "Cắt EQ tại %@", NotchList.hz(c.centerHz))) { engine.applyEQCut(for: c, channel: i) }
                         .controlSize(.small).focusable(false)
-                        .help("Dùng band Mid của EQ: cắt −3 dB (bấm lại để cắt thêm −3 dB). Sau đó bấm Reset tất cả và Ring out lại.")
+                        .help("Dùng band Mid của EQ kênh: cắt −3 dB (bấm lại để cắt thêm −3 dB). Sau đó bấm Reset tất cả và Ring out lại.")
                 }
                 .padding(6)
                 .background(.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
@@ -59,42 +85,45 @@ struct FeedbackView: View {
                     .font(.callout).foregroundStyle(.orange)
             }
 
-            SpectrumView(snapshot: snap, running: engine.isRunning)
-                .frame(minHeight: 160, maxHeight: 340)
-
-            HStack(alignment: .top, spacing: 16) {
-                NotchList(snapshot: snap)
-                    .frame(maxWidth: .infinity)
+            HStack(alignment: .top, spacing: 12) {
+                VStack(spacing: 8) {
+                    SpectrumView(snapshot: snap, running: engine.isRunning && ch.feedback.enabled)
+                        .frame(minHeight: 150, maxHeight: 300)
+                    NotchList(channel: i, snapshot: snap)
+                }
+                .frame(maxWidth: .infinity)
                 GroupBox("Thông số phát hiện") {
-                    VStack(alignment: .leading, spacing: 4) {
-                        ParamSlider("Ngưỡng PAPR", value: $engine.settings.feedback.paprDb, range: 6...30, step: 0.5, unit: "dB")
+                    VStack(alignment: .leading, spacing: 3) {
+                        ParamSlider("Ngưỡng PAPR", value: fb.paprDb, range: 6...30, step: 0.5, unit: "dB")
                             .help("Đỉnh phải cao hơn phổ xung quanh bấy nhiêu dB. Thấp hơn = nhạy hơn (dễ cắt nhầm).")
-                        ParamSlider("Thời gian tồn tại", value: $engine.settings.feedback.persistenceMs, range: 100...1000, step: 10, unit: "ms")
-                        ParamSlider("Độ ổn định tần số", value: $engine.settings.feedback.stabilityHz, range: 1...15, step: 0.5, unit: "Hz")
+                        ParamSlider("Thời gian tồn tại", value: fb.persistenceMs, range: 100...1000, step: 10, unit: "ms")
+                        ParamSlider("Độ ổn định tần số", value: fb.stabilityHz, range: 1...15, step: 0.5, unit: "Hz")
                             .help("Tần số được dao động tối đa bấy nhiêu. Giọng có vibrato dao động nhiều hơn.")
-                        ParamSlider("Mức tối thiểu", value: $engine.settings.feedback.minLevelDb, range: -80...(-20), step: 1, unit: "dB")
-                        ParamSlider("Q notch", value: $engine.settings.feedback.q, range: 10...60, step: 1, unit: "")
-                        ParamSlider("Độ cắt tối đa", value: $engine.settings.feedback.maxDepthDb, range: 6...30, step: 1, unit: "dB")
-                        ParamSlider("Nhả notch động sau", value: $engine.settings.feedback.liveReleaseSeconds, range: 3...60, step: 1, unit: "s")
+                        ParamSlider("Mức tối thiểu", value: fb.minLevelDb, range: -80...(-20), step: 1, unit: "dB")
+                        ParamSlider("Q notch", value: fb.q, range: 10...60, step: 1, unit: "")
+                        ParamSlider("Độ cắt tối đa", value: fb.maxDepthDb, range: 6...30, step: 1, unit: "dB")
+                        ParamSlider("Nhả notch động sau", value: fb.liveReleaseSeconds, range: 3...60, step: 1, unit: "s")
                         ParamSlider("Notch cố định tối đa", value: Binding(
-                            get: { Float(engine.settings.feedback.maxFixedNotches) },
-                            set: { engine.settings.feedback.maxFixedNotches = Int($0.rounded()) }
+                            get: { Float(engine.mixer.channels[i].feedback.maxFixedNotches) },
+                            set: { engine.mixer.channels[i].feedback.maxFixedNotches = Int($0.rounded()) }
                         ), range: 0...10, step: 1, unit: "/ 12")
                             .help("Số slot Ring out được dùng. Phần còn lại luôn để dành cho notch động.")
-                        Toggle("Bỏ qua đỉnh có chuỗi hài (giọng hát)", isOn: $engine.settings.feedback.rejectHarmonics)
+                        Toggle("Bỏ qua đỉnh có chuỗi hài (giọng hát)", isOn: fb.rejectHarmonics)
                     }
                     .controlSize(.small)
                     .padding(4)
                 }
                 .frame(width: 420)
+                .opacity(ch.feedback.enabled ? 1 : 0.6)
             }
         }
-        .padding(8)
+        .padding(10)
     }
 }
 
 private struct NotchList: View {
     @Environment(AudioEngineManager.self) private var engine
+    let channel: Int
     let snapshot: FeedbackSnapshot
 
     var body: some View {
@@ -114,7 +143,7 @@ private struct NotchList: View {
                                 Text(n.isFixed ? "cố định" : "động").font(.caption).foregroundStyle(n.isFixed ? .purple : .orange)
                                 Text("\(n.hits)×").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                                 Spacer()
-                                Button { engine.removeNotch(slot: n.slot) } label: { Image(systemName: "xmark.circle") }
+                                Button { engine.removeNotch(slot: n.slot, channel: channel) } label: { Image(systemName: "xmark.circle") }
                                     .buttonStyle(.borderless).focusable(false)
                             }
                             .font(.callout)
@@ -122,7 +151,7 @@ private struct NotchList: View {
                     }
                     .padding(4)
                 }
-                .frame(maxHeight: 150)
+                .frame(maxHeight: 110)
             }
         }
     }

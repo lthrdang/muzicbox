@@ -2,7 +2,7 @@ import AVFoundation
 import AudioToolbox
 import CLiveMicDSP
 
-/// Live readouts of the dynamics blocks (for the UI).
+/// Live readouts of one strip's dynamics blocks (for the UI).
 public struct DynamicsReadout: Equatable, Sendable {
     /// Autotune: detected pitch (0 = unvoiced), target note (−1 = none), applied correction.
     public var tuneHz: Float = 0
@@ -15,63 +15,54 @@ public struct DynamicsReadout: Equatable, Sendable {
     public static let idle = DynamicsReadout()
 }
 
-/// The effect blocks between the input stage and the output stage, in signal order:
-/// high-pass + gate (ours) → [feedback suppressor, Phase 3] → EQ → compressor → [AU plugin slot, Phase 4]
-/// → delay → reverb → limiter.
-/// Parameters are set from the main thread through each AU's own parameter API (thread-safe) or the
-/// C kernel's atomics — never by touching the render thread directly.
+/// The Apple AUs that remain in the engine graph now that every channel strip runs in the C mixer:
+/// the FX bus (delay → reverb, both 100 % wet) and the main-bus limiter. Parameters are set from the
+/// main thread through each AU's own parameter API (thread-safe).
 @MainActor
-final class EffectsChain {
-    let clean: AVAudioUnit
-    let cleanKernel: UnsafeMutablePointer<LMCleanStage>
-    let feedbackUnit: AVAudioUnit
-    let feedbackKernel: UnsafeMutablePointer<LMFSStage>
-    private(set) var suppressor: FeedbackSuppressor?
-    private var fixedGeneration = 0
-    let tuneUnit: AVAudioUnit
-    let tuneKernel: UnsafeMutablePointer<LMTuneStage>
-    let eq = EffectsChain.makePEQ()
-    let liveComp: AVAudioUnit
-    let compKernel: UnsafeMutablePointer<LMCompStage>
-    let compressor = AVAudioUnitEffect(audioComponentDescription: EffectsChain.appleEffect(kAudioUnitSubType_DynamicsProcessor))
+final class BusEffects {
     let delay = AVAudioUnitDelay()
     let reverb = AVAudioUnitReverb()
-    let limiter = AVAudioUnitEffect(audioComponentDescription: EffectsChain.appleEffect(kAudioUnitSubType_PeakLimiter))
-    private var applied: ChainSettings?
+    let limiter = AVAudioUnitEffect(audioComponentDescription: BusEffects.appleEffect(kAudioUnitSubType_PeakLimiter))
+    private var appliedFX: FXBusSettings?
+    private var appliedLimiter: ChainSettings.Limiter?
 
-    /// Signal order.
-    /// Both compressors sit in the chain; the one not selected is bypassed.
-    var nodes: [AVAudioUnit] { [clean, feedbackUnit, tuneUnit, eq, liveComp, compressor, delay, reverb, limiter] }
-
-    private init(clean: AVAudioUnit, kernel: UnsafeMutablePointer<LMCleanStage>,
-                 feedback: AVAudioUnit, feedbackKernel: UnsafeMutablePointer<LMFSStage>,
-                 tune: AVAudioUnit, tuneKernel: UnsafeMutablePointer<LMTuneStage>,
-                 comp: AVAudioUnit, compKernel: UnsafeMutablePointer<LMCompStage>) {
-        tuneUnit = tune
-        self.tuneKernel = tuneKernel
-        self.clean = clean
-        cleanKernel = kernel
-        feedbackUnit = feedback
-        self.feedbackKernel = feedbackKernel
-        liveComp = comp
-        self.compKernel = compKernel
-        // Disable the DynamicsProcessor's downward expander: the gate does that job.
-        setParam(compressor, kDynamicsProcessorParam_ExpansionRatio, 1)
-        setParam(compressor, kDynamicsProcessorParam_ExpansionThreshold, -100)
-        setParam(limiter, kLimiterParam_PreGain, 0)
+    init() {
+        AudioUnitSetParameter(limiter.audioUnit, kLimiterParam_PreGain, kAudioUnitScope_Global, 0, 0, 0)
+        // On a send bus the effects return only their wet signal (the dry voice is already on MAIN).
+        delay.wetDryMix = 100
+        reverb.wetDryMix = 100
+        limiter.bypass = false
     }
 
-    static func make() async throws -> EffectsChain {
-        let cleanAV = try await AVAudioUnit.instantiate(with: StageUnits.cleanDescription, options: [])
-        let fsAV = try await AVAudioUnit.instantiate(with: StageUnits.feedbackDescription, options: [])
-        let tuneAV = try await AVAudioUnit.instantiate(with: StageUnits.tuneDescription, options: [])
-        let compAV = try await AVAudioUnit.instantiate(with: StageUnits.compDescription, options: [])
-        guard let unit = cleanAV.auAudioUnit as? CleanStageUnit, let comp = compAV.auAudioUnit as? CompStageUnit,
-              let fs = fsAV.auAudioUnit as? FeedbackStageUnit, let tune = tuneAV.auAudioUnit as? TuneStageUnit else {
-            throw AudioEngineManager.Failure("Không nạp được khối High-pass/Gate/Chống hú/Compressor.")
+    /// Cheap enough on every slider tick; the reverb preset (which rebuilds the reverb's internals) is
+    /// only reloaded when it changes.
+    func apply(_ fx: FXBusSettings, limiter l: ChainSettings.Limiter) {
+        if appliedFX != fx {
+            let previous = appliedFX
+            appliedFX = fx
+            delay.bypass = !fx.delay.enabled
+            delay.delayTime = TimeInterval(fx.delay.timeMs / 1000)
+            delay.feedback = fx.delay.feedbackPercent
+            delay.lowPassCutoff = fx.delay.lowPassCutoff
+            if previous?.reverb.preset != fx.reverb.preset { reverb.loadFactoryPreset(Self.avPreset(fx.reverb.preset)) }
+            reverb.wetDryMix = 100
+            reverb.bypass = !fx.reverb.enabled
         }
-        return EffectsChain(clean: cleanAV, kernel: unit.kernel, feedback: fsAV, feedbackKernel: fs.kernel,
-                            tune: tuneAV, tuneKernel: tune.kernel, comp: compAV, compKernel: comp.kernel)
+        if appliedLimiter != l {
+            appliedLimiter = l
+            // Limiter: always on; attack is also its look-ahead latency.
+            AudioUnitSetParameter(limiter.audioUnit, kLimiterParam_AttackTime, kAudioUnitScope_Global, 0, l.attackMs / 1000, 0)
+            AudioUnitSetParameter(limiter.audioUnit, kLimiterParam_DecayTime, kAudioUnitScope_Global, 0, l.releaseMs / 1000, 0)
+        }
+    }
+
+    /// Main-path latency (seconds): the limiter's look-ahead. The FX bus latency only delays the wet tail.
+    var mainLatency: TimeInterval { limiter.auAudioUnit.shouldBypassEffect ? 0 : limiter.auAudioUnit.latency }
+
+    var latencyBreakdown: String {
+        [("Delay (FX)", delay), ("Reverb (FX)", reverb), ("Limiter", limiter)].map { name, node in
+            String(format: "%@ %.2f ms%@", name, node.auAudioUnit.latency * 1000, node.auAudioUnit.shouldBypassEffect ? " (bypass)" : "")
+        }.joined(separator: ", ")
     }
 
     static func appleEffect(_ subType: OSType) -> AudioComponentDescription {
@@ -79,72 +70,7 @@ final class EffectsChain {
                                   componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0)
     }
 
-    /// Pushes settings to every block. Cheap enough to call on every slider tick; the reverb preset
-    /// (which rebuilds the reverb's internals) is only reloaded when it actually changes.
-    func apply(_ s: ChainSettings) {
-        let previous = applied
-        applied = s
-
-        lm_clean_set_hpf(cleanKernel, s.highPass.enabled, s.highPass.frequency)
-        lm_clean_set_gate(cleanKernel, s.gate.enabled, s.gate.thresholdDb, s.gate.rangeDb, s.gate.releaseMs)
-        let p = s.preampComp
-        lm_clean_set_precomp(cleanKernel, p.enabled, p.amountPercent / 100, p.fast, p.outputDb)
-
-        lm_fs_set_enabled(feedbackKernel, s.feedback.enabled)
-        if let suppressor {
-            suppressor.setParams(s.feedback)
-            if previous?.notches != s.notches {
-                fixedGeneration += 1
-                suppressor.setFixed(s.notches, generation: fixedGeneration)
-            }
-        }
-
-        let t = s.autotune
-        lm_tune_set(tuneKernel, t.enabled, Int32(t.key), t.scale.mask, t.retuneMs, t.amountPercent / 100, t.mixPercent / 100,
-                    t.hardTune)
-
-        Self.configure(eq, s.eq)
-
-        let c = s.compressor
-        lm_comp_set(compKernel, c.enabled && c.type == .liveMic, c.thresholdDb, c.ratio, c.kneeDb,
-                    c.attackMs, c.releaseMs, c.makeupGainDb)
-        compressor.bypass = !(c.enabled && c.type == .apple)
-        setParam(compressor, kDynamicsProcessorParam_Threshold, s.compressor.thresholdDb)
-        setParam(compressor, kDynamicsProcessorParam_HeadRoom, s.compressor.headroomDb)
-        setParam(compressor, kDynamicsProcessorParam_AttackTime, s.compressor.attackMs / 1000)
-        setParam(compressor, kDynamicsProcessorParam_ReleaseTime, s.compressor.releaseMs / 1000)
-        setParam(compressor, kDynamicsProcessorParam_OverallGain, s.compressor.makeupGainDb)
-
-        delay.bypass = !s.delay.enabled
-        delay.delayTime = TimeInterval(s.delay.timeMs / 1000)
-        delay.feedback = s.delay.feedbackPercent
-        delay.lowPassCutoff = s.delay.lowPassCutoff
-        delay.wetDryMix = s.delay.mixPercent
-
-        if previous?.reverb.preset != s.reverb.preset {
-            reverb.loadFactoryPreset(Self.avPreset(s.reverb.preset))
-        }
-        reverb.bypass = !s.reverb.enabled
-        reverb.wetDryMix = s.reverb.mixPercent
-
-        // Limiter: always on.
-        limiter.bypass = false
-        setParam(limiter, kLimiterParam_AttackTime, s.limiter.attackMs / 1000)
-        setParam(limiter, kLimiterParam_DecayTime, s.limiter.releaseMs / 1000)
-    }
-
-    /// A 3-band AVAudioUnitEQ like the channel EQ (low shelf, parametric mid, high shelf).
-    static func makeEQ() -> AVAudioUnitEQ {
-        let e = AVAudioUnitEQ(numberOfBands: 3)
-        e.bands[0].filterType = .lowShelf
-        e.bands[1].filterType = .parametric
-        e.bands[2].filterType = .highShelf
-        for band in e.bands { band.bypass = false }
-        e.globalGain = 0
-        return e
-    }
-
-    /// 4-band AVAudioUnitEQ for a PEQ (mic channel, main bus).
+    /// 4-band AVAudioUnitEQ for a PEQ (main bus).
     static func makePEQ() -> AVAudioUnitEQ {
         let e = AVAudioUnitEQ(numberOfBands: 4)
         e.globalGain = 0
@@ -171,80 +97,6 @@ final class EffectsChain {
         }
     }
 
-    static func configure(_ eq: AVAudioUnitEQ, _ s: ChainSettings.EQ) {
-        eq.bypass = !s.enabled
-        eq.bands[0].frequency = s.lowFrequency
-        eq.bands[0].gain = s.lowGainDb
-        eq.bands[1].frequency = s.midFrequency
-        eq.bands[1].gain = s.midGainDb
-        eq.bands[1].bandwidth = s.midBandwidth
-        eq.bands[2].frequency = s.highFrequency
-        eq.bands[2].gain = s.highGainDb
-    }
-
-    /// Mic-channel blocks before the mix bus (everything except the limiter).
-    var channelNodes: [AVAudioUnit] { Array(nodes.dropLast()) }
-
-    func setFader(_ db: Float, muted: Bool) { lm_comp_set_fader(compKernel, db, muted) }
-
-    /// Starts the detector thread (after the engine has allocated the stage at `sampleRate`).
-    func startAnalysis(sampleRate: Double, settings: ChainSettings, learning: Bool,
-                       onSnapshot: @escaping @Sendable (FeedbackSnapshot) -> Void) {
-        stopAnalysis()
-        fixedGeneration += 1
-        let fs = FeedbackSuppressor(kernel: feedbackKernel, sampleRate: sampleRate, params: settings.feedback,
-                                    fixed: settings.notches, fixedGeneration: fixedGeneration, onSnapshot: onSnapshot)
-        fs.setLearning(learning)
-        fs.start()
-        suppressor = fs
-    }
-
-    /// Synchronous; must run before the chain's audio units are released.
-    func stopAnalysis() {
-        suppressor?.stop()
-        suppressor = nil
-    }
-
-    /// Generation of the last fixed-notch set handed to the detector.
-    var currentFixedGeneration: Int { fixedGeneration }
-
-    func readout() -> DynamicsReadout {
-        var r = DynamicsReadout()
-        r.gateOpen = lm_clean_gate_open(cleanKernel)
-        r.tuneHz = lm_tune_detected_hz(tuneKernel)
-        r.tuneTargetMidi = lm_tune_target_midi(tuneKernel)
-        r.tuneCents = lm_tune_correction_cents(tuneKernel)
-        let g = lm_clean_gate_gain(cleanKernel)
-        r.gateGainDb = g > 0 ? 20 * log10f(g) : -90
-        r.preampReductionDb = lm_clean_precomp_reduction_db(cleanKernel)
-        r.compressorReductionDb = lm_comp_reduction_db(compKernel)
-        if !compressor.bypass {
-            var amount: AudioUnitParameterValue = 0
-            AudioUnitGetParameter(compressor.audioUnit, kDynamicsProcessorParam_CompressionAmount,
-                                  kAudioUnitScope_Global, 0, &amount)
-            r.compressorReductionDb = -abs(amount)
-        }
-        return r
-    }
-
-    /// Processing latency reported by the active blocks (look-ahead), in seconds.
-    /// A bypassed Apple effect passes audio straight through, so it adds nothing.
-    var latency: TimeInterval {
-        nodes.filter { !$0.auAudioUnit.shouldBypassEffect }.reduce(0) { $0 + $1.auAudioUnit.latency }
-    }
-
-    var latencyBreakdown: String {
-        let names = ["HPF/Gate/Preamp comp", "Chống hú", "Autotune", "EQ", "Comp MuzicBox", "Comp Apple", "Delay", "Reverb", "Limiter"]
-        return zip(names, nodes).map { name, node in
-            String(format: "%@ %.2f ms%@", name, node.auAudioUnit.latency * 1000,
-                   node.auAudioUnit.shouldBypassEffect ? " (bypass)" : "")
-        }.joined(separator: ", ")
-    }
-
-    private func setParam(_ unit: AVAudioUnit, _ id: AudioUnitParameterID, _ value: Float) {
-        AudioUnitSetParameter(unit.audioUnit, id, kAudioUnitScope_Global, 0, value, 0)
-    }
-
     static func avPreset(_ p: ReverbPreset) -> AVAudioUnitReverbPreset {
         switch p {
         case .smallRoom: return .smallRoom
@@ -261,5 +113,83 @@ final class EffectsChain {
         case .largeChamber: return .largeChamber
         case .cathedral: return .cathedral
         }
+    }
+}
+
+// MARK: - Strip kernels (C mixer)
+
+extension PEQ.BandType {
+    /// LMPEQType value of the C mixer's PEQ.
+    var lmType: Int32 {
+        switch self {
+        case .lowShelf: return Int32(LMPEQLowShelf.rawValue)
+        case .peak: return Int32(LMPEQPeak.rawValue)
+        case .highShelf: return Int32(LMPEQHighShelf.rawValue)
+        case .highPass: return Int32(LMPEQHighPass.rawValue)
+        case .lowPass: return Int32(LMPEQLowPass.rawValue)
+        }
+    }
+}
+
+/// Pushes one channel's processing to its C strip. Main thread; every call is an atomic store, so this
+/// is cheap — but only the parts that changed are pushed (`old` = what the strip already has).
+/// `fsAllowed` / `tuneAllowed`: the channel is among the first two using that option.
+enum StripPush {
+    static func push(_ s: UnsafeMutablePointer<LMStrip>, _ ch: ChannelSettings, old: ChannelSettings?,
+                     fsAllowed: Bool, tuneAllowed: Bool, oldFSAllowed: Bool?, oldTuneAllowed: Bool?) {
+        func changed<T: Equatable>(_ k: KeyPath<ChannelSettings, T>) -> Bool { old.map { $0[keyPath: k] != ch[keyPath: k] } ?? true }
+        if changed(\.inputGainDb) { lm_strip_set_trim(s, ch.inputGainDb) }
+        if changed(\.invert) { lm_strip_set_invert(s, ch.invert) }
+        if changed(\.highPass) { lm_strip_set_hpf(s, ch.highPass.enabled, ch.highPass.frequency) }
+        if changed(\.gate) { lm_strip_set_gate(s, ch.gate.enabled, ch.gate.thresholdDb, ch.gate.rangeDb, ch.gate.releaseMs) }
+        if changed(\.preampComp) {
+            let p = ch.preampComp
+            lm_strip_set_precomp(s, p.enabled, p.amountPercent / 100, p.fast, p.outputDb)
+        }
+        let fsOn = ch.feedback.enabled && fsAllowed
+        if old == nil || oldFSAllowed != fsAllowed || changed(\.feedback.enabled) { lm_strip_set_fs(s, fsOn) }
+        let tuneOn = ch.autotune.enabled && tuneAllowed
+        if old == nil || oldTuneAllowed != tuneAllowed || changed(\.autotune) {
+            let t = ch.autotune
+            lm_strip_set_tune(s, tuneOn, Int32(t.key), t.scale.mask, t.retuneMs, t.amountPercent / 100, t.mixPercent / 100, t.hardTune)
+        }
+        if changed(\.eq) {
+            lm_strip_set_peq_enabled(s, ch.eq.enabled)
+            for (i, b) in ch.eq.bands.enumerated() {
+                lm_strip_set_peq_band(s, Int32(i), true, b.type.lmType, b.frequency, b.usesGain ? b.gainDb : 0, b.q)
+            }
+        }
+        if changed(\.compressor) {
+            let c = ch.compressor.normalizedForC()
+            lm_strip_set_comp(s, c.enabled, c.thresholdDb, c.ratio, c.kneeDb, c.attackMs, c.releaseMs, c.makeupGainDb)
+        }
+        if changed(\.balance) { lm_strip_set_balance(s, ch.balance) }
+        if changed(\.sends) {
+            let x = ch.sends
+            lm_strip_set_main(s, x.main)
+            lm_strip_set_mon(s, x.monDb, x.monPre)
+            lm_strip_set_sub(s, x.subDb, x.subPre)
+            lm_strip_set_fx(s, x.fxDb, x.fxPre)
+        }
+    }
+
+    static func push(_ s: UnsafeMutablePointer<LMStrip>, routing r: ChannelRouting) {
+        lm_strip_set_fader(s, r.faderDb, r.muted)
+        lm_strip_set_solo(s, r.solo)
+    }
+
+    static func readout(_ s: UnsafeMutablePointer<LMStrip>) -> DynamicsReadout {
+        var r = DynamicsReadout()
+        let clean = lm_strip_clean(s)!
+        let tune = lm_strip_tune(s)!
+        r.gateOpen = lm_strip_gate_open(s)
+        let g = lm_clean_gate_gain(clean)
+        r.gateGainDb = g > 0 ? 20 * log10f(g) : -90
+        r.preampReductionDb = lm_strip_precomp_reduction_db(s)
+        r.compressorReductionDb = lm_strip_comp_reduction_db(s)
+        r.tuneHz = lm_tune_detected_hz(tune)
+        r.tuneTargetMidi = lm_tune_target_midi(tune)
+        r.tuneCents = lm_tune_correction_cents(tune)
+        return r
     }
 }

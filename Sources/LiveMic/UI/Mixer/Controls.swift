@@ -9,6 +9,10 @@ enum Console {
     static let background = Color(red: 0.09, green: 0.10, blue: 0.11)
     static let strip = Color(red: 0.15, green: 0.16, blue: 0.18)
     static let stripEdge = Color.white.opacity(0.07)
+    static let stripSelected = Color(red: 0.20, green: 0.21, blue: 0.24)
+    static let off = Color(white: 0.45)
+    static let mon = Color(red: 0.55, green: 0.75, blue: 1.0)
+    static let fx = Color(red: 0.98, green: 0.70, blue: 0.35)
     static let screen = Color(red: 0.05, green: 0.06, blue: 0.07)
     static let label = Color.white.opacity(0.55)
     static let value = Color.white.opacity(0.92)
@@ -118,6 +122,89 @@ struct Knob: View {
     }
 }
 
+/// Small knob without captions (the strip row shows label and value): drag up/down (⌥ = fine),
+/// double-click = default. `taper` maps the value like a fader (send levels −∞…+10 dB), otherwise linear.
+struct MiniKnob: View {
+    let id: String
+    @Binding var value: Float
+    let range: ClosedRange<Float>
+    var taper: FaderTaper?
+    var defaultValue: Float?
+    var step: Float = 0.5
+    var color: Color = .white
+    var size: CGFloat = 18
+    var help = ""
+
+    var body: some View {
+        let p = CGFloat(position(of: value))
+        let origin: CGFloat = taper == nil && range.lowerBound < 0 && range.upperBound > 0 ? CGFloat(position(of: 0)) : 0
+        // Proportions scale with `size` (18 pt in the screen's send grid, 22…44 pt in the strips).
+        let line = max(2.5, size * 0.09)
+        ZStack {
+            Circle().fill(LinearGradient(colors: [Color(white: 0.30), Color(white: 0.14)], startPoint: .top, endPoint: .bottom))
+                .overlay(Circle().stroke(Color.black.opacity(0.6), lineWidth: 1))
+                .padding(line + max(1, size * 0.06))
+            ArcShape(from: 0, to: 1, inset: line / 2).stroke(Color.white.opacity(0.12), style: StrokeStyle(lineWidth: line, lineCap: .round))
+            ArcShape(from: origin, to: p, inset: line / 2).stroke(color, style: StrokeStyle(lineWidth: line, lineCap: .round))
+            Capsule().fill(Color.white).frame(width: max(1.5, size * 0.06), height: size * 0.26)
+                .offset(y: -size * 0.17)
+                .rotationEffect(.degrees(-135 + 270 * Double(p)))
+        }
+        .frame(width: size, height: size)
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 1)
+                .onChanged { g in
+                    let key = "mini.\(id)"
+                    let start = DragMemory.start[key] ?? position(of: value)
+                    if DragMemory.start[key] == nil { DragMemory.start[key] = start }
+                    let sensitivity: Float = DragMemory.fine ? 0.0007 : 0.006
+                    set(position: min(1, max(0, start - Float(g.translation.height) * sensitivity)))
+                }
+                .onEnded { _ in DragMemory.start["mini.\(id)"] = nil }
+        )
+        .onTapGesture(count: 2) { if let d = defaultValue { value = d } }
+        .help(help.isEmpty ? "Kéo lên/xuống (giữ ⌥ để chỉnh tinh). Nhấp đúp = mặc định." : help)
+    }
+
+    private func position(of v: Float) -> Float {
+        if let taper { return Float(taper.position(of: v)) }
+        let v = min(range.upperBound, max(range.lowerBound, v))
+        return (v - range.lowerBound) / (range.upperBound - range.lowerBound)
+    }
+
+    private func set(position p: Float) {
+        var v = taper.map { $0.value(at: CGFloat(p)) } ?? (range.lowerBound + p * (range.upperBound - range.lowerBound))
+        if step > 0 { v = (v / step).rounded() * step }
+        value = min(range.upperBound, max(range.lowerBound, v))
+    }
+}
+
+/// Tiny lit toggle for strip rows (PRE, Ø, indicators).
+struct TinyToggle: View {
+    let title: String
+    let lit: Bool
+    var color: Color = .green
+    var width: CGFloat = 20
+    var height: CGFloat = 14
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 8, weight: .heavy))
+                .lineLimit(1).minimumScaleFactor(0.7)
+                .foregroundStyle(lit ? Color.black : Console.label)
+                .frame(width: width, height: height)
+                .background(RoundedRectangle(cornerRadius: 3).fill(lit ? color : Color.white.opacity(0.07)))
+                .overlay(RoundedRectangle(cornerRadius: 3).stroke(Color.black.opacity(0.6), lineWidth: 1))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+    }
+}
+
 enum Fmt {
     static func value(_ v: Float, unit: String) -> String {
         switch unit {
@@ -141,17 +228,34 @@ enum Fmt {
     static func hz(_ f: Float) -> String { f >= 1000 ? String(format: "%.2f kHz", f / 1000) : String(format: "%.0f Hz", f) }
 
     static func db(_ v: Float) -> String { v <= -89.9 ? "−∞" : String(format: "%+.1f", v) }
+
+    /// Compact dB for strip rows: "−∞", "−12", "+3.5".
+    static func shortDb(_ v: Float) -> String {
+        if v <= -89.9 { return "−∞" }
+        return String(format: abs(v) < 10 ? "%+.1f" : "%+.0f", v)
+    }
+
+    /// −1…+1 balance as "C", "L40", "R100".
+    static func pan(_ v: Float) -> String {
+        let p = Int((v * 100).rounded())
+        return p == 0 ? "C" : (p < 0 ? "L\(-p)" : "R\(p)")
+    }
+
+    /// Meter fraction for −60…0 dBFS.
+    static func meterFraction(_ db: Float) -> CGFloat { CGFloat(min(1, max(0, (db + 60) / 60))) }
 }
 
 /// Arc of the knob ring; fractions 0…1 map to −135°…+135° from the top.
 struct ArcShape: Shape {
     var from: CGFloat
     var to: CGFloat
+    /// Distance of the arc from the frame's edge (half the stroke width keeps the stroke inside).
+    var inset: CGFloat = 2
 
     func path(in rect: CGRect) -> Path {
         let lo = min(from, to), hi = max(from, to)
         var p = Path()
-        p.addArc(center: CGPoint(x: rect.midX, y: rect.midY), radius: min(rect.width, rect.height) / 2 - 2,
+        p.addArc(center: CGPoint(x: rect.midX, y: rect.midY), radius: min(rect.width, rect.height) / 2 - inset,
                  startAngle: .degrees(135 + 270 * Double(lo)), endAngle: .degrees(135 + 270 * Double(hi)), clockwise: false)
         return p
     }
@@ -407,15 +511,19 @@ struct SectionRow: View {
 /// Dark panel used for strips.
 struct StripPanel<Content: View>: View {
     var width: CGFloat
+    var spacing: CGFloat = 6
+    var padding: CGFloat = 8
+    /// Selected strip: lighter panel + coloured outline.
+    var highlight: Color?
     @ViewBuilder var content: () -> Content
 
     var body: some View {
-        VStack(spacing: 6, content: content)
-            .padding(8)
+        VStack(spacing: spacing, content: content)
+            .padding(padding)
             .frame(width: width)
             .frame(maxHeight: .infinity)
-            .background(RoundedRectangle(cornerRadius: 6).fill(Console.strip))
-            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Console.stripEdge))
+            .background(RoundedRectangle(cornerRadius: 6).fill(highlight == nil ? Console.strip : Console.stripSelected))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(highlight ?? Console.stripEdge, lineWidth: highlight == nil ? 1 : 2))
     }
 }
 

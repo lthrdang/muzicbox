@@ -18,17 +18,42 @@ public enum InputChannelMode: Int32, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// One channel strip's meters and dynamics (refreshed with `LiveMeters`).
+public struct StripMeters: Equatable, Sendable {
+    /// Post-trim (clip = the source itself at full scale).
+    public var input = MeterReading.silent
+    /// Post-fader, post-balance.
+    public var output = MeterReading.silent
+    public var compressorReductionDb: Float = 0
+    public var preampReductionDb: Float = 0
+    public var gateOpen = true
+    public init() {}
+}
+
+/// Mixer bus meters. `fx` is the FX send sum (into delay/reverb), `fxReturn` what comes back into MAIN,
+/// `monitor` the monitor device output (post level/limiter).
+public struct BusMeters: Equatable, Sendable {
+    public var main = MeterReading.silent
+    public var mon = MeterReading.silent
+    public var sub = MeterReading.silent
+    public var fx = MeterReading.silent
+    public var fxReturn = MeterReading.silent
+    public var monitor = MeterReading.silent
+    public init() {}
+}
+
 /// The newest meter values, refreshed at the meter rate (30 Hz) but NOT observed: views that animate
 /// meters read them on their own display timer, so meters never trigger SwiftUI updates.
 public struct LiveMeters: Sendable {
-    public var input = MeterReading.silent
+    /// MAIN after the master/output stage.
     public var output = MeterReading.silent
-    public var app = MeterReading.silent
+    /// The sub device output.
     public var sub = MeterReading.silent
-    public var compressorReductionDb: Float = 0
-    public var preampReductionDb: Float = 0
     public var cpuLoad: Float = 0
     public var cpuPeak: Float = 0
+    /// Every strip (index = channel − 1).
+    public var channels = [StripMeters](repeating: StripMeters(), count: MixerSettings.channelCount)
+    public var buses = BusMeters()
 }
 
 public struct MeterReading: Equatable, Sendable {
@@ -64,9 +89,10 @@ public struct EngineStats: Equatable, Sendable {
     public var overloads: UInt64 = 0
     /// Render cycles where our chain took longer than one buffer period.
     public var overBudget: UInt64 = 0
+    /// Source clips summed over every active strip.
     public var inputClips: UInt64 = 0
     public var outputClips: UInt64 = 0
-    /// Mic read or engine render failures inside the IO callback.
+    /// Input read or engine render failures inside the IO callback.
     public var ioErrors: UInt64 = 0
     public var renderCycles: UInt64 = 0
     public var configChanges = 0
@@ -85,7 +111,8 @@ public struct SessionInfo: Equatable, Sendable {
     public var outputHardwareFrames: UInt32
     public var inputChannels: UInt32
     public var outputChannels: UInt32
-    /// Latency added inside the effect chain (look-ahead etc.), in frames.
+    /// Latency added on the main path (limiter look-ahead + the slowest strip, i.e. one with autotune),
+    /// in frames. Strips without autotune are that much earlier than a tuned strip (no delay compensation).
     public var dspLatencyFrames: UInt32 = 0
 
     /// Round trip: one input buffer + one output buffer + hardware/driver latency on both sides.
@@ -94,8 +121,14 @@ public struct SessionInfo: Equatable, Sendable {
     public func ms(_ frames: UInt32) -> Double { sampleRate > 0 ? Double(frames) / sampleRate * 1000 : 0 }
 }
 
-/// Owns the AVAudioEngine graph: mic → InputStage → OutputStage → main mixer → output.
-/// Main-thread only; the audio thread only ever sees the C kernels.
+/// Owns the audio: the C mixer (8 strips + buses, run inside the IO callback) and the AVAudioEngine
+/// graph that finishes MAIN (FX bus delay/reverb, main PEQ, limiter, master). Main-thread only; the
+/// audio thread only ever sees the C kernels.
+///
+///   capture → lm_mixer_process ─ MAIN ──→ inputNode ───────────────────────────┐
+///                              ─ FX ───→ FX source → delay → reverb → FX return ┤→ bus → main PEQ → limiter → master
+///                              ─ SUB ──→ sub (aux mode)          (crossover mode: from MAIN after master)
+///                              ─ MON ──→ monitor stage → monitor device
 @MainActor
 @Observable
 public final class AudioEngineManager {
@@ -106,6 +139,7 @@ public final class AudioEngineManager {
 
     public static let bufferSizes: [UInt32] = [64, 128, 256, 512]
     public static let preferredSampleRate: Double = 48_000
+    public static let channelCount = MixerSettings.channelCount
 
     public private(set) var runState: RunState = .stopped
     public var isRunning: Bool { runState == .running }
@@ -113,41 +147,59 @@ public final class AudioEngineManager {
 
     // MARK: Parameters (pushed to the kernels immediately)
 
-    /// The app always launches muted.
+    /// The app always launches muted. MUTE also silences the monitor and the sub (panic).
     public var isMuted = true {
-        didSet { if let k = outputUnit?.kernel { lm_output_set_muted(k, isMuted) } }
+        didSet {
+            if let k = outputUnit?.kernel { lm_output_set_muted(k, isMuted) }
+            lm_monitor_set_panic(monitorKernel, isMuted)
+            pushSub()
+        }
     }
     public var masterVolumeDb: Float = -30 {
         didSet { if let k = outputUnit?.kernel { lm_output_set_volume_db(k, masterVolumeDb) } }
     }
-    /// Everything a preset stores (input gain + effect chain). Applied live.
-    public var settings = ChainSettings() {
+    public static let faderRange: ClosedRange<Float> = -90...10
+
+    // MARK: Mixer (scene + routing)
+
+    /// The scene (what a preset stores), applied live. Only what changed is pushed: a slider tick on
+    /// one channel touches only that channel's kernels.
+    public var mixer = MixerSettings() {
+        didSet { mixerChanged(from: oldValue) }
+    }
+    /// Per channel: source, fader, mute, solo. Not in presets (the app persists it via `onRoutingChange`).
+    /// A source change on a running engine restarts it (taps/aggregate may change); prefer `setSource`.
+    public var channelRouting = ChannelRouting.defaults() {
+        didSet { routingChanged(from: oldValue) }
+    }
+    @ObservationIgnored public var onRoutingChange: (([ChannelRouting]) -> Void)?
+    /// Strip is part of the running I/O (has a source that resolved to capture channels).
+    public private(set) var channelActive = [Bool](repeating: false, count: AudioEngineManager.channelCount)
+    /// Why a channel isn't delivering audio (tap failed, interface channel missing, MIC OFF…), nil when fine.
+    public private(set) var channelStatus = [String?](repeating: nil, count: AudioEngineManager.channelCount)
+    /// Per-strip dynamics (gate, GR, tune readouts) at ~10 Hz.
+    public private(set) var stripDynamics = [DynamicsReadout](repeating: .idle, count: AudioEngineManager.channelCount)
+    /// Per-strip feedback analyzer snapshot (spectrum ~20×/s) — only the feedback page should read it.
+    public private(set) var channelFeedback = [FeedbackSnapshot](repeating: .empty, count: AudioEngineManager.channelCount)
+    /// Per-strip notches, published only when they change.
+    public private(set) var channelNotches = [[NotchInfo]](repeating: [], count: AudioEngineManager.channelCount)
+    /// "Ring out / Learn" per channel: notches placed while on become fixed (saved with the preset).
+    public var learning = [Bool](repeating: false, count: AudioEngineManager.channelCount) {
         didSet {
-            if let k = inputUnit?.kernel { lm_input_set_gain_db(k, settings.inputGainDb) }
-            effects?.apply(settings)
-            pushApp()
-            // Switching compressor type / limiter attack changes the chain's look-ahead.
-            if let fx = effects, var info = session {
-                let frames = UInt32((fx.latency * info.sampleRate).rounded())
-                if frames != info.dspLatencyFrames { info.dspLatencyFrames = frames; session = info }
+            for i in learning.indices where i < oldValue.count && learning[i] != oldValue[i] {
+                analysis[i]?.suppressor.setLearning(learning[i])
+                record(learning[i] ? "CH \(i + 1) ring out: BẮT ĐẦU học"
+                                   : "CH \(i + 1) ring out: dừng học (\(mixer.channels[i].notches.count) notch cố định)")
             }
         }
     }
-    /// Channel fader (post-compressor, pre-delay/reverb). Not stored in presets, like the master.
-    public var channelFaderDb: Float = 0 {
-        didSet { effects?.setFader(channelFaderDb, muted: channelMuted) }
-    }
-    public var channelMuted = false {
-        didSet { effects?.setFader(channelFaderDb, muted: channelMuted) }
-    }
-    public static let faderRange: ClosedRange<Float> = -90...10
 
     // MARK: Main bus
 
-    /// MAIN bus EQ (4-band Yamaha-style PEQ) on the whole mix (mic + app), before the limiter.
+    /// MAIN bus EQ (4-band Yamaha-style PEQ) on the whole mix, before the limiter.
     /// System tuning: not part of presets; the app stores it on its own (`onSystemChange`).
     public var mainEQ = PEQ() {
-        didSet { if let e = mainEQNode { EffectsChain.configure(e, mainEQ) }; if mainEQ != oldValue { onSystemChange?() } }
+        didSet { if let e = mainEQNode { BusEffects.configure(e, mainEQ) }; if mainEQ != oldValue { onSystemChange?() } }
     }
     /// Mutes only the main L/R out (the sub keeps playing). MUTE (`isMuted`) silences everything.
     public var mainOutMuted = false {
@@ -159,6 +211,7 @@ public final class AudioEngineManager {
     // MARK: Sub out
 
     /// Sub tuning (live). The device is `DeviceManager.selectedSubOutputUID`; changing it needs a restart.
+    /// `sub.source`: crossover from MAIN or the mixer's SUB aux bus.
     public var sub = SubOutSettings() {
         didSet { pushSub(); if sub != oldValue { onSubChange?(sub); onSystemChange?() } }
     }
@@ -175,20 +228,38 @@ public final class AudioEngineManager {
     }()
     private var subHold = PeakHold()
 
-    // MARK: CH 2 — app audio (process tap)
+    // MARK: Monitor out
 
-    /// Which app(s) CH 2 listens to. Changing it while running restarts the engine (~1 s gap).
-    public var appSource: AppInputSource = .off
-    public var appFaderDb: Float = 0 { didSet { pushApp() } }
-    public var appMuted = false { didSet { pushApp() } }
-    public private(set) var appMeter = MeterReading.silent
-    /// Why CH 2 isn't delivering audio (tap failed, permission…), nil when fine or off.
-    public private(set) var appStatus: String?
-    /// CH 2 is part of the running graph.
-    public private(set) var appActive = false
-    public var inputChannelMode: InputChannelMode = .left {
-        didSet { if let k = inputUnit?.kernel { lm_input_set_channel_mode(k, inputChannelMode.rawValue) } }
+    /// Monitor master (the MON bus → `DeviceManager.selectedMonitorOutputUID`). Not in presets.
+    public var monitorLevelDb: Float = 0 {
+        didSet { lm_monitor_set_level(monitorKernel, monitorLevelDb); if monitorLevelDb != oldValue { onMonitorChange?() } }
     }
+    public var monitorMuted = false {
+        didSet { lm_monitor_set_muted(monitorKernel, monitorMuted); if monitorMuted != oldValue { onMonitorChange?() } }
+    }
+    @ObservationIgnored public var onMonitorChange: (() -> Void)?
+    public private(set) var monitorMeter = MeterReading.silent
+    public private(set) var monitorActive = false
+    /// Why the monitor isn't playing (device missing, same as main/sub…), nil when fine or none selected.
+    public private(set) var monitorStatus: String?
+    private let monitorKernel: UnsafeMutablePointer<LMMonitorStage> = {
+        let k = UnsafeMutablePointer<LMMonitorStage>.allocate(capacity: 1)
+        lm_monitor_init(k)
+        lm_monitor_set_panic(k, true)   // follows isMuted (starts muted)
+        return k
+    }()
+    private var monitorHold = PeakHold()
+
+    // MARK: Inputs
+
+    /// MIC OFF ("mic eject"): the input device is never opened — it is not a sub-device of the aggregate
+    /// and the AUHAL input element is enabled only when a tap needs it — so the macOS mic indicator stays
+    /// off and no mic permission is needed. Interface channels then show `MIC OFF` and process nothing.
+    /// With MIC ON the input device is still only opened when some channel uses the interface.
+    /// Takes effect on (re)start; use `setMicEnabled` to switch a running engine. Persisted by the app layer.
+    public var micEnabled = true
+    /// Why MIC OFF may not be fully honoured (an aggregate member with its own inputs), nil when fine.
+    public private(set) var micStatus: String?
     /// Takes effect on (re)start; the UI calls `applyRouting()` after changing it.
     public var bufferSize: UInt32 = 128
     /// Self-test only: run even without mic permission (macOS then delivers silence as input).
@@ -200,23 +271,11 @@ public final class AudioEngineManager {
     /// ~10 Hz — enough for numbers and text, and cheap for SwiftUI.
     @ObservationIgnored public private(set) var live = LiveMeters()
     @ObservationIgnored private var pollCount = 0
-    public private(set) var inputMeter = MeterReading.silent
     public private(set) var outputMeter = MeterReading.silent
     public private(set) var stats = EngineStats()
-    public private(set) var dynamics = DynamicsReadout.idle
-    /// Full analyzer snapshot (spectrum ~20×/s) — only the feedback page should read this.
-    public private(set) var feedback = FeedbackSnapshot.empty
-    /// Current notches, published only when they change (cheap for views that just list/count them).
-    public private(set) var notches: [NotchInfo] = []
-
-    /// "Ring out / Learn": notches placed while on become fixed (saved with the preset).
-    public var isLearning = false {
-        didSet {
-            effects?.suppressor?.setLearning(isLearning)
-            if isLearning != oldValue { record(isLearning ? "Ring out: BẮT ĐẦU học" : "Ring out: dừng học (\(settings.notches.count) notch cố định)") }
-        }
-    }
     public private(set) var session: SessionInfo?
+    /// The capture/output layout of the running I/O (debug, self-test).
+    public private(set) var layout: AggregateLayout?
     public private(set) var log: [String] = []
     public private(set) var runningSince: Date?
 
@@ -225,15 +284,25 @@ public final class AudioEngineManager {
     private let devices: DeviceManager
     private var engine: AVAudioEngine?
     private var hardware: HardwareIO?
-    private var effects: EffectsChain?
+    private var busFX: BusEffects?
     private var deviceListeners: [(AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
     private var aggregate: AggregateDevice?
-    private var inputUnit: InputStageUnit?
     private var outputUnit: OutputStageUnit?
-    private var appUnit: AppSourceUnit?
-    private var appEQ: AVAudioUnitEQ?
-    private var tap: ProcessTap?
-    private var appHold = PeakHold()
+    private var fxSourceUnit: AppSourceUnit?
+    private var fxReturnUnit: GainStageUnit?
+    /// The mixer is permanent (~1.3 MB, allocated once); its buffers/kernels are (re)allocated per run.
+    private let mixerKernel: UnsafeMutablePointer<LMMixer> = {
+        let m = UnsafeMutablePointer<LMMixer>.allocate(capacity: 1)
+        lm_mixer_init(m)
+        return m
+    }()
+    private var taps: [ProcessTap] = []
+    private var tapUIDByKey: [String: String] = [:]
+    private var analysis: [Int: StripAnalysis] = [:]
+    private var stripInHold = [PeakHold](repeating: PeakHold(), count: AudioEngineManager.channelCount)
+    private var stripOutHold = [PeakHold](repeating: PeakHold(), count: AudioEngineManager.channelCount)
+    private var busHold = [PeakHold](repeating: PeakHold(), count: 5)
+    @ObservationIgnored var suppressRoutingRestart = false
     private var ioDevice = AudioDeviceID(kAudioObjectUnknown)
     private var activeInputUID: String?
     private var activeOutputUID: String?
@@ -253,16 +322,33 @@ public final class AudioEngineManager {
     private var restartTask: Task<Void, Never>?
     private var recentRestarts: [Date] = []
     private var generation = 0
-    private var inputHold = PeakHold()
     private var outputHold = PeakHold()
     private let logger = Logger(subsystem: "local.livemic.LiveMic", category: "engine")
+
+    /// One feedback suppressor (detector thread) per FS strip.
+    private final class StripAnalysis {
+        let suppressor: FeedbackSuppressor
+        var fixedGeneration: Int
+        init(suppressor: FeedbackSuppressor, fixedGeneration: Int) {
+            self.suppressor = suppressor
+            self.fixedGeneration = fixedGeneration
+        }
+    }
 
     public init(devices: DeviceManager) {
         self.devices = devices
         devices.onDevicesChanged = { [weak self] in
             MainActor.assumeIsolated { self?.devicesChanged() }
         }
+        // The kernels are permanent: give them the defaults now so a start only has to allocate.
+        pushMixer(old: nil)
+        pushAllRouting()
+        pushSub()
+        lm_monitor_set_level(monitorKernel, monitorLevelDb)
+        lm_monitor_set_muted(monitorKernel, monitorMuted)
     }
+
+    func strip(_ i: Int) -> UnsafeMutablePointer<LMStrip> { lm_mixer_strip(mixerKernel, Int32(i))! }
 
     // MARK: - Transport
 
@@ -272,7 +358,7 @@ public final class AudioEngineManager {
 
     public func toggleMute() { isMuted.toggle() }
 
-    /// Emergency mute (Esc). The output stage fades to silence within 5 ms.
+    /// Emergency mute (Esc). The output stage fades to silence within 5 ms (monitor and sub too).
     public func panicMute() {
         if !isMuted { record("MUTE khẩn cấp") }
         isMuted = true
@@ -286,7 +372,7 @@ public final class AudioEngineManager {
     }
 
     public func stop() {
-        isLearning = false
+        learning = [Bool](repeating: false, count: Self.channelCount)
         restartTask?.cancel()
         generation += 1
         teardown()
@@ -305,7 +391,7 @@ public final class AudioEngineManager {
     public func resetStats() {
         carried = EngineStats()
         // Live counters belong to the audio thread; subtract their current values instead of zeroing.
-        if let k = inputUnit?.kernel { carried.inputClips = 0 &- lm_input_clips(k) }
+        carried.inputClips = 0 &- stripInputClips()
         if let o = outputUnit?.kernel { carried.outputClips = 0 &- lm_output_clips(o) }
         if let io = hardware?.io {
             carried.renderCycles = 0 &- lm_io_cycles(io)
@@ -318,6 +404,38 @@ public final class AudioEngineManager {
         record("Reset bộ đếm")
     }
 
+    // MARK: - Sources
+
+    /// Changes one channel's source. A running engine restarts so taps and the aggregate are rebuilt
+    /// (~1 s gap); interface-to-interface changes restart too (the strip's capture offset is set
+    /// before the AUHAL starts — not real-time safe to change while it runs).
+    public func setSource(_ source: ChannelSource, channel: Int) async {
+        guard channelRouting.indices.contains(channel), channelRouting[channel].source != source else { return }
+        suppressRoutingRestart = true
+        channelRouting[channel].source = source
+        suppressRoutingRestart = false
+        record("CH \(channel + 1) nguồn: \(source.label)")
+        if runState == .running || runState == .starting {
+            restartTask?.cancel()
+            teardown()
+            await startEngine()
+        } else {
+            channelStatus[channel] = nil
+        }
+    }
+
+    /// MIC ON/OFF; restarts a running engine so the mic joins/leaves the I/O (~1 s gap, like a source change).
+    public func setMicEnabled(_ on: Bool) async {
+        guard on != micEnabled else { return }
+        micEnabled = on
+        record(on ? "MIC ON — mở lại thiết bị micro" : "MIC OFF — không mở thiết bị micro (chỉ app/sub/loa)")
+        if runState == .running || runState == .starting {
+            restartTask?.cancel()
+            teardown()
+            await startEngine()
+        }
+    }
+
     // MARK: - Start / teardown
 
     private func startEngine() async {
@@ -326,36 +444,63 @@ public final class AudioEngineManager {
         let myGeneration = generation
 
         do {
-            guard let input = devices.selectedInput else { throw Failure("Chưa chọn input (mic).") }
+            let routing = channelRouting
+            // The input device is opened only with MIC ON and when some channel uses the interface;
+            // otherwise it is nil from here on, so nothing below can open it.
+            let wantsInterface = micEnabled && routing.contains { $0.source.usesInterface }
+            let input: AudioDevice?
+            if wantsInterface {
+                guard let d = devices.selectedInput else { throw Failure("Chưa chọn input (mic).") }
+                input = d
+            } else {
+                input = nil
+            }
             guard let output = devices.selectedOutput else { throw Failure("Chưa chọn output (loa).") }
-            guard !requiresMicPermission || MicPermission.current == .granted else {
+            guard input == nil || !requiresMicPermission || MicPermission.current == .granted else {
                 throw Failure("Chưa có quyền micro (System Settings → Privacy & Security → Microphone).")
             }
             _ = StageUnits.register
+            channelStatus = [String?](repeating: nil, count: Self.channelCount)
 
-            record("Start: \(input.name) → \(output.name), buffer \(bufferSize)")
+            let inName = input?.name ?? (micEnabled ? "không kênh nào dùng interface (mic không mở)" : "MIC OFF")
+            record("Start: \(inName) → \(output.name), buffer \(bufferSize)")
+            record("Nguồn kênh: " + routing.enumerated().filter { !$0.element.source.isOff }
+                .map { "CH \($0.offset + 1) \($0.element.source.label)" }.joined(separator: ", "))
 
-            // 1. Unify the sample rate at 48 kHz when both devices support it.
-            await unifySampleRate(input: input, output: output)
+            // 1. Unify the sample rate at 48 kHz when every device in use supports it.
+            await unifySampleRate([input, output].compactMap { $0 })
 
-            // 2a. CH 2: a process tap for the chosen app(s). A failure only disables CH 2.
-            appStatus = nil
-            if appSource != .off {
+            // 2a. One process tap per distinct app source (channels with the same source share it).
+            //     A failure only disables the channels using it.
+            var tapErrors: [String: String] = [:]
+            let appSources = routing.compactMap(\.source.appSource).reduce(into: [AppInputSource]()) { if !$0.contains($1) { $0.append($1) } }
+            let tappedApps = Set(appSources.compactMap { s -> String? in if case .app(let id, _) = s { return id } else { return nil } })
+            for src in appSources {
+                let users = routing.indices.filter { routing[$0].source.appSource == src }.map { "CH \($0 + 1)" }.joined(separator: ", ")
+                // "All apps" leaves out the apps other channels tap on their own (heard once, not twice).
+                let excluded = src == .allApps ? tappedApps : []
+                var lastError: String?
                 // Right after an aggregate is torn down (restart), the HAL can refuse a new tap for a
                 // moment (returns noErr but no object) — retry briefly.
                 for attempt in 0..<15 {
                     do {
-                        tap = try ProcessTap.create(appSource)
-                        record("CH 2: tap [\(tap!.id)] cho \(appSource.label)" + (attempt > 0 ? " (lần thử \(attempt + 1))" : ""))
-                        appStatus = nil
+                        let tap = try ProcessTap.create(src, excludingBundleIDs: excluded)
+                        taps.append(tap)
+                        tapUIDByKey[src.key] = tap.uid
+                        record("\(users): tap [\(tap.id)] cho \(src.label)" + (excluded.isEmpty ? "" : " (trừ \(excluded.sorted().joined(separator: ", ")))")
+                               + (attempt > 0 ? " (lần thử \(attempt + 1))" : ""))
+                        lastError = nil
                         break
                     } catch {
-                        appStatus = error.localizedDescription
+                        lastError = error.localizedDescription
                         try? await Task.sleep(for: .milliseconds(100))
                     }
                 }
-                if let s = appStatus { record("CH 2: \(s)") }
-                guard myGeneration == generation else { tap?.destroy(); tap = nil; return }
+                if let e = lastError {
+                    tapErrors[src.key] = e
+                    record("\(users): \(e)")
+                }
+                guard myGeneration == generation else { destroyTaps(); return }
             }
 
             // 2b. Sub out device (must be a different device than the main output).
@@ -365,133 +510,165 @@ public final class AudioEngineManager {
                 if let d = devices.selectedSubOutput {
                     if d.uid == output.uid {
                         subStatus = "Sub phải là thiết bị khác ngõ ra chính."
-                    } else if d.uid == input.uid {
-                        subStatus = "Sub trùng thiết bị micro — chưa hỗ trợ."
                     } else {
                         subDevice = d
-                        if d.supports(sampleRate: Self.preferredSampleRate), d.nominalSampleRate != Self.preferredSampleRate {
-                            setNominalRate(d.id, Self.preferredSampleRate)
-                        }
+                        setRateIfSupported(d)
                     }
                 } else {
-                    subStatus = "Không thấy thiết bị sub (\(uid.split(separator: ":").dropFirst().first ?? "?")) — đã rút?"
+                    subStatus = "Không thấy thiết bị sub (\(Self.shortUID(uid))) — đã rút?"
                 }
                 if let s = subStatus { record("SUB: \(s)") }
             }
 
-            // 2c. One clock domain: same device directly, otherwise a private aggregate
-            //     (always one when CH 2 has a tap or a sub device is used: they join the aggregate).
-            if input.id == output.id && tap == nil && subDevice == nil {
-                ioDevice = input.id
-                record("Input và output cùng thiết bị → dùng trực tiếp")
+            // 2c. Monitor device (different from the main output and from the sub).
+            monitorStatus = nil
+            var monitorDevice: AudioDevice?
+            if let uid = devices.selectedMonitorOutputUID {
+                if let d = devices.selectedMonitorOutput {
+                    if d.uid == output.uid {
+                        monitorStatus = "Monitor phải là thiết bị khác ngõ ra chính."
+                    } else if d.uid == subDevice?.uid {
+                        monitorStatus = "Monitor phải là thiết bị khác sub."
+                    } else {
+                        monitorDevice = d
+                        setRateIfSupported(d)
+                    }
+                } else {
+                    monitorStatus = "Không thấy thiết bị monitor (\(Self.shortUID(uid))) — đã rút?"
+                }
+                if let s = monitorStatus { record("MONITOR: \(s)") }
+            }
+
+            // 2d. One clock domain: the output device directly, otherwise a private aggregate (always one
+            //     with taps, a sub or a monitor device: they join it). The mic joins only when opened.
+            let needsAggregate = !taps.isEmpty || subDevice != nil || monitorDevice != nil || (input != nil && input?.id != output.id)
+            if !needsAggregate {
+                ioDevice = output.id
+                record(input == nil ? "Không mở input, không tap/sub/monitor → dùng trực tiếp loa (chỉ output)"
+                                    : "Input và output cùng thiết bị → dùng trực tiếp")
             } else {
-                let agg = try AggregateDevice.create(inputUID: input.uid, outputUID: output.uid, tapUID: tap?.uid,
-                                                     subUID: subDevice?.uid)
+                let agg = try AggregateDevice.create(inputUID: input?.uid, outputUID: output.uid, tapUIDs: taps.map(\.uid),
+                                                     subUID: subDevice?.uid, monitorUID: monitorDevice?.uid)
                 aggregate = agg
                 try await agg.waitUntilReady()
                 ioDevice = agg.id
                 setNominalRate(agg.id, Self.preferredSampleRate)
                 record("Aggregate [\(agg.id)] sub-devices: \(agg.subDeviceUIDs.joined(separator: ", "))")
-                record("Drift compensation cho mic: \(agg.inputDriftCompensationEnabled.map { $0 ? "BẬT" : "TẮT" } ?? "không đọc được")")
+                for (label, d) in [("mic", input), ("sub", subDevice), ("monitor", monitorDevice)] {
+                    guard let d, d.uid != output.uid else { continue }
+                    record("Drift compensation cho \(label): \(agg.driftCompensationEnabled(uid: d.uid).map { $0 ? "BẬT" : "TẮT" } ?? "không đọc được")")
+                }
             }
             guard myGeneration == generation else { return }
+            // Inputs are captured only for the interface and/or taps; otherwise the AUHAL is output-only.
+            let captureInput = input != nil || !taps.isEmpty
+            micStatus = !micEnabled && captureInput ? Self.micOffWarning(output: output, sub: subDevice, monitor: monitorDevice) : nil
+            if let w = micStatus { record("MIC OFF: \(w)") }
 
             // 3. IO buffer size (set on the device; the AUHAL follows it).
             let bufStatus = CA.set(ioDevice, CA.address(kAudioDevicePropertyBufferFrameSize), bufferSize)
             if bufStatus != noErr { record("Không đặt được buffer \(bufferSize) (OSStatus \(bufStatus))") }
 
-            // 4. Hardware I/O on our device. In an aggregate the output device is the first sub-device,
-            //    so its input channels (if any) come first; the mic's channels follow.
-            let micOffset = aggregate != nil && input.id != output.id ? UInt32(output.inputChannels) : 0
-            let micChannels = UInt32(min(2, max(1, input.inputChannels)))
-            // The tap's (stereo) channels come after every sub-device input.
-            let totalIn = UInt32(CA.channelCount(ioDevice, scope: kAudioObjectPropertyScopeInput))
-            var appOffset: UInt32 = 0, appChannels: UInt32 = 0
-            if tap != nil {
-                if totalIn >= micOffset + micChannels + 2 {
-                    appOffset = totalIn - 2
-                    appChannels = 2
-                } else {
-                    appStatus = "Tap app không xuất hiện trong thiết bị (\(totalIn) kênh vào)."
-                    record("CH 2: \(appStatus!)")
+            // 4. Where every strip reads and where sub/monitor write, from the real layout.
+            let layout = AggregateLayout.read(device: ioDevice, uid: aggregate?.uid ?? output.uid, expectedTaps: taps)
+            self.layout = layout
+            record("Layout: \(layout.summary)")
+            let halIn = CA.channelCount(ioDevice, scope: kAudioObjectPropertyScopeInput)
+            if captureInput && halIn != layout.totalInputs {
+                record("Cảnh báo layout: HAL báo \(halIn) kênh vào, các thành phần cộng lại \(layout.totalInputs)")
+            }
+            var plans = ChannelPlanner.strips(sources: routing.map(\.source), micEnabled: micEnabled, interfaceUID: input?.uid,
+                                              tapUIDs: tapUIDByKey, layout: layout)
+            for i in plans.indices {
+                if let src = routing[i].source.appSource, let e = tapErrors[src.key] { plans[i] = StripPlan(status: e) }
+                if plans[i].channels > 0, captureInput, plans[i].offset + plans[i].channels > halIn {
+                    plans[i] = StripPlan(status: "Kênh \(plans[i].offset + 1) không có trong thiết bị (\(halIn) kênh vào)")
                 }
             }
-            let hardware = try HardwareIO(device: ioDevice, micOffset: micOffset, micChannels: micChannels,
-                                          appOffset: appOffset, appChannels: appChannels)
+
+            // 5. Mixer + hardware I/O on our device.
+            let rate = CA.get(ioDevice, CA.address(kAudioDevicePropertyNominalSampleRate), as: Float64.self) ?? Self.preferredSampleRate
+            guard lm_mixer_allocate(mixerKernel, HardwareIO.maxFrames, rate) else { throw Failure("Không cấp phát được mixer.") }
+            for (i, p) in plans.enumerated() {
+                _ = lm_mixer_set_source(mixerKernel, Int32(i), UInt32(p.offset), UInt32(p.channels))
+            }
+            channelActive = plans.map { $0.channels > 0 }
+            channelStatus = plans.map(\.status)
+            for (i, p) in plans.enumerated() where !routing[i].source.isOff {
+                record("CH \(i + 1) [\(mixer.channels[i].name)] \(routing[i].source.label): "
+                       + (p.channels > 0 ? "kênh vào \(AggregateLayout.range(p.offset, p.channels))" : (p.status ?? "tắt")))
+            }
+            let hardware = try HardwareIO(device: ioDevice, enableInput: captureInput, mixer: mixerKernel)
+            if hardware.sampleRate != rate {
+                guard lm_mixer_allocate(mixerKernel, HardwareIO.maxFrames, hardware.sampleRate) else { throw Failure("Không cấp phát được mixer.") }
+                guard lm_io_set_mixer(hardware.io, mixerKernel) else { throw Failure("Không cấp phát được buffer mixer I/O.") }
+            }
             // The sub stage always runs (it also does MAIN OUT mute); its outputs exist only with a sub device.
             lm_sub_reset(subKernel, hardware.sampleRate)
             lm_io_set_sub(hardware.io, subKernel, 0, 0)
-            // Sub outputs follow the main device's outputs (and the mic device's, if it has any).
             if let subDevice {
-                let subOffset = UInt32(output.outputChannels) + (input.id != output.id ? UInt32(input.outputChannels) : 0)
-                let subCh = UInt32(min(2, subDevice.outputChannels))
-                if hardware.deviceOutputChannels >= subOffset + subCh, subCh > 0 {
-                    lm_io_set_sub(hardware.io, subKernel, subOffset, subCh)
+                if let o = ChannelPlanner.outputs(of: subDevice.uid, layout: layout), o.offset + o.channels <= Int(hardware.deviceOutputChannels) {
+                    lm_io_set_sub(hardware.io, subKernel, UInt32(o.offset), UInt32(o.channels))
                     subActive = true
-                    record("SUB: \(subDevice.name) = kênh ra \(subOffset + 1)–\(subOffset + subCh)")
+                    record("SUB: \(subDevice.name) = kênh ra \(AggregateLayout.range(o.offset, o.channels))")
                 } else {
                     subStatus = "Thiết bị sub chưa xuất hiện trong aggregate (\(hardware.deviceOutputChannels) kênh ra)."
                     record("SUB: \(subStatus!)")
                 }
             }
+            lm_monitor_reset(monitorKernel, hardware.sampleRate)
+            lm_io_set_monitor(hardware.io, monitorKernel, 0, 0)
+            if let monitorDevice {
+                if let o = ChannelPlanner.outputs(of: monitorDevice.uid, layout: layout), o.offset + o.channels <= Int(hardware.deviceOutputChannels) {
+                    lm_io_set_monitor(hardware.io, monitorKernel, UInt32(o.offset), UInt32(o.channels))
+                    monitorActive = true
+                    record("MONITOR: \(monitorDevice.name) = kênh ra \(AggregateLayout.range(o.offset, o.channels))")
+                } else {
+                    monitorStatus = "Thiết bị monitor chưa xuất hiện trong aggregate (\(hardware.deviceOutputChannels) kênh ra)."
+                    record("MONITOR: \(monitorStatus!)")
+                }
+            }
             self.hardware = hardware
-            let rate = hardware.sampleRate
-            record("I/O: device \(ioDevice), \(hardware.deviceInputChannels) in / \(hardware.deviceOutputChannels) out @ \(Int(rate)) Hz, mic = kênh \(micOffset + 1)–\(micOffset + micChannels)"
-                   + (appChannels > 0 ? ", app = kênh \(appOffset + 1)–\(appOffset + appChannels)" : ""))
+            let stereo = AVAudioFormat(standardFormatWithSampleRate: hardware.sampleRate, channels: 2)!
+            record("I/O: device \(ioDevice), \(hardware.deviceInputChannels) in / \(hardware.deviceOutputChannels) out @ \(Int(hardware.sampleRate)) Hz, "
+                   + "\(channelActive.filter { $0 }.count) kênh hoạt động" + (micEnabled ? "" : ", MIC OFF"))
 
-            // 5. AVAudioEngine in manual-rendering realtime mode, driven by the AUHAL callback.
-            let stereo = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2)!
-            let micFormat = AVAudioFormat(standardFormatWithSampleRate: rate, channels: micChannels)!
+            // 6. AVAudioEngine in manual-rendering realtime mode, driven by the AUHAL callback.
             let engine = AVAudioEngine()
             self.engine = engine
             try engine.enableManualRenderingMode(.realtime, format: stereo, maximumFrameCount: HardwareIO.maxFrames)
-            try hardware.bind(engine: engine, micFormat: micFormat)
+            try hardware.bind(engine: engine, micFormat: stereo)
 
-            let inAV = try await AVAudioUnit.instantiate(with: StageUnits.inputDescription, options: [])
             let outAV = try await AVAudioUnit.instantiate(with: StageUnits.outputDescription, options: [])
+            let fxSrcAV = try await AVAudioUnit.instantiate(with: StageUnits.fxSourceDescription, options: [])
+            let fxRetAV = try await AVAudioUnit.instantiate(with: StageUnits.gainDescription, options: [])
             guard myGeneration == generation else { return }
-            guard let inStage = inAV.auAudioUnit as? InputStageUnit,
-                  let outStage = outAV.auAudioUnit as? OutputStageUnit else {
+            guard let outStage = outAV.auAudioUnit as? OutputStageUnit, let fxSrc = fxSrcAV.auAudioUnit as? AppSourceUnit,
+                  let fxRet = fxRetAV.auAudioUnit as? GainStageUnit else {
                 throw Failure("Không nạp được DSP stage nội bộ.")
             }
-            let fx = try await EffectsChain.make()
-            var appAV: AVAudioUnit?
-            if appChannels > 0 {
-                appAV = try await AVAudioUnit.instantiate(with: StageUnits.appDescription, options: [])
-            }
-            guard myGeneration == generation else { return }
-            inputUnit = inStage
             outputUnit = outStage
-            effects = fx
-            if let appAV, let unit = appAV.auAudioUnit as? AppSourceUnit {
-                appUnit = unit
-                appEQ = EffectsChain.makeEQ()
-                lm_app_set_source(unit.kernel, hardware.appView)
-            }
+            fxSourceUnit = fxSrc
+            fxReturnUnit = fxRet
+            // The FX source reads the mixer FX bus of the same cycle (the mixer ran before the engine).
+            lm_app_set_source(fxSrc.kernel, hardware.fxView)
+            lm_app_set(fxSrc.kernel, 0, 0, false)
+            let fx = BusEffects()
+            busFX = fx
             pushParameters()
 
-            // CH 1: mic → input stage → HPF/gate/pre comp → feedback → tune → EQ → comp (+ fader) → delay → reverb ┐
-            // CH 2: app tap → trim/fader → EQ ──────────────────────────────────────────────────────────────── bus ┘
-            // bus → limiter → output stage (master/mute) → speakers
+            // MAIN bus (input node) ─────────────────────────────────────────────┐
+            // FX bus → FX source → delay → reverb (100 % wet) → FX return ───────┤ bus → main PEQ → limiter → master → out
             let bus = AVAudioMixerNode()
-            let chain: [AVAudioNode] = [inAV] + fx.channelNodes
-            (chain + [bus, fx.limiter, outAV]).forEach(engine.attach)
-            engine.connect(engine.inputNode, to: inAV, format: micFormat)
-            for (from, to) in zip(chain, chain.dropFirst()) {
-                engine.connect(from, to: to, format: stereo)
-            }
-            engine.connect(chain.last!, to: bus, fromBus: 0, toBus: 0, format: stereo)
-            if let appAV, let appEQ {
-                engine.attach(appAV)
-                engine.attach(appEQ)
-                engine.connect(appAV, to: appEQ, format: stereo)
-                engine.connect(appEQ, to: bus, fromBus: 0, toBus: 1, format: stereo)
-                appActive = true
-            }
-            let mainEQ = EffectsChain.makePEQ()
-            EffectsChain.configure(mainEQ, self.mainEQ)
+            let mainEQ = BusEffects.makePEQ()
+            BusEffects.configure(mainEQ, self.mainEQ)
             mainEQNode = mainEQ
-            engine.attach(mainEQ)
+            [bus, fxSrcAV, fx.delay, fx.reverb, fxRetAV, mainEQ, fx.limiter, outAV].forEach(engine.attach)
+            engine.connect(engine.inputNode, to: bus, fromBus: 0, toBus: 0, format: stereo)
+            engine.connect(fxSrcAV, to: fx.delay, format: stereo)
+            engine.connect(fx.delay, to: fx.reverb, format: stereo)
+            engine.connect(fx.reverb, to: fxRetAV, format: stereo)
+            engine.connect(fxRetAV, to: bus, fromBus: 0, toBus: 1, format: stereo)
             engine.connect(bus, to: mainEQ, format: stereo)
             engine.connect(mainEQ, to: fx.limiter, format: stereo)
             engine.connect(fx.limiter, to: outAV, format: stereo)
@@ -501,22 +678,26 @@ public final class AudioEngineManager {
             engine.prepare()
             try engine.start()
             try hardware.start()
-            fx.startAnalysis(sampleRate: rate, settings: settings, learning: isLearning) { [weak self] snap in
-                DispatchQueue.main.async { self?.receive(snap) }
-            }
+            updateAnalysis()
 
-            activeInputUID = input.uid
+            activeInputUID = input?.uid
             activeOutputUID = output.uid
             installObservers()
-            session = readSession(input: input, output: output, inChannels: micChannels,
-                                  outChannels: hardware.deviceOutputChannels, dspLatency: fx.latency)
-            record("Độ trễ DSP: \(fx.latencyBreakdown)")
+            session = readSession(input: input, output: output, inChannels: hardware.deviceInputChannels,
+                                  outChannels: hardware.deviceOutputChannels)
+            record("Độ trễ DSP: \(fx.latencyBreakdown); strip chậm nhất (autotune) \(String(format: "%.2f", maxStripLatency() * 1000)) ms")
             if let s = session {
                 record(String(format: "Đang chạy: %.0f Hz, buffer %u, độ trễ ước tính %.2f ms",
                               s.sampleRate, s.bufferFrames, s.estimatedLatencyMs))
             }
             runningSince = Date()
             runState = .running
+            // The HAL starts some IO a moment after AudioOutputUnitStart returns: check the mic after ~1 s.
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(1))
+                guard let self, self.generation == myGeneration, self.runState == .running else { return }
+                self.record(self.micUsageLine())
+            }
         } catch {
             let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             record("LỖI: \(message)")
@@ -534,99 +715,206 @@ public final class AudioEngineManager {
         carried = currentStats()
         overloads = 0
         removeDeviceListeners()
-        effects?.stopAnalysis()  // detector thread off before its kernel can be freed
+        stopAnalysis()   // detector threads off before anything they read can change
         hardware?.dispose()  // stop the hardware callback before tearing down the engine
         hardware = nil
         engine?.stop()
         engine = nil
-        inputUnit = nil
+        lm_mixer_deallocate(mixerKernel)   // after the AUHAL stopped: nothing renders any more
         outputUnit = nil
-        effects = nil
-        appUnit = nil
-        appEQ = nil
+        fxSourceUnit = nil
+        fxReturnUnit = nil
+        busFX = nil
         mainEQNode = nil
-        appActive = false
-        appMeter = .silent
+        channelActive = [Bool](repeating: false, count: Self.channelCount)
         subActive = false
         subMeter = .silent
+        monitorActive = false
+        monitorMeter = .silent
         live = LiveMeters()
-        dynamics = .idle
-        feedback = .empty
-        notches = []
+        stripDynamics = [DynamicsReadout](repeating: .idle, count: Self.channelCount)
+        channelFeedback = [FeedbackSnapshot](repeating: .empty, count: Self.channelCount)
+        channelNotches = [[NotchInfo]](repeating: [], count: Self.channelCount)
         aggregate?.destroy()
         aggregate = nil
-        tap?.destroy()   // after the aggregate that contains it
-        tap = nil
+        destroyTaps()   // after the aggregate that contains them
         ioDevice = AudioDeviceID(kAudioObjectUnknown)
+        micStatus = nil
         activeInputUID = nil
         activeOutputUID = nil
         session = nil
+        layout = nil
         runningSince = nil
-        inputMeter = .silent
         outputMeter = .silent
+    }
+
+    private func destroyTaps() {
+        taps.forEach { $0.destroy() }
+        taps = []
+        tapUIDByKey = [:]
+    }
+
+    // MARK: - Pushing parameters
+
+    /// Channels allowed to run the feedback suppressor / autotune: the first two that enable it.
+    private static func allowed(_ indices: [Int], max: Int) -> Set<Int> { Set(indices.prefix(max)) }
+
+    private func mixerChanged(from old: MixerSettings) {
+        guard mixer != old else { return }
+        // (Assigning inside didSet does not re-enter it.)
+        if mixer.channels.count != Self.channelCount { mixer = mixer.normalized() }
+        pushMixer(old: old)
+        // Learned notches / FS parameters to the running detectors; FS on/off starts/stops them.
+        for i in mixer.channels.indices {
+            let ch = mixer.channels[i], previous = old.channels.indices.contains(i) ? old.channels[i] : nil
+            if let a = analysis[i] {
+                if previous?.feedback != ch.feedback { a.suppressor.setParams(ch.feedback) }
+                if previous?.notches != ch.notches {
+                    a.fixedGeneration += 1
+                    a.suppressor.setFixed(ch.notches, generation: a.fixedGeneration)
+                }
+            }
+        }
+        updateAnalysis()
+        updateLatency()
+    }
+
+    /// `old` nil = push everything.
+    private func pushMixer(old: MixerSettings?) {
+        let fs = Self.allowed(mixer.feedbackChannels, max: MixerSettings.maxFeedbackChannels)
+        let tune = Self.allowed(mixer.tuneChannels, max: MixerSettings.maxTuneChannels)
+        let oldFS = old.map { Self.allowed($0.feedbackChannels, max: MixerSettings.maxFeedbackChannels) }
+        let oldTune = old.map { Self.allowed($0.tuneChannels, max: MixerSettings.maxTuneChannels) }
+        for i in mixer.channels.indices {
+            let previous = old.flatMap { $0.channels.indices.contains(i) ? $0.channels[i] : nil }
+            let fsAllowed = fs.contains(i), tuneAllowed = tune.contains(i)
+            let oldFSAllowed = oldFS.map { $0.contains(i) }, oldTuneAllowed = oldTune.map { $0.contains(i) }
+            guard previous != mixer.channels[i] || oldFSAllowed != fsAllowed || oldTuneAllowed != tuneAllowed else { continue }
+            StripPush.push(strip(i), mixer.channels[i], old: previous, fsAllowed: fsAllowed, tuneAllowed: tuneAllowed,
+                           oldFSAllowed: oldFSAllowed, oldTuneAllowed: oldTuneAllowed)
+        }
+        if old?.fx != mixer.fx || old?.limiter != mixer.limiter {
+            busFX?.apply(mixer.fx, limiter: mixer.limiter)
+            pushFXReturn()
+        }
+    }
+
+    private func pushFXReturn() {
+        if let k = fxReturnUnit?.kernel { lm_gain_set(k, mixer.fx.returnDb, mixer.fx.returnsSilence) }
+    }
+
+    private func routingChanged(from old: [ChannelRouting]) {
+        if channelRouting.count != Self.channelCount { channelRouting = ChannelRouting.normalized(channelRouting) }
+        guard channelRouting != old else { return }
+        for i in channelRouting.indices where i >= old.count || channelRouting[i] != old[i] {
+            StripPush.push(strip(i), routing: channelRouting[i])
+        }
+        onRoutingChange?(channelRouting)
+        let sourcesChanged = channelRouting.map(\.source) != old.map(\.source)
+        guard sourcesChanged, !suppressRoutingRestart, runState == .running || runState == .starting else { return }
+        record("Đổi nguồn kênh → khởi động lại")
+        restartTask?.cancel()
+        restartTask = Task { [weak self] in
+            guard let self else { return }
+            self.teardown()
+            await self.startEngine()
+        }
+    }
+
+    private func pushAllRouting() {
+        for i in channelRouting.indices { StripPush.push(strip(i), routing: channelRouting[i]) }
     }
 
     private func pushSub() {
         let s = sub
+        // MUTE (panic) silences the sub too: in aux mode it does not pass the master/output stage.
         lm_sub_set(subKernel, s.enabled, s.crossoverHz, s.mainHighPass, s.subsonicOn, s.subsonicHz, s.invert, s.delayMs,
-                   s.levelDb, s.muted)
+                   s.levelDb, s.muted || isMuted)
         lm_sub_set_eq(subKernel, 0, s.eq1.frequency, s.eq1.gainDb, s.eq1.q)
         lm_sub_set_eq(subKernel, 1, s.eq2.frequency, s.eq2.gainDb, s.eq2.q)
-    }
-
-    private func pushApp() {
-        if let k = appUnit?.kernel { lm_app_set(k, settings.appChannel.trimDb, appFaderDb, appMuted) }
-        if let e = appEQ { EffectsChain.configure(e, settings.appChannel.eq) }
-    }
-
-    /// Changes CH 2's source; restarts a running engine so the tap is rebuilt.
-    public func setAppSource(_ source: AppInputSource) async {
-        guard source != appSource else { return }
-        appSource = source
-        record("CH 2 nguồn: \(source.label)")
-        if runState == .running || runState == .starting {
-            restartTask?.cancel()
-            teardown()
-            await startEngine()
-        } else {
-            appStatus = nil
-        }
+        lm_sub_set_aux(subKernel, s.source == .aux)
     }
 
     private func pushParameters() {
-        pushApp()
+        pushMixer(old: nil)
+        pushAllRouting()
         pushSub()
-        effects?.apply(settings)
-        effects?.setFader(channelFaderDb, muted: channelMuted)
-        if let k = inputUnit?.kernel {
-            lm_input_set_gain_db(k, settings.inputGainDb)
-            lm_input_set_channel_mode(k, inputChannelMode.rawValue)
-        }
+        busFX?.apply(mixer.fx, limiter: mixer.limiter)
+        pushFXReturn()
+        lm_monitor_set_level(monitorKernel, monitorLevelDb)
+        lm_monitor_set_muted(monitorKernel, monitorMuted)
+        lm_monitor_set_panic(monitorKernel, isMuted)
         if let k = outputUnit?.kernel {
             lm_output_set_volume_db(k, masterVolumeDb)
             lm_output_set_muted(k, isMuted)
         }
     }
 
+    /// The slowest strip's latency (seconds): autotune is the only strip kernel with delay.
+    private func maxStripLatency() -> TimeInterval {
+        let tune = Self.allowed(mixer.tuneChannels, max: MixerSettings.maxTuneChannels)
+        return tune.filter { channelActive[$0] }.map { TimeInterval(lm_tune_latency(lm_strip_tune(strip($0)))) }.max() ?? 0
+    }
+
+    private func updateLatency() {
+        guard let fx = busFX, var info = session else { return }
+        let seconds = fx.mainLatency + maxStripLatency() + (mainEQNode?.auAudioUnit.latency ?? 0)
+        let frames = UInt32((seconds * info.sampleRate).rounded())
+        if frames != info.dspLatencyFrames { info.dspLatencyFrames = frames; session = info }
+    }
+
+    /// MIC OFF with a tap needs the AUHAL input element; every aggregate member that has its own input
+    /// streams (a USB interface used as output, a sub/monitor device with inputs) is then captured too,
+    /// and Core Audio may start those inputs (an interface's built-in mic → indicator on). There is no
+    /// public per-sub-device switch to exclude a member's inputs, so this is reported instead of hidden.
+    nonisolated static func micOffWarning(output: AudioDevice, sub: AudioDevice?, monitor: AudioDevice? = nil) -> String? {
+        var seen = Set<String>()
+        let withInputs = [output, sub, monitor].compactMap { $0 }.filter { $0.hasInput && seen.insert($0.uid).inserted }.map(\.name)
+        guard !withInputs.isEmpty else { return nil }
+        return "\(withInputs.joined(separator: ", ")) có ngõ vào riêng — khi dùng tap app, macOS có thể vẫn mở ngõ vào đó (đèn mic có thể sáng)."
+    }
+
+    /// Verification of MIC OFF: whether the selected mic device is running in any process
+    /// (kAudioDevicePropertyDeviceIsRunningSomewhere; expected 0 with MIC OFF unless another app uses it).
+    public func micUsageLine() -> String {
+        guard let mic = devices.selectedInput else { return "Kiểm tra mic: chưa chọn thiết bị mic" }
+        let running = AudioDevice.isRunningSomewhere(mic.id).map { $0 ? "1" : "0" } ?? "?"
+        var line = "Kiểm tra mic: \(mic.name) IsRunningSomewhere = \(running)"
+            + " — MIC \(micEnabled ? "ON" : "OFF")" + (micEnabled ? "" : " (mong đợi 0 nếu không app nào khác dùng mic)")
+        if mic.uid == devices.selectedOutputUID { line += " (cùng thiết bị với loa: = 1 khi đang phát)" }
+        // IsRunningSomewhere counts every app; these say whether MuzicBox itself captures (a tap counts
+        // as input too) and who else does.
+        let own = ProcessTap.ownProcessIsRunningInput().map { $0 ? "1" : "0" } ?? "?"
+        let others = ProcessTap.processesRunningInput()
+        line += "; MuzicBox IsRunningInput = \(own)" + (taps.isEmpty ? "" : " (gồm tap app)")
+            + "; tiến trình đang thu: \(others.isEmpty ? "không" : others.joined(separator: ", "))"
+        return line
+    }
+
     // MARK: - Hardware helpers
 
-    private func unifySampleRate(input: AudioDevice, output: AudioDevice) async {
+    /// `devices`: the output, plus the mic when it is opened (a MIC OFF start never touches the mic's rate).
+    private func unifySampleRate(_ devices: [AudioDevice]) async {
         let rate = Self.preferredSampleRate
-        guard input.supports(sampleRate: rate), output.supports(sampleRate: rate) else {
-            record("Không phải cả hai thiết bị hỗ trợ 48 kHz — để nguyên (\(input.nominalSampleRate) / \(output.nominalSampleRate))")
+        guard devices.allSatisfy({ $0.supports(sampleRate: rate) }) else {
+            record("Không phải mọi thiết bị hỗ trợ 48 kHz — để nguyên (\(devices.map { "\($0.nominalSampleRate)" }.joined(separator: " / ")))")
             return
         }
-        for device in [input, output] where device.nominalSampleRate != rate {
+        for device in devices where device.nominalSampleRate != rate {
             setNominalRate(device.id, rate)
         }
         // Rate changes are asynchronous in the HAL.
         for _ in 0..<50 {
-            let a = CA.get(input.id, CA.address(kAudioDevicePropertyNominalSampleRate), as: Float64.self)
-            let b = CA.get(output.id, CA.address(kAudioDevicePropertyNominalSampleRate), as: Float64.self)
-            if a == rate, b == rate { return }
+            if devices.allSatisfy({ CA.get($0.id, CA.address(kAudioDevicePropertyNominalSampleRate), as: Float64.self) == rate }) { return }
             try? await Task.sleep(for: .milliseconds(20))
         }
         record("Cảnh báo: sample rate chưa về 48 kHz sau 1 s")
+    }
+
+    private func setRateIfSupported(_ d: AudioDevice) {
+        if d.supports(sampleRate: Self.preferredSampleRate), d.nominalSampleRate != Self.preferredSampleRate {
+            setNominalRate(d.id, Self.preferredSampleRate)
+        }
     }
 
     private func setNominalRate(_ device: AudioDeviceID, _ rate: Double) {
@@ -634,23 +922,25 @@ public final class AudioEngineManager {
         if status != noErr { record("Không đặt được sample rate cho device \(device) (OSStatus \(status))") }
     }
 
-    private func readSession(input: AudioDevice, output: AudioDevice,
-                             inChannels: UInt32, outChannels: UInt32, dspLatency: TimeInterval) -> SessionInfo {
+    nonisolated static func shortUID(_ uid: String) -> String { uid.split(separator: ":").dropFirst().first.map(String.init) ?? "?" }
+
+    private func readSession(input: AudioDevice?, output: AudioDevice, inChannels: UInt32, outChannels: UInt32) -> SessionInfo {
         let rate = CA.get(ioDevice, CA.address(kAudioDevicePropertyNominalSampleRate), as: Float64.self) ?? 0
         let buffer = CA.get(ioDevice, CA.address(kAudioDevicePropertyBufferFrameSize), as: UInt32.self) ?? bufferSize
         // Fresh reads (the rate change may have altered latencies); take the larger of the
         // sub-device and aggregate figures so the estimate never under-reports.
-        let freshIn = AudioDevice.load(input.id) ?? input
+        // No interface opened: no mic leg in the round trip (0 input frames).
+        var inHW = input.map { (AudioDevice.load($0.id) ?? $0).inputHardwareLatency } ?? 0
         let freshOut = AudioDevice.load(output.id) ?? output
-        var inHW = freshIn.inputHardwareLatency
         var outHW = freshOut.outputHardwareLatency
         if aggregate != nil, let agg = AudioDevice.load(ioDevice) {
             record("HW latency (frames) — mic: \(inHW), loa: \(outHW), aggregate báo in/out: \(agg.inputHardwareLatency)/\(agg.outputHardwareLatency)")
-            inHW = max(inHW, agg.inputHardwareLatency)
+            if input != nil { inHW = max(inHW, agg.inputHardwareLatency) }
             outHW = max(outHW, agg.outputHardwareLatency)
         }
+        let dsp = (busFX?.mainLatency ?? 0) + maxStripLatency() + (mainEQNode?.auAudioUnit.latency ?? 0)
         return SessionInfo(
-            inputName: input.name,
+            inputName: input?.name ?? (micEnabled ? "—" : "MIC OFF"),
             outputName: output.name,
             usesAggregate: aggregate != nil,
             driftCompensation: aggregate?.inputDriftCompensationEnabled,
@@ -660,7 +950,7 @@ public final class AudioEngineManager {
             outputHardwareFrames: outHW,
             inputChannels: inChannels,
             outputChannels: outChannels,
-            dspLatencyFrames: UInt32((dspLatency * rate).rounded())
+            dspLatencyFrames: UInt32((dsp * rate).rounded())
         )
     }
 
@@ -780,30 +1070,64 @@ public final class AudioEngineManager {
         }
     }
 
-    // MARK: - Feedback suppressor
+    // MARK: - Feedback suppressors (one per FS strip)
 
-    private func receive(_ snap: FeedbackSnapshot) {
-        guard let fx = effects else { return }
-        feedback = snap
-        if snap.notches != notches { notches = snap.notches }
-        // Learned fixed notches flow back into the settings (→ saved with the preset), but only when
-        // the snapshot reflects the latest set we sent — otherwise a stale snapshot could undo a preset load.
-        if snap.fixedGeneration == fx.currentFixedGeneration, snap.fixed != settings.notches {
-            settings.notches = snap.fixed
+    /// Starts/stops detector threads so exactly the running, active strips allowed to use the feedback
+    /// suppressor have one.
+    private func updateAnalysis() {
+        let rate = hardware?.sampleRate ?? 0
+        let wanted: Set<Int> = (runState == .running || runState == .starting) && hardware != nil
+            ? Self.allowed(mixer.feedbackChannels, max: MixerSettings.maxFeedbackChannels).filter { channelActive[$0] }
+            : []
+        for i in analysis.keys where !wanted.contains(i) {
+            analysis[i]?.suppressor.stop()
+            analysis[i] = nil
+            channelFeedback[i] = .empty
+            channelNotches[i] = []
+        }
+        for i in wanted where analysis[i] == nil {
+            let ch = mixer.channels[i]
+            let generation = 1
+            let fs = FeedbackSuppressor(kernel: lm_strip_fs(strip(i)), sampleRate: rate, params: ch.feedback, fixed: ch.notches,
+                                        fixedGeneration: generation) { [weak self] snap in
+                DispatchQueue.main.async { self?.receive(snap, channel: i) }
+            }
+            fs.setLearning(learning[i])
+            fs.start()
+            analysis[i] = StripAnalysis(suppressor: fs, fixedGeneration: generation)
+        }
+    }
+
+    /// Synchronous; must run before the strip kernels can change.
+    private func stopAnalysis() {
+        analysis.values.forEach { $0.suppressor.stop() }
+        analysis.removeAll()
+    }
+
+    private func receive(_ snap: FeedbackSnapshot, channel i: Int) {
+        guard let a = analysis[i] else { return }
+        channelFeedback[i] = snap
+        if snap.notches != channelNotches[i] { channelNotches[i] = snap.notches }
+        // Learned fixed notches flow back into the scene (→ saved with the preset), but only when the
+        // snapshot reflects the latest set we sent — otherwise a stale snapshot could undo a preset load.
+        if snap.fixedGeneration == a.fixedGeneration, snap.fixed != mixer.channels[i].notches {
+            mixer.channels[i].notches = snap.fixed
         }
     }
 
     /// Clears live notches; with `includeFixed`, the learned fixed notches too.
-    public func resetNotches(includeFixed: Bool) {
-        effects?.suppressor?.reset(includeFixed: includeFixed)
-        if includeFixed { settings.notches = [] }
-        record(includeFixed ? "Reset tất cả notch" : "Reset notch động")
+    public func resetNotches(channel i: Int, includeFixed: Bool) {
+        guard mixer.channels.indices.contains(i) else { return }
+        analysis[i]?.suppressor.reset(includeFixed: includeFixed)
+        if includeFixed { mixer.channels[i].notches = [] }
+        record("CH \(i + 1): " + (includeFixed ? "reset tất cả notch" : "reset notch động"))
     }
 
-    /// Broad EQ cut over a notch cluster, using the EQ's mid band. Clicking again on the same
+    /// Broad EQ cut over a notch cluster, using the channel EQ's mid band. Clicking again on the same
     /// region deepens it by 3 dB (down to −12 dB).
-    public func applyEQCut(for cluster: NotchBank.Cluster) {
-        var eq = settings.eq
+    public func applyEQCut(for cluster: NotchBank.Cluster, channel i: Int) {
+        guard mixer.channels.indices.contains(i) else { return }
+        var eq = mixer.channels[i].eq
         let center = PEQ.snapFrequency(min(8000, max(250, cluster.centerHz)))
         // LOW-MID below 1.5 kHz, HIGH-MID above (like the two mid bands of a Yamaha PEQ).
         let key: WritableKeyPath<PEQ, PEQ.Band> = center < 1500 ? \.lowMid : \.highMid
@@ -815,16 +1139,17 @@ public final class AudioEngineManager {
         b.q = (PEQ.q(fromOctaves: min(3, cluster.octaves)) * 100).rounded() / 100
         b.gainDb = sameRegion ? max(-12, b.gainDb - 3) : -3
         eq[keyPath: key] = b
-        settings.eq = eq.clamped()
-        record(String(format: "EQ cắt rộng %.0f Hz, Q %.2f, %.0f dB (cụm %d notch %.0f–%.0f Hz)",
-                      center, b.q, b.gainDb, cluster.count, cluster.lowHz, cluster.highHz))
+        mixer.channels[i].eq = eq.clamped()
+        record(String(format: "CH %d: EQ cắt rộng %.0f Hz, Q %.2f, %.0f dB (cụm %d notch %.0f–%.0f Hz)",
+                      i + 1, center, b.q, b.gainDb, cluster.count, cluster.lowHz, cluster.highHz))
     }
 
-    public func removeNotch(slot: Int) {
-        if let n = feedback.notches.first(where: { $0.slot == slot }), n.isFixed {
-            settings.notches.removeAll { $0.frequency == n.frequency }
+    public func removeNotch(slot: Int, channel i: Int) {
+        guard mixer.channels.indices.contains(i) else { return }
+        if let n = channelFeedback[i].notches.first(where: { $0.slot == slot }), n.isFixed {
+            mixer.channels[i].notches.removeAll { $0.frequency == n.frequency }
         } else {
-            effects?.suppressor?.remove(slot: slot)
+            analysis[i]?.suppressor.remove(slot: slot)
         }
     }
 
@@ -832,9 +1157,35 @@ public final class AudioEngineManager {
 
     private func pollMeters() {
         let now = Date()
-        if let k = inputUnit?.kernel {
-            live.input = inputHold.update(MeterReading(peak: lm_input_peak(k), rms: lm_input_rms(k)),
-                                          clips: lm_input_clips(k), now: now)
+        let m = mixerKernel
+        for i in 0..<Self.channelCount {
+            let s = strip(i)
+            var sm = StripMeters()
+            if channelActive[i] {
+                sm.input = stripInHold[i].update(MeterReading(peak: lm_strip_in_peak(s), rms: lm_strip_in_rms(s)), clips: lm_strip_in_clips(s), now: now)
+                sm.output = stripOutHold[i].update(MeterReading(peak: lm_strip_out_peak(s), rms: lm_strip_out_rms(s)), clips: lm_strip_out_clips(s), now: now)
+                sm.compressorReductionDb = lm_strip_comp_reduction_db(s)
+                sm.preampReductionDb = lm_strip_precomp_reduction_db(s)
+                sm.gateOpen = lm_strip_gate_open(s)
+            }
+            live.channels[i] = sm
+        }
+        func bus(_ b: LMBus, _ h: Int) -> MeterReading {
+            busHold[h].update(MeterReading(peak: lm_mixer_bus_peak(m, Int32(b.rawValue)), rms: lm_mixer_bus_rms(m, Int32(b.rawValue))),
+                              clips: lm_mixer_bus_clips(m, Int32(b.rawValue)), now: now)
+        }
+        if hardware != nil {
+            live.buses.main = bus(LMBusMain, 0)
+            live.buses.mon = bus(LMBusMon, 1)
+            live.buses.sub = bus(LMBusSub, 2)
+            live.buses.fx = bus(LMBusFX, 3)
+        }
+        if let k = fxReturnUnit?.kernel {
+            live.buses.fxReturn = busHold[4].update(MeterReading(peak: lm_gain_peak(k), rms: lm_gain_rms(k)), clips: lm_gain_clips(k), now: now)
+        }
+        if monitorActive {
+            live.buses.monitor = monitorHold.update(MeterReading(peak: lm_monitor_peak(monitorKernel), rms: lm_monitor_rms(monitorKernel)),
+                                                    clips: lm_monitor_clips(monitorKernel), now: now)
         }
         if let k = outputUnit?.kernel {
             live.output = outputHold.update(MeterReading(peak: lm_output_peak(k), rms: lm_output_rms(k)),
@@ -844,14 +1195,6 @@ public final class AudioEngineManager {
             live.sub = subHold.update(MeterReading(peak: lm_sub_peak(subKernel), rms: lm_sub_rms(subKernel)),
                                       clips: lm_sub_clips(subKernel), now: now)
         }
-        if let k = appUnit?.kernel {
-            live.app = appHold.update(MeterReading(peak: lm_app_peak(k), rms: lm_app_rms(k)), clips: lm_app_clips(k), now: now)
-        }
-        let d = effects?.readout()
-        if let d {
-            live.compressorReductionDb = d.compressorReductionDb
-            live.preampReductionDb = d.preampReductionDb
-        }
         if let io = hardware?.io {
             live.cpuLoad = lm_io_cpu_load(io)
             live.cpuPeak = lm_io_cpu_peak(io)
@@ -859,25 +1202,27 @@ public final class AudioEngineManager {
         // Observed readouts at ~10 Hz (every 3rd poll): each change costs a SwiftUI update + layout.
         pollCount &+= 1
         guard !fastMeters || pollCount % 3 == 0 else { return }
-        if live.input != inputMeter { inputMeter = live.input }
         if live.output != outputMeter { outputMeter = live.output }
         if live.sub != subMeter { subMeter = live.sub }
-        if live.app != appMeter { appMeter = live.app }
-        if let fx = effects, let d {
-            if d != dynamics { dynamics = d }
+        if live.buses.monitor != monitorMeter { monitorMeter = live.buses.monitor }
+        if hardware != nil {
+            var d = stripDynamics
+            for i in 0..<Self.channelCount { d[i] = channelActive[i] ? StripPush.readout(strip(i)) : .idle }
+            if d != stripDynamics { stripDynamics = d }
             // Autotune's delay follows the sung pitch; keep the latency readout current.
-            if var info = session {
-                let frames = UInt32((fx.latency * info.sampleRate).rounded())
-                if frames != info.dspLatencyFrames { info.dspLatencyFrames = frames; session = info }
-            }
+            updateLatency()
         }
         let s = currentStats()
         if s != stats { stats = s }
     }
 
+    private func stripInputClips() -> UInt64 {
+        (0..<Self.channelCount).filter { channelActive[$0] }.reduce(UInt64(0)) { $0 &+ lm_strip_in_clips(strip($1)) }
+    }
+
     private func currentStats() -> EngineStats {
         var s = carried
-        if let k = inputUnit?.kernel { s.inputClips &+= lm_input_clips(k) }
+        if hardware != nil { s.inputClips &+= stripInputClips() }
         if let k = outputUnit?.kernel { s.outputClips &+= lm_output_clips(k) }
         if let io = hardware?.io {
             s.renderCycles &+= lm_io_cycles(io)
@@ -903,25 +1248,61 @@ public final class AudioEngineManager {
         logger.notice("\(message, privacy: .public)")
     }
 
+    /// One line per channel: source, routing and the key processing parameters.
+    public func channelSummary() -> [String] {
+        mixer.channels.indices.map { i in
+            let ch = mixer.channels[i], r = channelRouting[i]
+            var parts = ["CH \(i + 1) [\(ch.name)] \(r.source.label)"]
+            parts.append(channelActive[i] ? "on" : (channelStatus[i].map { "off (\($0))" } ?? "off"))
+            parts.append(String(format: "fader %.1f dB%@%@, trim %.1f dB%@, bal %.2f", r.faderDb, r.muted ? " MUTE" : "",
+                                r.solo ? " SOLO" : "", ch.inputGainDb, ch.invert ? " Ø" : "", ch.balance))
+            if ch.highPass.enabled { parts.append(String(format: "HPF %.0f Hz", ch.highPass.frequency)) }
+            if ch.gate.enabled { parts.append(String(format: "gate %.0f dB", ch.gate.thresholdDb)) }
+            if ch.preampComp.enabled { parts.append(String(format: "precomp %.0f%%", ch.preampComp.amountPercent)) }
+            if ch.feedback.enabled { parts.append("FS (\(ch.notches.count) fixed)") }
+            if ch.autotune.enabled { parts.append("tune \(TuneScale.noteNames[ch.autotune.key]) \(ch.autotune.scale.rawValue)") }
+            if ch.eq.enabled && !ch.eq.isFlat { parts.append("EQ") }
+            if ch.compressor.enabled { parts.append(String(format: "comp %.0f dB %.1f:1", ch.compressor.thresholdDb, ch.compressor.ratio)) }
+            let s = ch.sends
+            parts.append(String(format: "→ MAIN %@, MON %.0f%@, SUB %.0f%@, FX %.1f%@", s.main ? "on" : "off",
+                                s.monDb, s.monPre ? " pre" : "", s.subDb, s.subPre ? " pre" : "", s.fxDb, s.fxPre ? " pre" : ""))
+            return parts.joined(separator: ", ")
+        }
+    }
+
     /// Everything needed for a bug report, as plain text.
     public func debugReport() -> String {
         var lines = ["MuzicBox debug report — \(Date())"]
         lines.append("State: \(runState)")
+        lines.append("Mic: \(micEnabled ? "ON" : "OFF")" + (micStatus.map { " — \($0)" } ?? ""))
+        lines.append(micUsageLine())
         if let s = session {
             lines.append("Route: \(s.inputName) → \(s.outputName) (\(s.usesAggregate ? "aggregate" : "direct"), drift comp: \(s.driftCompensation.map { "\($0)" } ?? "n/a"))")
             lines.append(String(format: "Rate %.0f Hz, buffer %u, ch in/out %u/%u", s.sampleRate, s.bufferFrames, s.inputChannels, s.outputChannels))
-            lines.append(String(format: "Latency est %.2f ms (2×buffer %u + in HW %u + out HW %u + DSP %u frames)",
+            lines.append(String(format: "Latency est %.2f ms (2×buffer %u + in HW %u + out HW %u + DSP %u frames; strips without autotune are earlier than tuned ones)",
                                 s.estimatedLatencyMs, 2 * s.bufferFrames, s.inputHardwareFrames, s.outputHardwareFrames,
                                 s.dspLatencyFrames))
         }
+        if let l = layout { lines.append("Layout: \(l.summary)") }
         let st = stats
         lines.append(String(format: "CPU %.1f%% (peak %.1f%%), cycles %llu, discontinuities %llu, HAL overloads %llu, over-budget %llu",
                             st.cpuLoad * 100, st.cpuPeak * 100, st.renderCycles, st.discontinuities, st.overloads, st.overBudget))
         lines.append("Clips in/out: \(st.inputClips)/\(st.outputClips), IO errors: \(st.ioErrors), config changes: \(st.configChanges), auto-restarts: \(st.restarts)")
-        lines.append(String(format: "Params: muted %@, master %.1f dB, input gain %.1f dB, channel %@",
-                            isMuted ? "yes" : "no", masterVolumeDb, settings.inputGainDb, inputChannelMode.label))
-        if let json = try? JSONEncoder().encode(settings), let text = String(data: json, encoding: .utf8) {
-            lines.append("Chain: \(text)")
+        lines.append(String(format: "Params: muted %@, master %.1f dB, main out %@, monitor %.1f dB%@ (%@), sub %@ (%@)",
+                            isMuted ? "yes" : "no", masterVolumeDb, mainOutMuted ? "MUTE" : "on", monitorLevelDb, monitorMuted ? " MUTE" : "",
+                            monitorActive ? "active" : (monitorStatus ?? "none"), sub.source.rawValue, subActive ? "active" : (subStatus ?? "none")))
+        let f = mixer.fx
+        lines.append(String(format: "FX bus: delay %@ %.0f ms fb %.0f%%, reverb %@ %@, return %.1f dB%@",
+                            f.delay.enabled ? "on" : "off", f.delay.timeMs, f.delay.feedbackPercent, f.reverb.enabled ? "on" : "off",
+                            f.reverb.preset.rawValue, f.returnDb, f.returnsSilence ? " (silent)" : ""))
+        lines.append(contentsOf: channelSummary())
+        // Full JSON only for channels that have a source (8 × a full strip would drown the report).
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        for i in mixer.channels.indices where !channelRouting[i].source.isOff {
+            if let json = try? encoder.encode(mixer.channels[i]), let text = String(data: json, encoding: .utf8) {
+                lines.append("CH \(i + 1) JSON: \(text)")
+            }
         }
         if let since = runningSince { lines.append(String(format: "Running for %.0f s", Date().timeIntervalSince(since))) }
         lines.append("")

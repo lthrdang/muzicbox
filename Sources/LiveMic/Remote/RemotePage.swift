@@ -1,6 +1,6 @@
 // The browser remote: one self-contained page (no external files, works offline on the LAN),
-// styled like a digital mixing console — channel strips with faders, knobs, LED meters, and a
-// "screen" with one page per processing block.
+// styled like a digital mixing console — 8 swipeable channel strips with faders, LED meters, and
+// sheets (channel, FX, SUB, MAIN, SCENE) that slide up from the bottom. Phone first.
 enum RemotePage {
     static let html = #"""
 <!doctype html>
@@ -46,39 +46,38 @@ button{font:inherit;color:inherit;border:0;cursor:pointer;touch-action:manipulat
 .sdot{width:9px;height:9px;border-radius:50%;background:#555;flex:none;box-shadow:0 0 6px currentColor}
 .sdot.on{background:#3d3;color:#3d3}.sdot.warn{background:#f93;color:#f93}.sdot.err{background:#e33;color:#e33}
 @media(max-width:560px){.ind.opt{display:none}}
+@media(max-width:440px){.logo{display:none}.top{gap:5px;padding:5px 6px}.run{min-width:58px;padding:8px 6px}.cpuvu{width:40px}}
 
-/* ---------- desk ---------- */
-.desk{display:flex;gap:6px;align-items:stretch}
-.bank{display:flex;gap:4px;flex:none;overflow-x:auto;scrollbar-width:none}
+/* ---------- desk: 8 swipeable channel strips + masters; MAIN pinned on the right ---------- */
+.desk{display:flex;gap:6px;align-items:stretch;
+ height:calc(100vh - 58px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+ height:calc(100dvh - 58px - env(safe-area-inset-top) - env(safe-area-inset-bottom));min-height:440px}
+.bank{display:flex;gap:4px;flex:1;min-width:0;overflow-x:auto;overflow-y:hidden;scroll-snap-type:x proximity;scrollbar-width:none;-webkit-overflow-scrolling:touch}
 .bank::-webkit-scrollbar{display:none}
-.screen{flex:1;min-width:0}
-@media(max-width:999px){.desk{flex-direction:column}}
-.bank>:first-child{margin-left:auto}.bank>:last-child{margin-right:auto}
-/* Phones (portrait): fader layers like a console's bank keys; MAIN stays pinned; strips stretch to fill. */
-.layers{display:none;gap:4px;margin-bottom:6px}
-.layers .btn{flex:1;padding:9px 2px;font-size:11px}
-.narrow .layers{display:flex}
-.narrow .bank{width:100%;overflow-x:auto}
-.narrow .bank>*{margin:0!important}
-.narrow .bank .strip{flex:1 0 auto}
-/* Phones in landscape (short screen): compact strips that fit the height; details live on the screen pages. */
+.bank>.strip{scroll-snap-align:start}
+.pinned{display:flex;gap:4px;flex:none}
+.strip.ch{width:clamp(78px,23vw,112px)}
+.strip.ch .scrib{cursor:pointer}
+.strip.ch select{font-size:9px}
+.mini{display:flex;gap:2px;justify-content:center;flex-wrap:wrap}
+.mini i{font:800 7px -apple-system,system-ui,sans-serif;font-style:normal;padding:2px 3px;border-radius:2px;background:#ffffff10;color:#ffffff60;letter-spacing:.3px}
+.mini i.on{background:var(--c);color:#000}
+/* Phones in landscape (short screen): compact strips that fit the height. */
 @media (max-height:500px) and (orientation:landscape){
   .opt{display:none!important}
   .top{position:static;margin-bottom:4px;padding:3px 8px}
-  .bank{height:calc(100vh - 52px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
-        height:calc(100dvh - 52px - env(safe-area-inset-top) - env(safe-area-inset-bottom))}
-  .bank .strip{flex:1 0 auto;padding:4px 4px 6px;gap:4px}
-  .fwrap{min-height:120px}
+  .desk{height:calc(100vh - 46px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+        height:calc(100dvh - 46px - env(safe-area-inset-top) - env(safe-area-inset-bottom));min-height:0}
+  .strip{padding:4px 4px 6px;gap:4px}
+  .fwrap{min-height:90px}
   .btn{padding:6px 2px}
   .scrib{padding:2px}
   .scrib span{display:none}
 }
 /* iOS zooms into a focused <select> whose text is under 16 px. */
-@supports (-webkit-touch-callout:none){.strip select{font-size:16px;padding:3px 2px}}
-@media(min-width:1000px){.desk{height:calc(100vh - 60px - env(safe-area-inset-top) - env(safe-area-inset-bottom));height:calc(100dvh - 60px - env(safe-area-inset-top) - env(safe-area-inset-bottom));min-height:560px}.lcd{flex:1;overflow-y:auto}.graph{height:260px}.pknobs .knob{--w:56px!important}}
-
+@supports (-webkit-touch-callout:none){.strip select,.panel select{font-size:16px;padding:3px 2px}}
 .strip{background:linear-gradient(90deg,#202328,#2a2e34 50%,#202328);border:1px solid var(--edge);border-radius:8px;padding:6px 5px 8px;display:flex;flex-direction:column;gap:5px;flex:none}
-.strip.ch{width:136px}.strip.ap{width:96px}.strip.fx{width:66px}.strip.mn{width:96px}
+.strip.ap{width:96px}.strip.mn{width:96px}
 .strip select{font:600 10px -apple-system,system-ui,sans-serif;color:#ddd;background:#0008;border:1px solid #ffffff20;border-radius:4px;padding:5px 2px;width:100%}
 .stat{font-size:8px;color:#f93;text-align:center;min-height:10px}
 .scrib{border-radius:4px;padding:4px 3px;text-align:center;color:#000;box-shadow:inset 0 1px #fff6,inset 0 -2px #0003}
@@ -164,6 +163,28 @@ button{font:inherit;color:inherit;border:0;cursor:pointer;touch-action:manipulat
 #loginMsg{color:#f88;min-height:20px;font-size:12px;margin:8px 0}
 #off{position:fixed;left:0;right:0;bottom:0;background:#a22;color:#fff;text-align:center;padding:10px;font-weight:700;display:none;z-index:10}
 #off.show{display:block}
+
+/* ---------- sheets (channel, FX, SUB, MAIN, SCENE) ---------- */
+#sheet{position:fixed;inset:0;background:#000b;display:none;z-index:15;align-items:flex-end;justify-content:center}
+#sheet.show{display:flex}
+#panel{width:min(760px,100vw);max-height:90vh;max-height:90dvh;overflow-y:auto;overscroll-behavior:contain;background:linear-gradient(#25292e,#1b1e22);
+ border:1px solid var(--edge);border-radius:12px 12px 0 0;padding:0 8px calc(14px + env(safe-area-inset-bottom))}
+.shead{display:flex;align-items:center;gap:6px;position:sticky;top:0;background:#25292e;padding:8px 0 6px;z-index:2;border-bottom:1px solid var(--edge)}
+.shead h3{margin:0;flex:1;min-width:0;font-size:14px;letter-spacing:1px;color:var(--c);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.shead .btn{padding:8px 12px;flex:none}
+.sub2{font-size:10px;color:var(--lab);margin:4px 0 0}
+.sec{background:var(--screen);border:1px solid #000;box-shadow:inset 0 2px 8px #000;border-radius:6px;padding:8px;margin-top:6px}
+.sec h4{margin:0 0 4px;font-size:11px;letter-spacing:1px;color:var(--c);display:flex;align-items:center;gap:8px}
+.sec h4 .btn{padding:5px 10px;font-size:10px}
+.sec h4 .ro{margin-left:auto;font:600 10px var(--mono);color:var(--lab)}
+.sends{display:flex;justify-content:space-around;gap:6px;flex-wrap:wrap}
+.sends>div{display:flex;flex-direction:column;align-items:center;gap:4px}
+.sends .btn{padding:5px 10px;font-size:9px}
+.pg{display:none}.pg.on{display:block}
+#toast{position:fixed;left:50%;bottom:calc(24px + env(safe-area-inset-bottom));transform:translateX(-50%);background:#a33;color:#fff;padding:10px 14px;border-radius:8px;
+ font-size:12px;max-width:92vw;z-index:30;display:none;white-space:pre-line;box-shadow:0 4px 16px #000a}
+#toast.show{display:block}
+.ind.tap{cursor:pointer}
 </style>
 </head>
 <body>
@@ -171,20 +192,19 @@ button{font:inherit;color:inherit;border:0;cursor:pointer;touch-action:manipulat
   <span class="sdot" id="dot"></span><span class="logo">MUZICBOX</span>
   <button class="run" id="run">START</button>
   <button class="btn" id="topMute" style="--c:#f33;padding:8px 8px">MUTE</button>
-  <div class="ind grow"><b id="stLab">TRẠNG THÁI</b><span id="status">Đang kết nối…</span></div>
+  <button class="btn" id="topMic" style="--c:var(--input);padding:8px 8px" title="MIC OFF: MuzicBox không mở thiết bị micro (app, sub, loa vẫn chạy)">MIC ON</button>
+  <div class="ind grow tap" id="sceneBtn" title="Chạm để chọn scene (preset)"><b id="stLab">TRẠNG THÁI</b><span id="status">Đang kết nối…</span></div>
   <div class="ind opt"><b>TRỄ</b><span id="lat">—</span></div>
   <div class="cpuvu" title="CPU: thời gian xử lý / thời gian buffer (100% = rớt tiếng)"><b>CPU</b>
     <div class="cbar"><i id="cpuFill"></i><em id="cpuPk"></em></div><span id="cpu">—</span></div>
 </div>
 
-<div class="layers" id="layers"></div>
 <div class="desk">
   <div class="bank" id="bank"></div>
-  <div class="screen" id="screen">
-    <div class="tabs" id="tabs"></div>
-    <div class="lcd" id="lcd"></div>
-  </div>
+  <div class="pinned" id="pinned"></div>
 </div>
+<div id="sheet"><div id="panel"></div></div>
+<div id="toast"></div>
 
 <div id="login"><div class="box">
   <div style="font-weight:800;letter-spacing:1px;margin-bottom:6px">NHẬP PIN</div>
@@ -230,6 +250,7 @@ async function flush() {
     const r = await fetch("/api/cmd", {method: "POST", headers: {"Content-Type": "application/json", "X-PIN": PIN}, body: JSON.stringify(body)});
     if (r.status === 401 || r.status === 429) showLogin(await r.text());
     else if (r.ok) applyState(await r.json());
+    else if (r.status === 400) toast(await r.text());
   } catch (e) { /* the event stream shows the offline banner */ }
   inFlight = false;
   if (pending) setTimeout(flush, 30);
@@ -452,308 +473,317 @@ function peqEditor(el, c, getEq, patch, extra) {
   return draw;
 }
 
-// ---------- screen pages ----------
-const PAGES = [];
-let page = localStorage.getItem("livemic.page") || "eq";
-function selectPage(id) {
-  page = id; localStorage.setItem("livemic.page", id);
-  PAGES.forEach(p => { p.tab.classList.toggle("on", p.id === id); p.el.classList.toggle("on", p.id === id); });
-  document.querySelectorAll(".prow").forEach(r => r.classList.toggle("sel", r.dataset.page === id));
-  PAGES.forEach(p => p.id === id && p.onShow && p.onShow());
-}
-function addPage(id, title, c, enPath, note, build, onShow) {
-  const tab = h("button", "tab", title); tab.style.setProperty("--c", c); tab.onclick = () => selectPage(id); $("tabs").appendChild(tab);
-  const el = h("div", "pg"); el.style.setProperty("--c", c);
-  const ph = h("div", "ph", `<h3>${title}</h3><div class="note">${note || ""}</div>`);
-  if (enPath) btn(ph, "BYPASS", c, s => get(s.settings, enPath), toggle(enPath), "onb");
-  el.appendChild(ph);
-  if (enPath) controls.push({apply: s => { const on = get(s.settings, enPath); ph.querySelector(".onb").textContent = on ? "ON" : "BYPASS"; el.style.opacity = on ? 1 : .7; }});
-  $("lcd").appendChild(el);
-  build(el, c);
-  PAGES.push({id, tab, el, onShow});
-}
-function pk(parent) { const d = h("div", "pknobs"); parent.appendChild(d); return d; }
-function grBar(parent, label, idx, c) {
-  const ml = h("div", "ml", `<span>${label}</span><span></span>`), bar = h("div", "bar"); bar.style.setProperty("--c", c);
-  const i = h("i"); bar.appendChild(i); parent.appendChild(ml); parent.appendChild(bar);
-  ticks.push(() => { const v = Math.min(20, -(M[idx] || 0)); i.style.width = (v / 20 * 100) + "%"; ml.lastChild.textContent = (M[idx] || 0).toFixed(1) + " dB"; });
-}
-
-// ---------- strips ----------
-const bank = $("bank");
-const NOTE = ["C","C♯","D","E♭","E","F","F♯","G","A♭","A","B♭","B"];
-const noteName = m => m < 0 ? "—" : NOTE[((Math.round(m) % 12) + 12) % 12] + (Math.floor(Math.round(m) / 12) - 1);
-const rowReadouts = [];
-
-// CH 1
-{
-  const st = h("div", "strip ch"); st.dataset.layer = "ch"; bank.appendChild(st);
-  const sc = h("div", "scrib", `<b>CH 1 · MIC</b><span id="chDev">—</span>`); sc.style.background = "var(--input)"; st.appendChild(sc);
-  const k = h("div", "knobs"); st.appendChild(k);
-  knob(k, {label: "GAIN", path: "inputGainDb", min: -12, max: 24, step: 0.5, def: 0, c: "var(--input)", fmt: v => fDb(v), w: 42});
-  const pkx = h("div", "", `<div class="led" id="clipLed" style="--c:#f33;margin:10px auto 2px;width:14px;height:14px;border-radius:50%"></div><div class="kl" style="font-size:8px;color:var(--lab);font-weight:800">PEAK</div><div class="kv" id="inPk" style="font:9px var(--mono)">−∞</div>`);
-  pkx.style.textAlign = "center"; k.appendChild(pkx);
-  st.appendChild(h("div", "cap opt", "XỬ LÝ"));
-  const rows = h("div", "rows opt"); st.appendChild(rows);
-  const row = (name, c, enPath, pageId, readout) => {
-    const r = h("div", "prow"); r.style.setProperty("--c", c); r.dataset.page = pageId;
-    const led = h("button", "led"); led.onclick = toggle(enPath);
-    const nm = h("div", "nm", name), ro = h("div", "ro", "");
-    nm.onclick = ro.onclick = () => selectPage(pageId);
-    r.append(led, nm, ro); rows.appendChild(r);
-    controls.push({apply: s => { const on = !!get(s.settings, enPath); led.classList.toggle("on", on); r.classList.toggle("off", !on); }});
-    rowReadouts.push(() => { if (S) ro.textContent = readout(S, M); });
-  };
-  row("HPF", "var(--hpf)", "highPass.enabled", "hpf", s => fHz(s.settings.highPass.frequency));
-  row("GATE", "var(--gate)", "gate.enabled", "gate", (s, m) => !s.settings.gate.enabled ? "—" : (m[6] ? "MỞ" : "ĐÓNG"));
-  row("PRE COMP", "var(--pre)", "preampComp.enabled", "pre", (s, m) => s.settings.preampComp.enabled ? (m[4] || 0).toFixed(1) : "—");
-  row("CHỐNG HÚ", "var(--fb)", "feedback.enabled", "fb", (s, m) => s.learning ? "HỌC" : (m[13] || 0) + "+" + (m[14] || 0));
-  row("TUNE", "var(--tune)", "autotune.enabled", "tune", (s, m) => !s.settings.autotune.enabled ? (s.settings.autotune.hardTune ? "HARD" : "—") : (m[7] > 0 ? noteName(m[8]) : "—"));
-  row("EQ", "var(--eq)", "eq.enabled", "eq", s => BAND_KEYS.map(k => { const b = s.settings.eq[k]; return b.type === "highPass" ? "HP" : b.type === "lowPass" ? "LP" : (b.gainDb > 0 ? "+" : "") + b.gainDb.toFixed(0); }).join(" "));
-  row("COMP", "var(--comp)", "compressor.enabled", "comp", (s, m) => s.settings.compressor.enabled ? (m[5] || 0).toFixed(1) : "—");
-  st.appendChild(h("div", "cap opt", "FX SEND"));
-  const sk = h("div", "knobs opt"); st.appendChild(sk);
-  knob(sk, {label: "DLY", path: "delay.mixPercent", min: 0, max: 60, step: 1, def: 12, c: "var(--dly)", fmt: fPct, w: 34});
-  knob(sk, {label: "REV", path: "reverb.mixPercent", min: 0, max: 80, step: 1, def: 10, c: "var(--rev)", fmt: fPct, w: 34});
-  const br = h("div", "btnrow"); st.appendChild(br);
-  btn(br, "MUTE", "#f33", s => s.channelMuted, () => send({channelMuted: !(S && S.channelMuted)}));
-  btn(br, "SEL", "var(--input)", null, () => selectPage("eq"));
-  fader(st, {min: -90, max: 10, step: 0.5, def: 0, taper: CH_T, c: "var(--input)", get: s => s.channelDb, set: v => send({channelDb: v}),
-    marks: [[10,"+10"],[5,"+5"],[0,"0"],[-10,"10"],[-20,"20"],[-40,"40"],[-90,"∞"]], meters: [() => [M[0] ?? -90, M[1] ?? -90]]});
-}
-// CH 2 · APP (audio of other apps)
-{
-  const st = h("div", "strip ap"); st.dataset.layer = "ch"; bank.appendChild(st);
-  const sc = h("div", "scrib", `<b>CH 2 · APP</b><span id="appLab">—</span>`); sc.style.background = "var(--app)"; st.appendChild(sc);
-  const sel = h("select"); st.appendChild(sel);
-  let busy = 0, sig = "";
-  sel.onfocus = () => busy = Date.now() + 60000;
-  sel.onblur = () => { if (busy > Date.now() + 3000) busy = 0; };
-  sel.onchange = () => { busy = Date.now() + 4000; send({appSource: sel.value}); };
-  const stat = h("div", "stat", ""); st.appendChild(stat);
-  controls.push({apply: s => {
-    const a = s.app || {}; const ch = a.choices || [];
-    const k = JSON.stringify(ch);
-    if (k !== sig) { sig = k; sel.innerHTML = ""; ch.forEach(([id, label, playing]) => { const o = h("option"); o.value = id; o.textContent = (playing ? "▶ " : "") + label; sel.appendChild(o); }); }
-    if (busy && a.source === sel.value) busy = 0;
-    if (Date.now() > busy) sel.value = a.source;
-    $("appLab").textContent = a.label || "—";
-    stat.textContent = a.status ? a.status : (a.source !== "off" && !a.active ? (s.run === "running" ? "đang chờ…" : "bấm START") : "");
-    st.style.opacity = a.source === "off" ? .7 : 1;
-  }});
-  const k = h("div", "knobs"); st.appendChild(k);
-  knob(k, {label: "TRIM", path: "appChannel.trimDb", min: -20, max: 12, step: 0.5, def: 0, c: "var(--app)", fmt: fDb, bipolar: true, w: 38});
-  st.appendChild(h("div", "cap opt", "EQ"));
-  btn(st, "EQ", "var(--eq)", s => s.settings.appChannel.eq.enabled, toggle("appChannel.eq.enabled")).classList.add("opt");
-  const ek = h("div", "knobs opt"); ek.style.flexWrap = "nowrap"; st.appendChild(ek);
-  knob(ek, {label: "LO", path: "appChannel.eq.lowGainDb", min: -12, max: 12, step: 0.5, def: 0, c: "var(--eq)", fmt: v => (v > 0 ? "+" : "") + v.toFixed(0), bipolar: true, w: 28});
-  knob(ek, {label: "MI", path: "appChannel.eq.midGainDb", min: -12, max: 12, step: 0.5, def: 0, c: "var(--eq)", fmt: v => (v > 0 ? "+" : "") + v.toFixed(0), bipolar: true, w: 28});
-  knob(ek, {label: "HI", path: "appChannel.eq.highGainDb", min: -12, max: 12, step: 0.5, def: 0, c: "var(--eq)", fmt: v => (v > 0 ? "+" : "") + v.toFixed(0), bipolar: true, w: 28});
-  btn(st, "MUTE", "#f33", s => s.app && s.app.muted, () => send({appMuted: !(S && S.app && S.app.muted)}));
-  fader(st, {min: -90, max: 10, step: 0.5, def: 0, taper: CH_T, c: "var(--app)", get: s => s.app ? s.app.faderDb : 0, set: v => send({appDb: v}),
-    marks: [[10,"+10"],[0,"0"],[-10,"10"],[-20,"20"],[-40,"40"],[-90,"∞"]], meters: [() => [M[15] ?? -90, M[16] ?? -90]]});
-}
-// FX 1 DELAY
-{
-  const st = h("div", "strip fx"); st.dataset.layer = "fx"; bank.appendChild(st);
-  const sc = h("div", "scrib", `<b>FX 1</b><span>DELAY</span>`); sc.style.background = "var(--dly)"; st.appendChild(sc);
-  btn(st, "ON", "var(--dly)", s => s.settings.delay.enabled, toggle("delay.enabled"));
-  const k = h("div", "knobs opt"); st.appendChild(k);
-  knob(k, {label: "TIME", path: "delay.timeMs", min: 20, max: 1000, step: 5, def: 180, taper: logT(20, 1000), c: "var(--dly)", fmt: fMs, w: 36});
-  knob(k, {label: "FDBK", path: "delay.feedbackPercent", min: 0, max: 90, step: 1, def: 20, c: "var(--dly)", fmt: fPct, w: 36});
-  btn(st, "EDIT", "var(--dly)", null, () => selectPage("dly"));
-  fader(st, {path: "delay.mixPercent", min: 0, max: 60, step: 1, def: 12, c: "var(--dly)", fmt: v => "MIX " + Math.round(v), unit: "%",
-    marks: [[60,"60"],[40,"40"],[20,"20"],[0,"0"]]});
-}
-// FX 2 REVERB
-{
-  const st = h("div", "strip fx"); st.dataset.layer = "fx"; bank.appendChild(st);
-  const sc = h("div", "scrib", `<b>FX 2</b><span>REVERB</span>`); sc.style.background = "var(--rev)"; st.appendChild(sc);
-  btn(st, "ON", "var(--rev)", s => s.settings.reverb.enabled, toggle("reverb.enabled"));
-  const name = h("div", "small opt", "—"); name.style.cssText = "text-align:center;font-size:9px;min-height:24px"; st.appendChild(name);
-  controls.push({apply: s => { const p = (s.reverbPresets || []).find(x => x[0] === s.settings.reverb.preset); name.textContent = p ? p[1] : ""; }});
-  btn(st, "EDIT", "var(--rev)", null, () => selectPage("rev"));
-  fader(st, {path: "reverb.mixPercent", min: 0, max: 80, step: 1, def: 10, c: "var(--rev)", fmt: v => "MIX " + Math.round(v), unit: "%",
-    marks: [[80,"80"],[60,"60"],[40,"40"],[20,"20"],[0,"0"]]});
-}
-// SUB
+// ---------- mixer model helpers ----------
+// Meter frame: 22 single-channel values, then 6 per channel, then the buses (see RemoteMixer.swift).
+const NCH = 8, MCH = i => 22 + i * 6, BUS = 22 + NCH * 6;
+const MB = {main: BUS, mon: BUS + 2, sub: BUS + 4, fx: BUS + 6, fxRet: BUS + 8, monitor: BUS + 10};
+const mv = i => M[i] ?? -90;
+const CH = i => S && S.channels && S.channels[i];
+const chSend = (i, o) => send({channels: {[i]: o}});
+const chGet = (i, k) => s => s.channels && s.channels[i] ? s.channels[i][k] : undefined;
+const KIND_C = {in: "var(--input)", app: "var(--app)", off: "#777"};
+const fBal = v => Math.abs(v) < 0.01 ? "C" : (v < 0 ? "L" : "R") + Math.round(Math.abs(v) * 100);
+const FADER_MARKS = [[10,"+10"],[5,"+5"],[0,"0"],[-10,"10"],[-20,"20"],[-40,"40"],[-90,"∞"]];
+let toastT = 0;
+function toast(msg) { const t = $("toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("show"), 4500); }
+const fxSet = (path, v) => send({fx: nest(path, v)});
 const subSet = (k, v) => send({sub: nest(k, v)});
 const subGet = k => s => get(s.sub.settings, k);
-{
-  const st = h("div", "strip ap"); st.dataset.layer = "out"; bank.appendChild(st);
-  const sc = h("div", "scrib", `<b>SUB</b><span id="subLab">—</span>`); sc.style.background = "var(--sub)"; st.appendChild(sc);
-  const sel = h("select"); st.appendChild(sel);
+function pk(parent) { const d = h("div", "pknobs"); parent.appendChild(d); return d; }
+
+/// <select> fed from the state: getChoices(s) → [[value, label, playing?]], getVal(s) → value.
+function picker(parent, getChoices, getVal, onSet) {
+  const sel = h("select"); parent.appendChild(sel);
   let busy = 0, sig = "";
   sel.onfocus = () => busy = Date.now() + 60000;
   sel.onblur = () => { if (busy > Date.now() + 3000) busy = 0; };
-  sel.onchange = () => { busy = Date.now() + 4000; send({subDevice: sel.value}); };
+  sel.onchange = () => { busy = Date.now() + 4000; onSet(sel.value); };
+  controls.push({apply: s => {
+    const ch = getChoices(s) || [], v = getVal(s);
+    const k = JSON.stringify(ch);
+    if (k !== sig) { sig = k; sel.innerHTML = ""; ch.forEach(([id, label, playing]) => { const o = h("option"); o.value = id; o.textContent = (playing === "1" ? "▶ " : "") + label; sel.appendChild(o); }); }
+    if (busy && v === sel.value) busy = 0;
+    if (Date.now() > busy) sel.value = v;
+  }});
+  return sel;
+}
+/// Gain-reduction bar fed by a meter index function.
+function grBarF(parent, label, idxF, c) {
+  const ml = h("div", "ml", `<span>${label}</span><span></span>`), bar = h("div", "bar"); bar.style.setProperty("--c", c);
+  const i = h("i"); bar.appendChild(i); parent.appendChild(ml); parent.appendChild(bar);
+  ticks.push(() => { if (!$("sheet").classList.contains("show")) return; const g = M[idxF()] || 0; i.style.width = (Math.min(20, -g) / 20 * 100) + "%"; ml.lastChild.textContent = g.toFixed(1) + " dB"; });
+}
+function sec(parent, title, c, onKey, onToggle) {
+  const s = h("div", "sec"); s.style.setProperty("--c", c);
+  const hd = h("h4", "", `<span>${title}</span>`); s.appendChild(hd);
+  if (onKey) {
+    const b = btn(hd, "ON", c, st => onKey(st), onToggle);
+    controls.push({apply: st => { const on = !!onKey(st); b.textContent = on ? "ON" : "BYPASS"; s.style.opacity = on ? 1 : .75; }});
+  }
+  parent.appendChild(s);
+  return s;
+}
+const roLine = (hd, f) => { const ro = h("span", "ro", ""); hd.appendChild(ro); ticks.push(() => { if (S && $("sheet").classList.contains("show")) ro.textContent = f(S); }); return ro; };
+
+// ---------- channel strips (swipe sideways) ----------
+const bank = $("bank"), pinned = $("pinned");
+for (let i = 0; i < NCH; i++) {
+  const st = h("div", "strip ch"); bank.appendChild(st);
+  st.style.setProperty("--sc", "var(--input)");
+  const sc = h("div", "scrib", `<b>CH ${i + 1}</b><span>—</span>`); st.appendChild(sc);
+  sc.onclick = () => openChannel(i);
+  picker(st, s => s.sources, s => CH(i) ? CH(i).source : "off", v => chSend(i, {source: v}));
+  const stat = h("div", "stat", ""); st.appendChild(stat);
+  const mini = h("div", "mini opt"); st.appendChild(mini);
+  const MINI = [["HPF", "hpfOn", "var(--hpf)"], ["GT", "gateOn", "var(--gate)"], ["EQ", "eqOn", "var(--eq)"], ["CMP", "compOn", "var(--comp)"], ["FB", "fbOn", "var(--fb)"], ["TN", "tuneOn", "var(--tune)"]]
+    .map(([l, k, c]) => { const e = h("i", "", l); e.style.setProperty("--c", c); mini.appendChild(e); return [e, k]; });
+  mini.onclick = () => openChannel(i);
+  const k = h("div", "knobs"); st.appendChild(k);
+  knob(k, {label: "BAL", min: -1, max: 1, step: 0.05, def: 0, bipolar: true, c: "var(--sc)", fmt: fBal, w: 30, get: chGet(i, "balance"), set: v => chSend(i, {balance: v})});
+  const br = h("div", "btnrow"); st.appendChild(br);
+  btn(br, "MUTE", "#f33", s => CH(i) && CH(i).muted, () => CH(i) && chSend(i, {muted: !CH(i).muted})).style.fontSize = "9px";
+  btn(br, "SOLO", "#fc3", s => CH(i) && CH(i).solo, () => CH(i) && chSend(i, {solo: !CH(i).solo})).style.fontSize = "9px";
+  fader(st, {min: -90, max: 10, step: 0.5, def: 0, taper: CH_T, c: "var(--sc)", get: chGet(i, "faderDb"), set: v => chSend(i, {faderDb: v}),
+    marks: FADER_MARKS, meters: [() => [mv(MCH(i)), mv(MCH(i) + 1)], () => [mv(MCH(i) + 2), mv(MCH(i) + 3)]]});
+  controls.push({apply: s => {
+    const c = CH(i); if (!c) return;
+    const col = KIND_C[c.kind] || "#777";
+    st.style.setProperty("--sc", col);
+    sc.style.background = c.muted ? "#555" : col;
+    sc.firstChild.textContent = "CH " + (i + 1) + (c.kind === "in" && s.micEnabled === false ? " · OFF" : "");
+    sc.lastChild.textContent = c.name;
+    stat.textContent = c.status ? c.status : (c.kind !== "off" && !c.active ? (s.run === "running" ? "đang chờ…" : "") : "");
+    st.style.opacity = c.kind === "off" ? .65 : 1;
+    MINI.forEach(([e, key]) => e.classList.toggle("on", key === "eqOn" ? c.eq.enabled && BAND_KEYS.some(b => !usesGain(c.eq[b]) || c.eq[b].gainDb !== 0) : !!c[key]));
+  }});
+}
+
+// ---------- masters ----------
+// FX return (delay → reverb, fed by every channel's FX send)
+{
+  const st = h("div", "strip ap"); bank.appendChild(st);
+  const sc = h("div", "scrib", `<b>FX</b><span>RETURN</span>`); sc.style.background = "var(--rev)"; sc.style.cursor = "pointer"; st.appendChild(sc);
+  sc.onclick = () => openSheet("fx");
+  const r = h("div", "btnrow"); st.appendChild(r);
+  btn(r, "DLY", "var(--dly)", s => s.fx.delay.enabled, () => S && fxSet("delay.enabled", !S.fx.delay.enabled)).style.fontSize = "9px";
+  btn(r, "REV", "var(--rev)", s => s.fx.reverb.enabled, () => S && fxSet("reverb.enabled", !S.fx.reverb.enabled)).style.fontSize = "9px";
+  const name = h("div", "small opt", "—"); name.style.cssText = "text-align:center;font-size:9px;min-height:12px"; st.appendChild(name);
+  controls.push({apply: s => { const p = (s.reverbPresets || []).find(x => x[0] === s.fx.reverb.preset); name.textContent = s.fx.reverb.enabled && p ? p[1] : ""; }});
+  btn(st, "MUTE", "#f33", s => s.fx.returnMuted, () => S && fxSet("returnMuted", !S.fx.returnMuted));
+  btn(st, "EDIT", "var(--rev)", null, () => openSheet("fx"));
+  fader(st, {min: -90, max: 10, step: 0.5, def: 0, taper: CH_T, c: "var(--rev)", get: s => s.fx.returnDb, set: v => fxSet("returnDb", v),
+    marks: FADER_MARKS, meters: [() => [mv(MB.fx), mv(MB.fx + 1)], () => [mv(MB.fxRet), mv(MB.fxRet + 1)]]});
+}
+// MON (monitor master → its own output device)
+{
+  const st = h("div", "strip ap"); bank.appendChild(st);
+  const sc = h("div", "scrib", `<b>MON</b><span id="monLab">—</span>`); sc.style.background = "var(--gate)"; st.appendChild(sc);
+  picker(st, s => s.monitor.choices, s => s.monitor.device, v => send({monitorDevice: v}));
   const stat = h("div", "stat", ""); st.appendChild(stat);
   controls.push({apply: s => {
-    const u = s.sub || {}; const ch = u.choices || [];
-    const k = JSON.stringify(ch);
-    if (k !== sig) { sig = k; sel.innerHTML = ""; ch.forEach(([id, label]) => { const o = h("option"); o.value = id; o.textContent = label; sel.appendChild(o); }); }
-    if (busy && u.device === sel.value) busy = 0;
-    if (Date.now() > busy) sel.value = u.device;
+    const m = s.monitor; $("monLab").textContent = m.deviceName || "chưa chọn";
+    stat.textContent = m.status || (m.device && !m.active ? (s.run === "running" ? "đang chờ…" : "bấm START") : "");
+    st.style.opacity = m.device && m.active ? 1 : .75;
+  }});
+  btn(st, "MUTE", "#f33", s => s.monitor.muted, () => S && send({monitorMuted: !S.monitor.muted}));
+  fader(st, {min: -90, max: 10, step: 0.5, def: 0, taper: CH_T, c: "var(--gate)", get: s => s.monitor.levelDb, set: v => send({monitorDb: v}),
+    marks: FADER_MARKS, meters: [() => [mv(MB.mon), mv(MB.mon + 1)], () => [mv(MB.monitor), mv(MB.monitor + 1)]]});
+}
+// SUB
+{
+  const st = h("div", "strip ap"); bank.appendChild(st);
+  const sc = h("div", "scrib", `<b>SUB</b><span id="subLab">—</span>`); sc.style.background = "var(--sub)"; sc.style.cursor = "pointer"; st.appendChild(sc);
+  sc.onclick = () => openSheet("sub");
+  picker(st, s => s.sub.choices, s => s.sub.device, v => send({subDevice: v}));
+  const stat = h("div", "stat", ""); st.appendChild(stat);
+  controls.push({apply: s => {
+    const u = s.sub || {};
     $("subLab").textContent = u.deviceName || "chưa chọn";
     stat.textContent = u.status || (u.device && !u.active ? (s.run === "running" ? "đang chờ…" : "bấm START") : "");
     st.style.opacity = u.settings && u.settings.enabled && u.active ? 1 : .75;
   }});
-  btn(st, "ON", "var(--sub)", s => s.sub.settings.enabled, () => subSet("enabled", !(S && S.sub.settings.enabled)));
-  const k = h("div", "knobs opt"); st.appendChild(k);
-  knob(k, {label: "X-OVER", min: 40, max: 200, step: 1, def: 90, taper: logT(40, 200), c: "var(--sub)", fmt: v => Math.round(v) + "Hz", w: 38,
-    get: subGet("crossoverHz"), set: v => subSet("crossoverHz", v)});
-  const r = h("div", "btnrow"); st.appendChild(r);
-  const pol = btn(r, "Ø 0°", "var(--sub)", s => s.sub.settings.invert, () => subSet("invert", !(S && S.sub.settings.invert)));
-  controls.push({apply: s => pol.textContent = s.sub.settings.invert ? "Ø 180°" : "Ø 0°"});
-  btn(st, "MUTE", "#f33", s => s.sub.settings.muted, () => subSet("muted", !(S && S.sub.settings.muted)));
-  btn(st, "EDIT", "var(--sub)", null, () => selectPage("sub"));
+  btn(st, "ON", "var(--sub)", s => s.sub.settings.enabled, () => S && subSet("enabled", !S.sub.settings.enabled));
+  const src = btn(st, "X-OVER", "var(--sub)", null, () => S && subSet("source", S.sub.settings.source === "aux" ? "crossover" : "aux"));
+  src.style.fontSize = "9px";
+  controls.push({apply: s => src.textContent = s.sub.settings.source === "aux" ? "AUX (SEND)" : "X-OVER MAIN"});
+  btn(st, "MUTE", "#f33", s => s.sub.settings.muted, () => S && subSet("muted", !S.sub.settings.muted));
   fader(st, {min: -90, max: 10, step: 0.5, def: 0, taper: CH_T, c: "var(--sub)", get: subGet("levelDb"), set: v => subSet("levelDb", v),
-    marks: [[10,"+10"],[0,"0"],[-10,"10"],[-20,"20"],[-40,"40"],[-90,"∞"]], meters: [() => [M[18] ?? -90, M[19] ?? -90]]});
+    marks: FADER_MARKS, meters: [() => [mv(18), mv(19)]]});
 }
-// MAIN
+// MAIN (pinned)
 {
-  const st = h("div", "strip mn"); st.dataset.layer = "main"; bank.appendChild(st);
-  const sc = h("div", "scrib", `<b>MAIN</b><span>LOA</span>`); sc.style.background = "var(--main)"; st.appendChild(sc);
+  const st = h("div", "strip mn"); pinned.appendChild(st);
+  st.style.width = "clamp(80px,22vw,100px)";
+  const sc = h("div", "scrib", `<b>MAIN</b><span>LOA</span>`); sc.style.background = "var(--main)"; sc.style.cursor = "pointer"; st.appendChild(sc);
+  sc.onclick = () => openSheet("main");
   const mu = btn(st, "MUTE ALL", "#f33", s => s.muted, () => send({muted: !(S && S.muted)}));
-  mu.style.padding = "12px 2px";
+  mu.style.padding = "10px 2px";
   controls.push({apply: s => mu.textContent = s.muted ? "MUTED ALL" : "MUTE ALL"});
-  const outs = h("div", "btnrow"); st.appendChild(outs);
-  btn(outs, "MAIN OUT", "#f33", s => s.mainOutMuted, () => send({mainOutMuted: !(S && S.mainOutMuted)})).style.fontSize = "8px";
-  btn(outs, "SUB OUT", "#f33", s => s.sub && s.sub.settings.muted, () => subSet("muted", !(S && S.sub.settings.muted))).style.fontSize = "8px";
+  btn(st, "MAIN OUT", "#f33", s => s.mainOutMuted, () => send({mainOutMuted: !(S && S.mainOutMuted)})).style.fontSize = "8px";
   const pn = btn(st, "PANIC", "#f33", null, () => send({action: "panic"})); pn.style.background = "#5a1a1f"; pn.style.color = "#fbb";
-  const lb = h("div", "btnrow opt"); st.appendChild(lb);
-  btn(lb, "EQ", "var(--main)", s => s.mainEQ && s.mainEQ.enabled && BAND_KEYS.some(k => !usesGain(s.mainEQ[k]) || s.mainEQ[k].gainDb !== 0), () => selectPage("meq")).style.fontSize = "9px";
-  btn(lb, "LIM", "var(--main)", null, () => selectPage("main")).style.fontSize = "9px";
+  btn(st, "EQ · LIM", "var(--main)", s => s.mainEQ && s.mainEQ.enabled && BAND_KEYS.some(k => !usesGain(s.mainEQ[k]) || s.mainEQ[k].gainDb !== 0), () => openSheet("main")).style.fontSize = "9px";
   fader(st, {min: -60, max: 0, step: 0.5, taper: MA_T, c: "var(--main)", get: s => s.masterDb, set: v => send({masterDb: v}),
-    marks: [[0,"0"],[-10,"10"],[-20,"20"],[-30,"30"],[-40,"40"],[-60,"60"]], meters: [() => [M[2] ?? -90, M[3] ?? -90], () => [M[2] ?? -90, M[3] ?? -90]]});
+    marks: [[0,"0"],[-10,"10"],[-20,"20"],[-30,"30"],[-40,"40"],[-60,"60"]], meters: [() => [mv(MB.main), mv(MB.main + 1)], () => [mv(2), mv(3)]]});
 }
 
-// ---------- layers (phones) ----------
-const LAYERS = [["ch", "KÊNH"], ["fx", "FX"], ["out", "SUB"], ["all", "TẤT CẢ"]];
-let layer = localStorage.getItem("livemic.layer") || "ch";
-const layerBtns = LAYERS.map(([id, label]) => { const b = btn($("layers"), label, "#fff", null, () => { layer = id; localStorage.setItem("livemic.layer", id); applyLayout(); }); return [id, b]; });
-function applyLayout() {
-  // Portrait phones: one layer of strips at a time + MAIN pinned (like a console's fader bank keys).
-  const narrow = window.innerWidth < 700;
-  document.body.classList.toggle("narrow", narrow);
-  [...bank.children].forEach(st => {
-    const l = st.dataset.layer;
-    st.style.display = !narrow || layer === "all" || l === "main" || l === layer ? "" : "none";
+// ---------- sheets ----------
+const SHEETS = {};
+let sheet = null, SEL = 0, drawChEQ = null, drawMainEQ = null;
+function addSheet(id, build) {
+  const el = h("div", "pg"); $("panel").appendChild(el);
+  SHEETS[id] = el; build(el);
+}
+function sheetHead(el, title, c, nav) {
+  const hd = h("div", "shead"); hd.style.setProperty("--c", c); el.appendChild(hd);
+  if (nav) btn(hd, "◀", "#fff", null, () => openChannel((SEL + NCH - 1) % NCH));
+  const t = h("h3", "", title); hd.appendChild(t);
+  if (nav) btn(hd, "▶", "#fff", null, () => openChannel((SEL + 1) % NCH));
+  btn(hd, "✕", "#fff", null, closeSheet);
+  return t;
+}
+function openSheet(id) {
+  sheet = id;
+  Object.entries(SHEETS).forEach(([k, el]) => el.classList.toggle("on", k === id));
+  $("sheet").classList.add("show");
+  if (S) controls.forEach(c => c.apply(S));
+  setTimeout(() => { drawChEQ && drawChEQ(); drawMainEQ && drawMainEQ(); }, 0);
+}
+function openChannel(i) { SEL = i; openSheet("ch"); $("panel").scrollTop = 0; }
+function closeSheet() { sheet = null; $("sheet").classList.remove("show"); }
+$("sheet").addEventListener("click", e => { if (e.target === $("sheet")) closeSheet(); });
+$("sceneBtn").onclick = () => openSheet("scene");
+const selGet = k => s => CH(SEL) ? CH(SEL)[k] : undefined;
+const selSet = k => v => chSend(SEL, {[k]: v});
+const selToggle = k => () => CH(SEL) && chSend(SEL, {[k]: !CH(SEL)[k]});
+
+// Channel sheet
+addSheet("ch", el => {
+  const title = sheetHead(el, "CH 1", "var(--input)", true);
+  const info = h("div", "sub2", ""); el.appendChild(info);
+  controls.push({apply: s => {
+    const c = CH(SEL); if (!c) return;
+    title.textContent = "CH " + (SEL + 1) + " · " + c.name;
+    title.parentNode.style.setProperty("--c", KIND_C[c.kind] || "#777");
+    info.textContent = "Nguồn: " + c.sourceLabel + (c.status ? " — " + c.status : "");
+  }});
+  const ren = h("div", "btnrow"); ren.style.marginTop = "6px"; el.appendChild(ren);
+  btn(ren, "ĐỔI TÊN", "#fff", null, () => { const c = CH(SEL); if (!c) return; const n = prompt("Tên kênh (tối đa 16 ký tự)", c.name); if (n && n.trim()) chSend(SEL, {name: n.trim().slice(0, 16)}); });
+  btn(ren, "MUTE", "#f33", s => CH(SEL) && CH(SEL).muted, selToggle("muted"));
+  btn(ren, "SOLO (PFL)", "#fc3", s => CH(SEL) && CH(SEL).solo, selToggle("solo"));
+
+  // Sends
+  const sd = sec(el, "SEND", "var(--main)");
+  const sends = h("div", "sends"); sd.appendChild(sends);
+  { const col = h("div", ""); col.style.justifyContent = "center"; sends.appendChild(col); btn(col, "MAIN", "var(--main)", s => CH(SEL) && CH(SEL).main, selToggle("main")).style.padding = "14px 12px"; }
+  [["MON", "monDb", "monPre", "var(--gate)"], ["SUB", "subDb", "subPre", "var(--sub)"], ["FX", "fxDb", "fxPre", "var(--rev)"]].forEach(([l, k, pre, c]) => {
+    const col = h("div", ""); sends.appendChild(col);
+    knob(col, {label: l, min: -90, max: 10, step: 0.5, def: l === "FX" ? -10 : 0, taper: CH_T, c, fmt: fDb, w: 46, get: selGet(k), set: selSet(k)});
+    btn(col, "PRE", c, s => CH(SEL) && CH(SEL)[pre], selToggle(pre));
   });
-  layerBtns.forEach(([id, b]) => b.classList.toggle("lit", id === layer));
-  drawChEQ && drawChEQ(); drawMainEQ && drawMainEQ();
-}
-window.addEventListener("resize", applyLayout);
-window.addEventListener("orientationchange", () => setTimeout(applyLayout, 200));
+  sd.appendChild(h("div", "small", "PRE = trước fader (MON mặc định PRE). SOLO nghe trên MON (PFL)."));
 
-// ---------- pages ----------
-let drawChEQ = null, drawMainEQ = null;
-addPage("eq", "EQ", "var(--eq)", "eq.enabled", "CH 1 · PEQ 4 band (kiểu Yamaha) — kéo điểm trên đồ thị; nét đứt gồm cả HPF", (el, c) => {
-  drawChEQ = peqEditor(el, c, s => s.settings.eq, v => send({settings: {eq: v}}),
-    s => s.settings.highPass.enabled ? [biq("hp", s.settings.highPass.frequency, 0, 0.5411961, 48000), biq("hp", s.settings.highPass.frequency, 0, 1.3065630, 48000)] : []);
-}, () => drawChEQ && drawChEQ());
-addPage("meq", "MAIN EQ", "var(--main)", null, "PEQ 4 band trên tổng mix (mic + app), trước limiter — cấp cho loa chính và sub", (el, c) => {
-  const top = h("div", "btnrow"); el.appendChild(top);
-  btn(top, "MAIN EQ ON", c, s => s.mainEQ.enabled, () => send({mainEQ: {enabled: !(S && S.mainEQ.enabled)}}));
-  drawMainEQ = peqEditor(el, c, s => s.mainEQ, v => send({mainEQ: v}), null);
-}, () => drawMainEQ && drawMainEQ());
-addPage("comp", "COMP", "var(--comp)", "compressor.enabled", "Compressor chính (sau EQ)", (el, c) => {
-  grBar(el, "GR", 5, c);
-  const d = pk(el);
-  knob(d, {label: "THRESH", path: "compressor.thresholdDb", min: -40, max: 0, step: 0.5, def: -24, c, fmt: v => v.toFixed(1)});
-  knob(d, {label: "RATIO", path: "compressor.ratio", min: 1, max: 20, step: 0.1, def: 3, taper: logT(1, 20), c, fmt: v => v.toFixed(1) + ":1"});
-  knob(d, {label: "KNEE", path: "compressor.kneeDb", min: 0, max: 18, step: 0.5, def: 6, c, fmt: v => v.toFixed(1)});
-  knob(d, {label: "ATTACK", path: "compressor.attackMs", min: 1, max: 100, step: 0.5, def: 10, taper: logT(1, 100), c, fmt: v => v.toFixed(1)});
-  knob(d, {label: "RELEASE", path: "compressor.releaseMs", min: 20, max: 1000, step: 5, def: 150, taper: logT(20, 1000), c, fmt: fMs});
-  knob(d, {label: "MAKEUP", path: "compressor.makeupGainDb", min: 0, max: 20, step: 0.5, def: 3, c, fmt: fDb});
-});
-addPage("pre", "PRE COMP", "var(--pre)", "preampComp.enabled", "Nén một núm ngay sau preamp", (el, c) => {
-  grBar(el, "GR", 4, c);
-  const d = pk(el);
-  knob(d, {label: "COMP", path: "preampComp.amountPercent", min: 0, max: 100, step: 1, def: 40, c, fmt: fPct, w: 70});
-  knob(d, {label: "OUTPUT", path: "preampComp.outputDb", min: -12, max: 12, step: 0.5, def: 0, c, fmt: fDb, bipolar: true, w: 52});
-  const r = h("div", "btnrow"); el.appendChild(r);
-  btn(r, "OPTO (êm)", c, s => !s.settings.preampComp.fast, () => setting("preampComp.fast", false));
-  btn(r, "FAST (bắt đỉnh)", c, s => s.settings.preampComp.fast, () => setting("preampComp.fast", true));
-});
-addPage("gate", "GATE", "var(--gate)", "gate.enabled", "Đóng tiếng ồn nền khi không nói/hát", (el, c) => {
-  const ml = h("div", "ml", "<span>MỨC MIC vs NGƯỠNG</span><span></span>"), bar = h("div", "bar l"); bar.style.setProperty("--c", c);
-  const i = h("i"), b = h("b"); bar.append(i, b); el.append(ml, bar);
-  ticks.push(() => { if (!S) return; i.style.width = clamp(((M[0] ?? -90) + 80) / 80 * 100, 0, 100) + "%"; b.style.left = clamp((S.settings.gate.thresholdDb + 80) / 80 * 100, 0, 100) + "%"; ml.lastChild.textContent = M[6] ? "MỞ" : "ĐÓNG"; });
-  const d = pk(el);
-  knob(d, {label: "THRESH", path: "gate.thresholdDb", min: -80, max: -20, step: 0.5, def: -55, c, fmt: v => v.toFixed(1)});
-  knob(d, {label: "RANGE", path: "gate.rangeDb", min: -60, max: -6, step: 1, def: -30, c, fmt: v => v.toFixed(0)});
-  knob(d, {label: "RELEASE", path: "gate.releaseMs", min: 50, max: 1000, step: 5, def: 200, taper: logT(50, 1000), c, fmt: fMs});
-});
-addPage("hpf", "HPF", "var(--hpf)", "highPass.enabled", "24 dB/oct — cắt ù, rung bàn, gió", (el, c) => {
-  const d = pk(el);
-  knob(d, {label: "FREQ", path: "highPass.frequency", min: 60, max: 200, step: 1, def: 100, taper: logT(60, 200), c, fmt: v => Math.round(v) + "Hz", w: 64});
-});
-addPage("fb", "CHỐNG HÚ", "var(--fb)", "feedback.enabled", "Tự phát hiện và cắt tần số hú", (el, c) => {
-  const big = h("div", "big", "0+0"); el.appendChild(big);
-  const sm = h("div", "small", "notch cố định + notch động"); sm.style.textAlign = "center"; el.appendChild(sm);
-  ticks.push(() => big.textContent = (M[13] || 0) + "+" + (M[14] || 0));
-  const r = h("div", "btnrow"); r.style.marginTop = "12px"; el.appendChild(r);
-  const learn = btn(r, "RING OUT", c, s => s.learning, () => send({action: S && S.learning ? "stopLearn" : "learn"}));
-  learn.style.padding = "14px 2px";
-  controls.push({apply: s => learn.textContent = s.learning ? "DỪNG HỌC" : "RING OUT (học hú)"});
-  btn(r, "XOÁ NOTCH ĐỘNG", c, null, () => send({action: "resetNotches"}));
-  const n = h("div", "small", "Ring out: tăng MASTER từ từ tới khi bắt đầu hú — máy tự đặt notch. Xong bấm DỪNG HỌC."); n.style.marginTop = "10px"; el.appendChild(n);
-});
-addPage("tune", "TUNE", "var(--tune)", "autotune.enabled", "", (el, c) => {
-  const big = h("div", "big", "—"); el.appendChild(big);
-  const ml = h("div", "ml", "<span>−50¢</span><span id='cents'>0¢</span><span>+50¢</span>"), bar = h("div", "bar l"); bar.style.setProperty("--c", c);
-  const b = h("b"); bar.appendChild(b); el.append(ml, bar);
-  ticks.push(() => { const on = S && S.settings.autotune.enabled && M[7] > 0; big.textContent = on ? noteName(M[8]) : "—"; const ct = on ? M[9] : 0; b.style.left = clamp(50 + ct, 0, 100) + "%"; $("cents").textContent = (ct > 0 ? "+" : "") + Math.round(ct) + "¢"; });
-  const g = h("div", "grid"); g.style.gridTemplateColumns = "repeat(auto-fill,minmax(44px,1fr))"; el.appendChild(g);
-  NOTE.forEach((n, i) => btn(g, n, c, s => s.settings.autotune.key === i, () => setting("autotune.key", i)));
-  const sg = h("div", "grid"); sg.style.gridTemplateColumns = "repeat(auto-fill,minmax(110px,1fr))"; el.appendChild(sg);
-  const scaleBtns = {};
+  // Input
+  const ip = sec(el, "INPUT", "var(--input)");
+  roLine(ip.firstChild, s => "IN " + (mv(MCH(SEL)) <= -89 ? "−∞" : mv(MCH(SEL)).toFixed(1)) + ((M[MCH(SEL) + 5] || 0) & 1 ? " CLIP" : ""));
+  const ik = pk(ip);
+  knob(ik, {label: "GAIN", min: -12, max: 24, step: 0.5, def: 0, c: "var(--input)", fmt: fDb, w: 56, get: selGet("gainDb"), set: selSet("gainDb")});
+  knob(ik, {label: "BAL", min: -1, max: 1, step: 0.05, def: 0, bipolar: true, c: "var(--input)", fmt: fBal, w: 56, get: selGet("balance"), set: selSet("balance")});
+  const pol = btn(ip, "Ø 0°", "var(--input)", s => CH(SEL) && CH(SEL).invert, selToggle("invert"));
+  controls.push({apply: s => pol.textContent = CH(SEL) && CH(SEL).invert ? "Ø 180° (đảo pha)" : "Ø 0°"});
+
+  // HPF
+  const hp = sec(el, "HPF", "var(--hpf)", s => CH(SEL) && CH(SEL).hpfOn, selToggle("hpfOn"));
+  knob(pk(hp), {label: "FREQ", min: 20, max: 500, step: 1, def: 100, taper: logT(20, 500), c: "var(--hpf)", fmt: v => Math.round(v) + "Hz", w: 60, get: selGet("hpfHz"), set: selSet("hpfHz")});
+
+  // Gate
+  const gt = sec(el, "GATE", "var(--gate)", s => CH(SEL) && CH(SEL).gateOn, selToggle("gateOn"));
+  roLine(gt.firstChild, s => CH(SEL) && CH(SEL).gateOn ? ((M[MCH(SEL) + 5] || 0) & 4 ? "MỞ" : "ĐÓNG") : "—");
+  knob(pk(gt), {label: "THRESH", min: -80, max: -20, step: 0.5, def: -55, c: "var(--gate)", fmt: v => v.toFixed(1), w: 60, get: selGet("gateDb"), set: selSet("gateDb")});
+
+  // EQ
+  const eq = sec(el, "EQ", "var(--eq)", s => CH(SEL) && CH(SEL).eq.enabled, () => CH(SEL) && chSend(SEL, {eqOn: !CH(SEL).eq.enabled}));
+  drawChEQ = peqEditor(eq, "var(--eq)", s => CH(SEL) ? CH(SEL).eq : (S && S.mainEQ), v => chSend(SEL, {eq: v}),
+    s => CH(SEL) && CH(SEL).hpfOn ? [biq("hp", CH(SEL).hpfHz, 0, 0.5411961, 48000), biq("hp", CH(SEL).hpfHz, 0, 1.3065630, 48000)] : []);
+
+  // Comp
+  const cp = sec(el, "COMP", "var(--comp)", s => CH(SEL) && CH(SEL).compOn, selToggle("compOn"));
+  grBarF(cp, "GR", () => MCH(SEL) + 4, "var(--comp)");
+  const ck = pk(cp);
+  knob(ck, {label: "THRESH", min: -40, max: 0, step: 0.5, def: -24, c: "var(--comp)", fmt: v => v.toFixed(1), w: 52, get: selGet("compThresholdDb"), set: selSet("compThresholdDb")});
+  knob(ck, {label: "RATIO", min: 1, max: 20, step: 0.1, def: 3, taper: logT(1, 20), c: "var(--comp)", fmt: v => v.toFixed(1) + ":1", w: 52, get: selGet("compRatio"), set: selSet("compRatio")});
+  knob(ck, {label: "MAKEUP", min: 0, max: 20, step: 0.5, def: 3, c: "var(--comp)", fmt: fDb, w: 52, get: selGet("compMakeupDb"), set: selSet("compMakeupDb")});
+
+  // Feedback suppressor / autotune (max 2 channels each)
+  const ft = sec(el, "CHỐNG HÚ · AUTOTUNE", "var(--fb)");
+  const fr = h("div", "btnrow"); ft.appendChild(fr);
+  const limited = (key, max, label) => () => {
+    const c = CH(SEL); if (!c || !S) return;
+    if (!c[key]) {
+      const using = S.channels.filter(x => x[key]).map(x => "CH " + (x.i + 1));
+      if (using.length >= max) { toast(label + " chỉ bật được trên tối đa " + max + " kênh (đang bật: " + using.join(", ") + "). Tắt ở kênh khác trước."); return; }
+    }
+    chSend(SEL, {[key]: !c[key]});
+  };
+  btn(fr, "CHỐNG HÚ", "var(--fb)", s => CH(SEL) && CH(SEL).fbOn, limited("fbOn", 2, "Chống hú")).style.padding = "12px 2px";
+  btn(fr, "AUTOTUNE", "var(--tune)", s => CH(SEL) && CH(SEL).tuneOn, limited("tuneOn", 2, "Autotune")).style.padding = "12px 2px";
+  const lim = h("div", "small", ""); lim.style.marginTop = "6px"; ft.appendChild(lim);
   controls.push({apply: s => {
-    if (!Object.keys(scaleBtns).length) (s.scales || []).forEach(([id, label]) => scaleBtns[id] = btn(sg, label, c, s2 => s2.settings.autotune.scale === id, () => setting("autotune.scale", id)));
-    Object.entries(scaleBtns).forEach(([id, b2]) => b2.classList.toggle("lit", s.settings.autotune.scale === id));
+    const fb = (s.channels || []).filter(x => x.fbOn).map(x => "CH " + (x.i + 1)), tn = (s.channels || []).filter(x => x.tuneOn).map(x => "CH " + (x.i + 1));
+    lim.textContent = "Tối đa " + (s.fbMax || 2) + " kênh mỗi loại. Chống hú: " + (fb.join(", ") || "—") + " · Autotune: " + (tn.join(", ") || "—");
   }});
-  const d = pk(el);
-  knob(d, {label: "RETUNE", path: "autotune.retuneMs", min: 0, max: 400, step: 1, def: 40, c, fmt: fMs});
-  knob(d, {label: "AMOUNT", path: "autotune.amountPercent", min: 0, max: 100, step: 1, def: 100, c, fmt: fPct});
-  knob(d, {label: "MIX", path: "autotune.mixPercent", min: 0, max: 100, step: 1, def: 100, c, fmt: fPct});
-  const r = h("div", "btnrow"); el.appendChild(r);
-  btn(r, "THƯỜNG", c, s => !s.settings.autotune.hardTune, () => setting("autotune.hardTune", false));
-  btn(r, "HARD TUNE (rap)", c, s => s.settings.autotune.hardTune, () => setting("autotune.hardTune", true));
+  const lr = h("div", "btnrow"); lr.style.marginTop = "6px"; ft.appendChild(lr);
+  const learn = btn(lr, "RING OUT", "var(--fb)", s => CH(SEL) && CH(SEL).learning, () => CH(SEL) && send({action: CH(SEL).learning ? "stopLearn" : "learn", ch: SEL}));
+  btn(lr, "XOÁ NOTCH ĐỘNG", "var(--fb)", null, () => send({action: "resetNotches", ch: SEL}));
+  controls.push({apply: s => { const c = CH(SEL); lr.style.display = c && c.fbOn ? "" : "none"; learn.textContent = c && c.learning ? "DỪNG HỌC" : "RING OUT (học hú)"; }});
 });
-addPage("dly", "DELAY", "var(--dly)", "delay.enabled", "FX 1", (el, c) => {
-  const d = pk(el);
-  knob(d, {label: "TIME", path: "delay.timeMs", min: 20, max: 1000, step: 5, def: 180, taper: logT(20, 1000), c, fmt: fMs, w: 56});
-  knob(d, {label: "FEEDBACK", path: "delay.feedbackPercent", min: 0, max: 90, step: 1, def: 20, c, fmt: fPct, w: 56});
-  knob(d, {label: "LOW-PASS", path: "delay.lowPassCutoff", min: 1000, max: 15000, step: 100, def: 6000, taper: logT(1000, 15000), c, fmt: fHz, w: 56});
-  knob(d, {label: "MIX", path: "delay.mixPercent", min: 0, max: 60, step: 1, def: 12, c, fmt: fPct, w: 56});
-  const g = h("div", "grid"); el.appendChild(g);
-  [[80, "Slap 80"], [180, "180"], [250, "250"], [375, "375"], [500, "500"]].forEach(([ms, l]) => btn(g, l, c, s => Math.round(s.settings.delay.timeMs) === ms, () => setting("delay.timeMs", ms)));
-});
-addPage("rev", "REVERB", "var(--rev)", "reverb.enabled", "FX 2", (el, c) => {
-  const g = h("div", "grid"); g.style.gridTemplateColumns = "repeat(auto-fill,minmax(96px,1fr))"; el.appendChild(g);
-  const btns = {};
+
+// FX bus sheet
+addSheet("fx", el => {
+  sheetHead(el, "FX BUS · DELAY → REVERB", "var(--rev)");
+  el.appendChild(h("div", "sub2", "Mỗi kênh gửi vào FX bằng núm FX SEND. Tắt cả delay và reverb thì return im lặng."));
+  const dl = sec(el, "DELAY", "var(--dly)", s => s.fx.delay.enabled, () => S && fxSet("delay.enabled", !S.fx.delay.enabled));
+  const d = pk(dl);
+  knob(d, {label: "TIME", min: 20, max: 1000, step: 5, def: 180, taper: logT(20, 1000), c: "var(--dly)", fmt: fMs, w: 52, get: s => s.fx.delay.timeMs, set: v => fxSet("delay.timeMs", v)});
+  knob(d, {label: "FEEDBACK", min: 0, max: 90, step: 1, def: 20, c: "var(--dly)", fmt: fPct, w: 52, get: s => s.fx.delay.feedbackPercent, set: v => fxSet("delay.feedbackPercent", v)});
+  knob(d, {label: "LOW-PASS", min: 1000, max: 15000, step: 100, def: 6000, taper: logT(1000, 15000), c: "var(--dly)", fmt: fHz, w: 52, get: s => s.fx.delay.lowPassCutoff, set: v => fxSet("delay.lowPassCutoff", v)});
+  const g = h("div", "grid"); dl.appendChild(g);
+  [[80, "Slap 80"], [180, "180"], [250, "250"], [375, "375"], [500, "500"]].forEach(([ms, l]) => btn(g, l, "var(--dly)", s => Math.round(s.fx.delay.timeMs) === ms, () => fxSet("delay.timeMs", ms)));
+  const rv = sec(el, "REVERB", "var(--rev)", s => s.fx.reverb.enabled, () => S && fxSet("reverb.enabled", !S.fx.reverb.enabled));
+  const rg = h("div", "grid"); rg.style.gridTemplateColumns = "repeat(auto-fill,minmax(96px,1fr))"; rv.appendChild(rg);
+  const rb = {};
   controls.push({apply: s => {
-    if (!Object.keys(btns).length) (s.reverbPresets || []).forEach(([id, label]) => btns[id] = btn(g, label, c, null, () => setting("reverb.preset", id)));
-    Object.entries(btns).forEach(([id, b]) => b.classList.toggle("lit", s.settings.reverb.preset === id));
+    if (!Object.keys(rb).length) (s.reverbPresets || []).forEach(([id, label]) => rb[id] = btn(rg, label, "var(--rev)", null, () => fxSet("reverb.preset", id)));
+    Object.entries(rb).forEach(([id, b]) => b.classList.toggle("lit", s.fx.reverb.preset === id));
   }});
-  const d = pk(el);
-  knob(d, {label: "MIX", path: "reverb.mixPercent", min: 0, max: 80, step: 1, def: 10, c, fmt: fPct, w: 60});
+  const rt = sec(el, "RETURN", "var(--main)");
+  roLine(rt.firstChild, s => "OUT " + (mv(MB.fxRet) <= -89 ? "−∞" : mv(MB.fxRet).toFixed(1)));
+  const rk = pk(rt);
+  knob(rk, {label: "LEVEL", min: -90, max: 10, step: 0.5, def: 0, taper: CH_T, c: "var(--main)", fmt: fDb, w: 60, get: s => s.fx.returnDb, set: v => fxSet("returnDb", v)});
+  btn(rt, "MUTE RETURN", "#f33", s => s.fx.returnMuted, () => S && fxSet("returnMuted", !S.fx.returnMuted));
 });
-addPage("sub", "SUB", "var(--sub)", null, "Sub out — lấy từ mix sau MASTER (mono)", (el, c) => {
-  const top = h("div", "btnrow"); el.appendChild(top);
-  btn(top, "SUB ON", c, s => s.sub.settings.enabled, () => subSet("enabled", !(S && S.sub.settings.enabled)));
-  btn(top, "HPF LOA CHÍNH", "var(--main)", s => s.sub.settings.mainHighPass, () => subSet("mainHighPass", !(S && S.sub.settings.mainHighPass)));
-  btn(top, "SUBSONIC", c, s => s.sub.settings.subsonicOn, () => subSet("subsonicOn", !(S && S.sub.settings.subsonicOn)));
-  const pb = btn(top, "Ø 0°", c, s => s.sub.settings.invert, () => subSet("invert", !(S && S.sub.settings.invert)));
+
+// SUB sheet
+addSheet("sub", el => {
+  sheetHead(el, "SUB", "var(--sub)");
+  const c = "var(--sub)";
+  const s0 = sec(el, "NGUỒN", c);
+  const sr = h("div", "btnrow"); s0.appendChild(sr);
+  btn(sr, "CROSSOVER TỪ MAIN", c, s => s.sub.settings.source !== "aux", () => subSet("source", "crossover"));
+  btn(sr, "AUX (SUB SEND)", c, s => s.sub.settings.source === "aux", () => subSet("source", "aux"));
+  const top = h("div", "btnrow"); top.style.marginTop = "6px"; s0.appendChild(top);
+  btn(top, "SUB ON", c, s => s.sub.settings.enabled, () => S && subSet("enabled", !S.sub.settings.enabled));
+  btn(top, "HPF LOA CHÍNH", "var(--main)", s => s.sub.settings.mainHighPass, () => S && subSet("mainHighPass", !S.sub.settings.mainHighPass));
+  btn(top, "SUBSONIC", c, s => s.sub.settings.subsonicOn, () => S && subSet("subsonicOn", !S.sub.settings.subsonicOn));
+  const pb = btn(top, "Ø 0°", c, s => s.sub.settings.invert, () => S && subSet("invert", !S.sub.settings.invert));
   controls.push({apply: s => pb.textContent = s.sub.settings.invert ? "Ø 180°" : "Ø 0°"});
-  const d = pk(el);
+  const s1 = sec(el, "CHỈNH", c);
+  const d = pk(s1);
   const K = (label, key, min, max, step, def, extra) => knob(d, Object.assign({label, min, max, step, def, c, get: subGet(key), set: v => subSet(key, v)}, extra || {}));
-  K("X-OVER", "crossoverHz", 40, 200, 1, 90, {taper: logT(40, 200), fmt: v => Math.round(v) + "Hz", w: 56});
+  K("X-OVER", "crossoverHz", 40, 200, 1, 90, {taper: logT(40, 200), fmt: v => Math.round(v) + "Hz", w: 52});
   K("SUBSONIC", "subsonicHz", 15, 60, 1, 30, {fmt: v => Math.round(v) + "Hz"});
   K("DELAY", "delayMs", 0, 20, 0.1, 0, {fmt: v => v.toFixed(1) + "ms"});
   K("LEVEL", "levelDb", -30, 10, 0.5, 0, {fmt: fDb, bipolar: true});
-  const d2 = pk(el);
+  const d2 = pk(s1);
   const E = (label, key, min, max, step, def, extra) => knob(d2, Object.assign({label, min, max, step, def, c: "var(--eq)", get: subGet(key), set: v => subSet(key, v)}, extra || {}));
   E("EQ1 F", "eq1.frequency", 20, 200, 1, 50, {taper: logT(20, 200), fmt: v => Math.round(v) + "Hz"});
   E("EQ1 G", "eq1.gainDb", -12, 12, 0.5, 0, {fmt: fDb, bipolar: true});
@@ -761,16 +791,30 @@ addPage("sub", "SUB", "var(--sub)", null, "Sub out — lấy từ mix sau MASTER
   E("EQ2 F", "eq2.frequency", 20, 200, 1, 80, {taper: logT(20, 200), fmt: v => Math.round(v) + "Hz"});
   E("EQ2 G", "eq2.gainDb", -12, 12, 0.5, 0, {fmt: fDb, bipolar: true});
   E("EQ2 Q", "eq2.q", 0.5, 8, 0.1, 1.4, {taper: logT(0.5, 8), fmt: v => v.toFixed(1)});
-  const n = h("div", "small", "Căn pha: đứng ở vị trí khán giả, đổi Ø và chỉnh DELAY tới khi vùng tần số cắt nghe dày nhất."); el.appendChild(n);
+  s1.appendChild(h("div", "small", "Căn pha: đứng ở vị trí khán giả, đổi Ø và chỉnh DELAY tới khi vùng tần số cắt nghe dày nhất."));
 });
-addPage("main", "MAIN", "var(--main)", null, "Limiter luôn bật — bảo vệ loa", (el, c) => {
-  const d = pk(el);
-  knob(d, {label: "ATTACK", path: "limiter.attackMs", min: 1, max: 30, step: 0.5, def: 1, taper: logT(1, 30), c, fmt: v => v.toFixed(1) + "ms", w: 56});
-  knob(d, {label: "RELEASE", path: "limiter.releaseMs", min: 1, max: 60, step: 1, def: 25, c, fmt: fMs, w: 56});
-  const info = h("div", "small"); info.style.textAlign = "center"; el.appendChild(info);
+
+// MAIN sheet (main EQ + limiter)
+addSheet("main", el => {
+  sheetHead(el, "MAIN", "var(--main)");
+  const c = "var(--main)";
+  const me = sec(el, "MAIN EQ", c, s => s.mainEQ.enabled, () => S && send({mainEQ: {enabled: !S.mainEQ.enabled}}));
+  me.appendChild(h("div", "small", "PEQ 4 band trên tổng mix, trước limiter — cấp cho loa chính và sub"));
+  drawMainEQ = peqEditor(me, c, s => s.mainEQ, v => send({mainEQ: v}), null);
+  const lm = sec(el, "LIMITER (luôn bật)", c);
+  const d = pk(lm);
+  knob(d, {label: "ATTACK", min: 1, max: 30, step: 0.5, def: 1, taper: logT(1, 30), c, fmt: v => v.toFixed(1) + "ms", w: 52,
+    get: s => s.settings.limiter.attackMs, set: v => send({settings: {limiter: {attackMs: v}}})});
+  knob(d, {label: "RELEASE", min: 1, max: 60, step: 1, def: 25, c, fmt: fMs, w: 52,
+    get: s => s.settings.limiter.releaseMs, set: v => send({settings: {limiter: {releaseMs: v}}})});
+  const info = h("div", "small"); info.style.textAlign = "center"; lm.appendChild(info);
   controls.push({apply: s => info.textContent = s.input + " → " + s.output + (s.latencyMs ? " · trễ " + s.latencyMs.toFixed(1) + " ms" : "")});
 });
-addPage("scene", "SCENE", "#ffffff", null, "Chạm để nạp. Fader, MUTE, MASTER không đổi khi nạp.", (el) => {
+
+// SCENE sheet
+addSheet("scene", el => {
+  sheetHead(el, "SCENE", "#ffffff");
+  el.appendChild(h("div", "sub2", "Chạm để nạp. Nguồn, fader, MUTE, MASTER không đổi khi nạp."));
   const g = h("div", "grid"); g.style.gridTemplateColumns = "repeat(auto-fill,minmax(120px,1fr))"; el.appendChild(g);
   const mod = h("div", "small", ""); el.appendChild(mod);
   let sig = "", btns = {};
@@ -778,10 +822,16 @@ addPage("scene", "SCENE", "#ffffff", null, "Chạm để nạp. Fader, MUTE, MAS
     const k = JSON.stringify(s.presets);
     if (k !== sig) { sig = k; g.innerHTML = ""; btns = {}; s.presets.forEach(n => btns[n] = btn(g, n, "#fff", null, () => send({preset: n}))); }
     Object.entries(btns).forEach(([n, b]) => b.classList.toggle("lit", s.preset === n));
-    mod.textContent = s.modified ? "Đang khác preset “" + s.preset + "” (đã chỉnh)" : "";
+    mod.textContent = s.modified ? "Đang khác scene “" + s.preset + "” (đã chỉnh)" : "";
   }});
 });
 
+function applyLayout() {
+  document.body.classList.toggle("narrow", window.innerWidth < 700);
+  drawChEQ && drawChEQ(); drawMainEQ && drawMainEQ();
+}
+window.addEventListener("resize", applyLayout);
+window.addEventListener("orientationchange", () => setTimeout(applyLayout, 200));
 // ---------- EQ graph (RBJ biquads, same formulas as the Mac app) ----------
 function biq(type, f0, g, q, sr) {
   const A = Math.pow(10, g / 40), w0 = 2 * Math.PI * f0 / sr, c = Math.cos(w0), s = Math.sin(w0);
@@ -827,6 +877,8 @@ let REV = -1, BOOT = "";
 let runPending = null;   // {from: run state when tapped, until: ms}
 $("topMute").onclick = () => send({muted: !(S && S.muted)});
 controls.push({apply: s => { $("topMute").classList.toggle("lit", s.muted); $("topMute").textContent = s.muted ? "MUTED" : "MUTE"; }});
+$("topMic").onclick = () => send({micEnabled: !(S && S.micEnabled !== false)});
+controls.push({apply: s => { const on = s.micEnabled !== false; $("topMic").classList.toggle("lit", on); $("topMic").textContent = on ? "MIC ON" : "MIC OFF"; $("topMic").title = s.micStatus || (on ? "MIC ON" : "Mic không được mở — các kênh In im lặng"); }});
 $("run").onclick = () => {
   if (!S || (runPending && Date.now() < runPending.until)) return;
   const stopping = S.run === "running" || S.run === "starting";
@@ -839,6 +891,7 @@ function applyState(s) {
   if (s.rev < REV) return;                           // older than what we already show
   REV = s.rev;
   if (runPending && s.run !== runPending.from) runPending = null;
+  if (!s.channels || !s.fx || !s.monitor) return;    // an older MuzicBox without the mixer
   S = s;
   controls.forEach(c => c.apply(s));
   const running = s.run === "running", busy = s.run === "starting";
@@ -846,11 +899,9 @@ function applyState(s) {
   $("run").textContent = runPending ? "…" : busy ? "ĐANG BẬT…" : running ? "STOP" : "START";
   $("run").classList.toggle("stop", running || busy);
   $("stLab").textContent = {running: "ĐANG CHẠY", starting: "ĐANG KHỞI ĐỘNG", stopped: "ĐÃ DỪNG", failed: "LỖI"}[s.run] + (s.muted ? " · MUTED" : "");
-  $("status").textContent = s.run === "failed" ? (s.runError || "") : (s.preset + (s.modified ? " *" : ""));
+  $("status").textContent = s.run === "failed" ? (s.runError || "") : ("▾ " + s.preset + (s.modified ? " *" : ""));
   $("dot").className = "sdot " + (running ? "on" : s.run === "failed" ? "err" : "warn");
   $("lat").textContent = s.latencyMs ? s.latencyMs.toFixed(1) + " ms" : "—";
-  $("chDev").textContent = s.input;
-  rowReadouts.forEach(f => f());
 }
 function meters(m) {
   M = m;
@@ -859,13 +910,9 @@ function meters(m) {
   $("cpu").style.color = cpu > 70 ? "#f55" : cpu > 50 ? "#fc3" : "";
   $("cpuFill").style.width = clamp(cpu, 0, 100) + "%";
   $("cpuPk").style.left = "calc(" + clamp(cpk, 0, 100) + "% - 1px)";
-  $("inPk").textContent = m[0] <= -89 ? "−∞" : m[0].toFixed(1);
-  $("clipLed").classList.toggle("on", !!m[11]);
-  rowReadouts.forEach(f => f());
 }
 // Meters animate at display rate from the last frame received (~15 Hz).
 (function frame() { ticks.forEach(f => f()); requestAnimationFrame(frame); })();
-window.addEventListener("resize", () => { drawChEQ && drawChEQ(); drawMainEQ && drawMainEQ(); });
 
 // ---------- connection ----------
 let lastMsg = 0;
@@ -895,7 +942,6 @@ $("pin").addEventListener("keydown", e => { if (e.key === "Enter") $("pinOk").cl
 // Knob face gradient (shared).
 document.body.insertAdjacentHTML("beforeend", `<svg width="0" height="0" style="position:absolute"><defs><radialGradient id="kg" cx="40%" cy="30%" r="80%"><stop offset="0" stop-color="#5a6068"/><stop offset=".6" stop-color="#2a2e33"/><stop offset="1" stop-color="#15171a"/></radialGradient></defs></svg>`);
 
-selectPage(PAGES.some(p => p.id === page) ? page : "eq");
 applyLayout();
 if (PIN) checkPin(true); else showLogin("");
 </script>

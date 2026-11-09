@@ -3,14 +3,27 @@ import Observation
 
 public struct Preset: Codable, Equatable, Identifiable, Sendable {
     public var name: String
-    public var version: Int = 1
-    public var settings: ChainSettings
+    /// 1 = old single-channel body (`ChainSettings`), 2 = mixer scene. Informational: the body's shape
+    /// decides how it is read (`MixerSettings.decodeLenient`).
+    public var version: Int = MixerSettings.currentVersion
+    /// The scene. Stored under the JSON key "settings", like the old single-channel body.
+    public var mixer: MixerSettings
     public var isBuiltIn: Bool { PresetStore.builtInNames.contains(name) }
     public var id: String { name }
 
-    public init(name: String, settings: ChainSettings) {
+    enum CodingKeys: String, CodingKey {
+        case name, version
+        case mixer = "settings"
+    }
+
+    public init(name: String, mixer: MixerSettings) {
         self.name = name
-        self.settings = settings
+        self.mixer = mixer
+    }
+
+    /// An old single-channel preset, migrated (`MixerSettings.init(migrating:)`).
+    public init(name: String, legacy: ChainSettings) {
+        self.init(name: name, mixer: MixerSettings(migrating: legacy))
     }
 }
 
@@ -72,13 +85,13 @@ public final class PresetStore {
 
     /// Saves (or overwrites) a user preset. Built-in names are reserved.
     @discardableResult
-    public func save(name rawName: String, settings: ChainSettings) throws -> Preset {
+    public func save(name rawName: String, mixer: MixerSettings) throws -> Preset {
         let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { throw StoreError("Tên preset trống.") }
         guard !Self.builtInNames.contains(name) else {
             throw StoreError("“\(name)” là preset có sẵn — hãy đặt tên khác.")
         }
-        let preset = Preset(name: name, settings: settings)
+        let preset = Preset(name: name, mixer: mixer)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -98,7 +111,7 @@ public final class PresetStore {
     public func importFile(_ source: URL) throws -> Preset {
         var p = try Self.read(source)
         if Self.builtInNames.contains(p.name) { p.name += " (nhập)" }
-        return try save(name: p.name, settings: p.settings)
+        return try save(name: p.name, mixer: p.mixer)
     }
 
     public func url(for name: String) -> URL {
@@ -113,8 +126,9 @@ public final class PresetStore {
         }
         let name = (obj["name"] as? String) ?? url.deletingPathExtension().lastPathComponent
         let settingsObj = obj["settings"] ?? [String: Any]()
-        let settings = try ChainSettings.decodeLenient(from: JSONSerialization.data(withJSONObject: settingsObj))
-        var p = Preset(name: name, settings: settings)
+        // Old files hold a single-channel body: decodeLenient detects and migrates it.
+        let mixer = try MixerSettings.decodeLenient(from: JSONSerialization.data(withJSONObject: settingsObj))
+        var p = Preset(name: name, mixer: mixer)
         p.version = (obj["version"] as? Int) ?? 1
         return p
     }
@@ -126,13 +140,19 @@ public final class PresetStore {
     }
 
     // MARK: - Built-ins
+    //
+    // Defined as the old single-channel chains and migrated like any old preset, so a built-in sounds
+    // the same as the version the user knew (CH 1 chain, FX bus + CH 1 FX send from the old mixes).
 
     public static let defaultPresetName = "Nói"
     public static var builtInNames: Set<String> { Set(builtIns.map(\.name)) }
 
     public static let builtIns: [Preset] = [speech, karaoke, ballad]
 
-    static var speech: Preset {
+    static var speech: Preset { Preset(name: "Nói", legacy: speechChain) }
+
+    /// The single-channel chain this built-in was defined as.
+    static var speechChain: ChainSettings {
         var s = ChainSettings()
         s.highPass = .init(enabled: true, frequency: 110)
         s.gate = .init(enabled: true, thresholdDb: -55, rangeDb: -25, releaseMs: 250)
@@ -141,10 +161,13 @@ public final class PresetStore {
         s.compressor = .init(enabled: true, type: .liveMic, thresholdDb: -26, ratio: 3.5, kneeDb: 6, headroomDb: 8, attackMs: 8, releaseMs: 150, makeupGainDb: 4)
         s.delay.enabled = false
         s.reverb = .init(enabled: true, preset: .smallRoom, mixPercent: 6)
-        return Preset(name: "Nói", settings: s)
+        return s
     }
 
-    static var karaoke: Preset {
+    static var karaoke: Preset { Preset(name: "Karaoke", legacy: karaokeChain) }
+
+    /// The single-channel chain this built-in was defined as.
+    static var karaokeChain: ChainSettings {
         var s = ChainSettings()
         s.highPass = .init(enabled: true, frequency: 90)
         s.gate.enabled = false
@@ -153,10 +176,13 @@ public final class PresetStore {
         s.compressor = .init(enabled: true, type: .liveMic, thresholdDb: -20, ratio: 3, kneeDb: 8, headroomDb: 8, attackMs: 10, releaseMs: 200, makeupGainDb: 3)
         s.delay = .init(enabled: true, timeMs: 180, feedbackPercent: 20, lowPassCutoff: 6000, mixPercent: 10)
         s.reverb = .init(enabled: true, preset: .mediumHall, mixPercent: 20)
-        return Preset(name: "Karaoke", settings: s)
+        return s
     }
 
-    static var ballad: Preset {
+    static var ballad: Preset { Preset(name: "Ballad nhiều reverb", legacy: balladChain) }
+
+    /// The single-channel chain this built-in was defined as.
+    static var balladChain: ChainSettings {
         var s = ChainSettings()
         s.highPass = .init(enabled: true, frequency: 90)
         s.gate.enabled = false
@@ -165,6 +191,6 @@ public final class PresetStore {
         s.compressor = .init(enabled: true, type: .liveMic, thresholdDb: -22, ratio: 2.5, kneeDb: 10, headroomDb: 6, attackMs: 12, releaseMs: 250, makeupGainDb: 3)
         s.delay = .init(enabled: true, timeMs: 320, feedbackPercent: 28, lowPassCutoff: 5000, mixPercent: 14)
         s.reverb = .init(enabled: true, preset: .largeHall2, mixPercent: 35)
-        return Preset(name: "Ballad nhiều reverb", settings: s)
+        return s
     }
 }

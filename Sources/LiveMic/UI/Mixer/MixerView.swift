@@ -2,10 +2,13 @@ import AppKit
 import LiveMicCore
 import SwiftUI
 
-/// Pages of the console's screen.
+/// Pages of the console's screen. Channel pages edit the selected channel (`AppModel.selectedChannel`).
 enum MixerPage: String, CaseIterable, Identifiable {
-    case setup, input, preamp, feedback, tune, eq, comp, insert, delay, reverb, sub, mainEQ, main, presets, debug
+    case setup, input, preamp, feedback, tune, eq, comp, fx, monitor, sub, mainEQ, main, presets, debug
     var id: String { rawValue }
+
+    /// Edits one channel strip (the selected one).
+    var isChannelPage: Bool { [.input, .preamp, .feedback, .tune, .eq, .comp].contains(self) }
 
     var title: String {
         switch self {
@@ -16,9 +19,8 @@ enum MixerPage: String, CaseIterable, Identifiable {
         case .tune: return "TUNE"
         case .eq: return "EQ"
         case .comp: return "COMP"
-        case .insert: return "INSERT"
-        case .delay: return "DELAY"
-        case .reverb: return "REVERB"
+        case .fx: return "FX"
+        case .monitor: return "MON"
         case .sub: return "SUB"
         case .mainEQ: return "MAIN EQ"
         case .main: return "MAIN"
@@ -36,9 +38,8 @@ enum MixerPage: String, CaseIterable, Identifiable {
         case .tune: return Console.tune
         case .eq: return Console.eq
         case .comp: return Console.comp
-        case .insert: return Console.insert
-        case .delay: return Console.delay
-        case .reverb: return Console.reverb
+        case .fx: return Console.fx
+        case .monitor: return Console.mon
         case .sub: return Console.sub
         case .mainEQ: return Console.main
         case .main: return Console.main
@@ -48,24 +49,24 @@ enum MixerPage: String, CaseIterable, Identifiable {
     }
 }
 
-/// The whole window: top bar + console (channel strip, FX returns, screen, main).
+/// The whole window: top bar, the screen (pages for the selected channel and the buses), a draggable
+/// divider, then the console row (8 channel strips, scrollable when the window is narrow, + FX return,
+/// MON, SUB, MAIN pinned right). Sizes come from `MixerLayout` (see Layout.swift).
 struct MixerView: View {
     @Environment(AppModel.self) private var model
     @Environment(DeviceManager.self) private var devices
     @Environment(AudioEngineManager.self) private var engine
 
     var body: some View {
-        VStack(spacing: 8) {
-            TopBar()
-            if model.permission != .granted { PermissionBanner() }
-            HStack(spacing: 6) {
-                ChannelStrip()
-                AppStrip()
-                DelayStrip()
-                ReverbStrip()
-                ScreenView()
-                SubStrip()
-                MainStrip()
+        GeometryReader { outer in
+            VStack(spacing: 8) {
+                TopBar(tier: TopBarTier(width: outer.size.width))
+                if model.permission != .granted && engine.micEnabled && engine.channelRouting.contains(where: { $0.source.usesInterface }) {
+                    PermissionBanner()
+                }
+                GeometryReader { geo in
+                    MixerBody(size: geo.size)
+                }
             }
         }
         .padding(10)
@@ -78,9 +79,86 @@ struct MixerView: View {
     }
 }
 
+/// Screen, divider and console row for the area under the top bar.
+private struct MixerBody: View {
+    let size: CGSize
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let layout = MixerLayout(size: size, consoleFraction: model.consoleFraction, screenCollapsed: model.screenCollapsed)
+        VStack(spacing: 0) {
+            if !layout.screenCollapsed {
+                ScreenView(roomy: layout.screenHeight >= MixerLayout.screenRoomy)
+                    .frame(height: layout.screenHeight, alignment: .top)
+                    .clipped()
+            }
+            SplitHandle(layout: layout, area: size.height)
+            ConsoleRow(layout: layout)
+                .frame(height: layout.consoleHeight, alignment: .top)
+        }
+        .frame(width: size.width, height: size.height, alignment: .top)
+    }
+}
+
+/// Divider between screen and console: drag to resize (remembered), double-click or the button to
+/// hide / show the screen.
+private struct SplitHandle: View {
+    let layout: MixerLayout
+    let area: CGFloat
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let collapsed = layout.screenCollapsed
+        ZStack {
+            Capsule().fill(Color.white.opacity(collapsed ? 0.08 : 0.2)).frame(width: 48, height: 4)
+            HStack {
+                Spacer()
+                Button {
+                    model.toggleScreen()
+                } label: {
+                    Label(collapsed ? "HIỆN MÀN HÌNH" : "ẨN MÀN HÌNH", systemImage: collapsed ? "chevron.down" : "chevron.up")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(Console.label)
+                        .padding(.horizontal, 6)
+                        .frame(height: MixerLayout.handleHeight - 2)
+                        .background(RoundedRectangle(cornerRadius: 3).fill(Color.white.opacity(0.06)))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).focusable(false)
+                .help(collapsed ? "Hiện lại màn hình (trang chỉnh)" : "Ẩn màn hình để fader dài hơn (nhấp đúp vạch chia cũng được)")
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: MixerLayout.handleHeight)
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { g in
+                    guard !collapsed else { return }
+                    let key = "split"
+                    let start = DragMemory.start[key] ?? Float(layout.consoleHeight)
+                    if DragMemory.start[key] == nil { DragMemory.start[key] = start }
+                    let r = MixerLayout.consoleRange(area: area)
+                    let h = min(r.upperBound, max(r.lowerBound, CGFloat(start) - g.translation.height))
+                    if area > 0 { model.consoleFraction = Double(h / area) }
+                }
+                .onEnded { _ in
+                    DragMemory.start["split"] = nil
+                    model.saveLayout()
+                }
+        )
+        .onTapGesture(count: 2) { model.toggleScreen() }
+        .onHover { inside in
+            if inside { (collapsed ? NSCursor.arrow : NSCursor.resizeUpDown).push() } else { NSCursor.pop() }
+        }
+        .help(collapsed ? "Nhấp đúp để hiện màn hình" : "Kéo để chia màn hình / bàn mixer. Nhấp đúp = ẩn màn hình.")
+    }
+}
+
 // MARK: - Top bar
 
 private struct TopBar: View {
+    let tier: TopBarTier
     @Environment(AppModel.self) private var model
     @Environment(AudioEngineManager.self) private var engine
     @Environment(DeviceManager.self) private var devices
@@ -88,8 +166,9 @@ private struct TopBar: View {
     @Environment(RemoteControl.self) private var remote
 
     var body: some View {
-        HStack(spacing: 10) {
-            Text("MUZICBOX").font(.system(size: 16, weight: .black)).foregroundStyle(Console.main)
+        let nameWidth: CGFloat = tier == .wide ? 130 : 110
+        HStack(spacing: tier == .narrow ? 8 : 10) {
+            Text("MUZICBOX").font(.system(size: 16, weight: .black)).foregroundStyle(Console.main).fixedSize()
             Button {
                 Task { await engine.toggleRunning() }
             } label: {
@@ -102,40 +181,68 @@ private struct TopBar: View {
             }
             .buttonStyle(.plain).focusable(false)
             statusPill
+            MicSwitch()
 
             Divider().frame(height: 20)
-            Indicator("IN", devices.selectedInput?.name ?? "—")
-            Indicator("OUT", devices.selectedOutput?.name ?? "—")
+            if tier >= .regular {
+                Indicator("IN", engine.micEnabled ? devices.selectedInput?.name ?? "—" : "MIC OFF",
+                          color: engine.micEnabled ? Console.value : .orange, maxWidth: nameWidth)
+                Indicator("OUT", devices.selectedOutput?.name ?? "—", maxWidth: nameWidth)
+            }
+            if tier == .wide {
+                OutputsMenu(maxWidth: nameWidth)
+            }
             if let s = engine.session {
                 Indicator("TRỄ", String(format: "%.1f ms", s.estimatedLatencyMs), color: s.estimatedLatencyMs < 15 ? .green : .orange)
-                Indicator("SR/BUF", String(format: "%.0fk / %d", s.sampleRate / 1000, s.bufferFrames))
+                    .fixedSize()
+                if tier == .wide {
+                    Indicator("SR/BUF", String(format: "%.0fk / %d", s.sampleRate / 1000, s.bufferFrames)).fixedSize()
+                }
             }
             Live { CPUMeter(load: engine.stats.cpuLoad, live: { (engine.live.cpuLoad, engine.live.cpuPeak) }) }
             Live {
                 let drops = engine.stats.discontinuities + engine.stats.overloads
-                Indicator("DROP", "\(drops)", color: drops > 0 ? .red : Console.value)
+                Indicator("DROP", "\(drops)", color: drops > 0 ? .red : Console.value).fixedSize()
             }
             if remote.isEnabled {
                 Indicator("REMOTE", remote.clients == 0 ? "chờ" : "\(remote.clients) máy",
                           color: remote.clients > 0 ? .green : Console.value)
+                    .fixedSize()
                     .onTapGesture { model.page = .setup }
             }
 
-            Spacer()
+            Spacer(minLength: 4)
 
             // Scene / preset
-            Text("SCENE").font(.system(size: 9, weight: .bold)).foregroundStyle(Console.label)
+            if tier == .wide {
+                Text("SCENE").font(.system(size: 9, weight: .bold)).foregroundStyle(Console.label).fixedSize()
+            }
             Picker("Preset", selection: Binding(get: { model.currentPresetName }, set: { model.loadPreset($0) })) {
                 Section("Có sẵn") { ForEach(PresetStore.builtIns) { Text($0.name).tag($0.name) } }
                 if !store.userPresets.isEmpty {
                     Section("Của tôi") { ForEach(store.userPresets) { Text($0.name).tag($0.name) } }
                 }
             }
-            .labelsHidden().frame(width: 170).controlSize(.small)
+            .labelsHidden().frame(width: tier == .wide ? 170 : tier == .regular ? 150 : 130).controlSize(.small)
+            .help("Scene / preset")
             if model.presetModified {
-                Text("đã sửa").font(.caption).foregroundStyle(.orange)
+                if tier == .narrow {
+                    Circle().fill(Color.orange).frame(width: 7, height: 7).help("Scene đã sửa (chưa lưu)")
+                } else {
+                    Text("đã sửa").font(.caption).foregroundStyle(.orange).fixedSize()
+                }
             }
-            Button("Lưu…") { model.page = .presets }.controlSize(.small).focusable(false)
+            if tier == .narrow {
+                Button {
+                    model.page = .presets
+                } label: {
+                    Image(systemName: "square.and.arrow.down")
+                }
+                .controlSize(.small).focusable(false)
+                .help("Lưu scene…")
+            } else {
+                Button("Lưu…") { model.page = .presets }.controlSize(.small).focusable(false).fixedSize()
+            }
             Button {
                 model.minimizeToMenuBar()
             } label: {
@@ -197,21 +304,115 @@ private struct CPUMeter: View {
     }
 }
 
+/// MIC ON/OFF ("mic eject"). OFF = MuzicBox does not open the mic device at all (no orange indicator);
+/// app audio, sub and main keep working. Switching while running restarts the audio (~1 s).
+struct MicSwitch: View {
+    @Environment(AppModel.self) private var model
+    @Environment(AudioEngineManager.self) private var engine
+    var height: CGFloat = 26
+
+    var body: some View {
+        let on = engine.micEnabled
+        Button {
+            model.setMicEnabled(!on)
+        } label: {
+            Label(on ? "MIC ON" : "MIC OFF", systemImage: on ? "mic.fill" : "mic.slash.fill")
+                .font(.system(size: 11, weight: .bold))
+                .frame(width: 84, height: height)
+                .foregroundStyle(on ? Color.black : Color.white)
+                .background(RoundedRectangle(cornerRadius: 5).fill(on ? Console.input : Color.gray.opacity(0.5)))
+        }
+        .buttonStyle(.plain).focusable(false)
+        .help(on ? "Tắt mic: MuzicBox sẽ không mở thiết bị micro (đèn mic cam tắt). App, sub và loa vẫn chạy."
+                 : "Bật mic: mở lại interface cho các kênh dùng ngõ vào (âm thanh khởi động lại ~1 s)")
+    }
+}
+
 private struct Indicator: View {
     let title: String
     let value: String
     var color: Color = Console.value
-    init(_ title: String, _ value: String, color: Color = Console.value) {
+    var maxWidth: CGFloat = 130
+    init(_ title: String, _ value: String, color: Color = Console.value, maxWidth: CGFloat = 130) {
         self.title = title
         self.value = value
         self.color = color
+        self.maxWidth = maxWidth
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(title).font(.system(size: 8, weight: .bold)).foregroundStyle(Console.label)
             Text(value).font(.system(size: 11, weight: .medium).monospacedDigit()).foregroundStyle(color).lineLimit(1)
         }
-        .frame(maxWidth: 160, alignment: .leading)
+        .frame(maxWidth: maxWidth, alignment: .leading)
+        .help("\(title): \(value)")
+    }
+}
+
+/// Horizontal scrolling for the channel strips. While rendering a snapshot (ImageRenderer cannot draw
+/// an NSScrollView) the content is laid out unscrolled and clipped to the viewport, like the scroll
+/// view at offset 0.
+struct HScroll<Content: View>: View {
+    @ViewBuilder var content: () -> Content
+    var body: some View {
+        if Snapshot.isRendering {
+            Color.clear
+                .overlay(alignment: .topLeading) { content().fixedSize(horizontal: true, vertical: false) }
+                .clipped()
+        } else {
+            ScrollView(.horizontal, showsIndicators: true) {
+                content().padding(.bottom, MixerLayout.scrollerInset)
+            }
+        }
+    }
+}
+
+/// Top-bar menu for the extra outputs: MONITOR device, SUB device and what feeds the sub.
+private struct OutputsMenu: View {
+    var maxWidth: CGFloat = 130
+    @Environment(AppModel.self) private var model
+    @Environment(AudioEngineManager.self) private var engine
+    @Environment(DeviceManager.self) private var devices
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Menu {
+                deviceItems(selected: devices.selectedMonitorOutputUID) { model.setMonitorDevice($0) }
+            } label: {
+                label("MON", devices.selectedMonitorOutput?.name ?? "không dùng", engine.monitorStatus == nil ? Console.mon : .orange)
+            }
+            .menuStyle(.borderlessButton).fixedSize()
+            .help(engine.monitorStatus ?? "Thiết bị MONITOR (tai nghe / loa kiểm âm) cho bus MON")
+            Menu {
+                deviceItems(selected: devices.selectedSubOutputUID) { model.setSubDevice($0) }
+                Section("Nguồn sub") {
+                    ForEach(SubOutSettings.SubSource.allCases, id: \.self) { src in
+                        Button((engine.sub.source == src ? "✓ " : "") + src.label) { engine.sub.source = src }
+                    }
+                }
+            } label: {
+                label("SUB", (devices.selectedSubOutput?.name ?? "không dùng") + (engine.sub.source == .aux ? " · AUX" : " · X-OVER"),
+                      engine.subStatus == nil ? Console.sub : .orange)
+            }
+            .menuStyle(.borderlessButton).fixedSize()
+            .help(engine.subStatus ?? "Thiết bị SUB và nguồn: crossover từ MAIN hoặc bus SUB (send của kênh)")
+        }
+    }
+
+    private func label(_ title: String, _ value: String, _ color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(title + " ▾").font(.system(size: 8, weight: .bold)).foregroundStyle(Console.label)
+            Text(value).font(.system(size: 11, weight: .medium)).foregroundStyle(color).lineLimit(1)
+        }
+        .frame(maxWidth: maxWidth, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func deviceItems(selected: String?, set: @escaping (String?) -> Void) -> some View {
+        Button((selected == nil ? "✓ " : "") + "Không dùng") { set(nil) }
+        ForEach(devices.outputDevices.filter { $0.uid != devices.selectedOutputUID && !$0.uid.hasPrefix(AggregateDevice.uidPrefix) }) { d in
+            Button((selected == d.uid ? "✓ " : "") + d.name) { set(d.uid) }
+        }
     }
 }
 
@@ -231,326 +432,5 @@ private struct PermissionBanner: View {
         }
         .padding(8)
         .background(.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 6))
-    }
-}
-
-// MARK: - Channel strip
-
-private struct ChannelStrip: View {
-    @Environment(AppModel.self) private var model
-    @Environment(AudioEngineManager.self) private var engine
-    @Environment(DeviceManager.self) private var devices
-
-    var body: some View {
-        @Bindable var engine = engine
-        @Bindable var model = model
-        let s = engine.settings
-        StripPanel(width: 222) {
-            Scribble(title: "CH 1 · MIC", subtitle: devices.selectedInput?.name ?? "—", color: Console.input)
-                .onTapGesture { model.page = .setup }
-
-            HStack(alignment: .center, spacing: 8) {
-                Knob(label: "GAIN", value: $engine.settings.inputGainDb, range: -12...24, defaultValue: 0,
-                     unit: "dB", step: 0.5, color: Console.input, size: 44)
-                VStack(alignment: .leading, spacing: 4) {
-                    Picker("Kênh", selection: $engine.inputChannelMode) {
-                        ForEach(InputChannelMode.allCases) { Text($0.label).tag($0) }
-                    }
-                    .labelsHidden().controlSize(.mini)
-                    Live {
-                        HStack(spacing: 4) {
-                            Circle().fill(engine.inputMeter.clipped ? Color.red : Color.red.opacity(0.15)).frame(width: 8, height: 8)
-                            Text("PEAK").font(.system(size: 8, weight: .bold)).foregroundStyle(Console.label)
-                            Text(Fmt.db(engine.inputMeter.peakDb)).font(.system(size: 9).monospacedDigit()).foregroundStyle(Console.value)
-                        }
-                    }
-                }
-            }
-
-            SectionCaption(text: "XỬ LÝ")
-            VStack(spacing: 4) {
-                row("HPF", s.highPass.enabled, Console.hpf, { (Fmt.hz(s.highPass.frequency), Console.value) }, page: .input) {
-                    engine.settings.highPass.enabled.toggle()
-                }
-                row("GATE", s.gate.enabled, Console.gate, {
-                    let open = engine.dynamics.gateOpen
-                    return (s.gate.enabled ? (open ? "MỞ" : "ĐÓNG") : "—", open ? .green : .orange)
-                }, page: .input) {
-                    engine.settings.gate.enabled.toggle()
-                }
-                row("PRE COMP", s.preampComp.enabled, Console.preamp, {
-                    (s.preampComp.enabled ? String(format: "GR %.1f", engine.dynamics.preampReductionDb) : "—", Console.value)
-                }, page: .preamp) {
-                    engine.settings.preampComp.enabled.toggle()
-                }
-                row("CHỐNG HÚ", s.feedback.enabled, Console.feedback, {
-                    let fixed = engine.notches.filter(\.isFixed).count
-                    return (engine.isLearning ? "ĐANG HỌC" : "\(fixed)+\(engine.notches.count - fixed) notch",
-                            engine.isLearning ? .red : Console.value)
-                }, page: .feedback) {
-                    engine.settings.feedback.enabled.toggle()
-                }
-                row("TUNE", s.autotune.enabled, Console.tune, { (tuneReadout, Console.value) }, page: .tune) {
-                    engine.settings.autotune.enabled.toggle()
-                }
-                row("EQ", s.eq.enabled, Console.eq, {
-                    (s.eq.bands.map { $0.usesGain ? String(format: "%+.0f", $0.gainDb) : ($0.type == .highPass ? "HP" : "LP") }
-                        .joined(separator: " "), Console.value)
-                }, page: .eq) {
-                    engine.settings.eq.enabled.toggle()
-                }
-                row("COMP", s.compressor.enabled, Console.comp, {
-                    (s.compressor.enabled ? String(format: "GR %.1f", engine.dynamics.compressorReductionDb) : "—", Console.value)
-                }, page: .comp) {
-                    engine.settings.compressor.enabled.toggle()
-                }
-                FastHBar(read: { (CGFloat(min(1, max(0, -engine.live.compressorReductionDb / 20))), nil) },
-                         fromRight: true, colors: [Console.comp])
-                    .padding(.leading, 20)
-                row("INSERT", false, Console.insert, { ("Phase 4", Console.value) }, page: .insert, locked: true) {}
-            }
-
-            SectionCaption(text: "FX SEND (MIX)")
-            HStack(spacing: 4) {
-                Knob(label: "FX1 DLY", value: $engine.settings.delay.mixPercent, range: 0...60, defaultValue: 12,
-                     unit: "%", step: 1, color: s.delay.enabled ? Console.delay : .gray, size: 32)
-                    .opacity(s.delay.enabled ? 1 : 0.5)
-                Knob(label: "FX2 REV", value: $engine.settings.reverb.mixPercent, range: 0...80, defaultValue: 10,
-                     unit: "%", step: 1, color: s.reverb.enabled ? Console.reverb : .gray, size: 32)
-                    .opacity(s.reverb.enabled ? 1 : 0.5)
-            }
-
-            HStack(spacing: 4) {
-                LitButton(title: "MUTE", lit: engine.channelMuted, color: .red) { engine.channelMuted.toggle() }
-                LitButton(title: "SEL", lit: [.input, .preamp, .feedback, .tune, .eq, .comp].contains(model.page), color: Console.input) {
-                    model.page = .eq
-                }
-            }
-
-            HStack(alignment: .bottom, spacing: 2) {
-                Fader(id: "ch1", value: $engine.channelFaderDb, taper: .channel, defaultValue: 0, color: Console.input)
-                FastVMeter(read: { engine.live.input }, width: 9)
-            }
-            .frame(maxHeight: .infinity)
-            .frame(minHeight: 170)
-            Text(Fmt.db(engine.channelFaderDb) + " dB").font(.system(size: 11, weight: .semibold).monospacedDigit())
-                .foregroundStyle(engine.channelMuted ? .red : Console.value)
-        }
-    }
-
-    private var tuneReadout: String {
-        let d = engine.dynamics
-        guard engine.settings.autotune.enabled else { return engine.settings.autotune.hardTune ? "HARD" : "—" }
-        guard d.tuneHz > 0 else { return engine.settings.autotune.hardTune ? "HARD —" : "—" }
-        return TuneScale.name(ofMidi: d.tuneTargetMidi) + String(format: " %+.0f¢", d.tuneCents)
-    }
-
-    private func row(_ name: String, _ on: Bool, _ color: Color, _ readout: @escaping () -> (String, Color), page: MixerPage,
-                     locked: Bool = false, toggle: @escaping () -> Void) -> some View {
-        SectionRow(name: name, enabled: on, color: color, readout: readout,
-                   selected: model.page == page, locked: locked, toggle: toggle, select: { model.page = page })
-    }
-}
-
-// MARK: - FX returns
-
-/// CH 2: audio of other apps (process tap) — source, trim, 3-band EQ, mute, fader.
-private struct AppStrip: View {
-    @Environment(AppModel.self) private var model
-    @Environment(AudioEngineManager.self) private var engine
-
-    var body: some View {
-        @Bindable var engine = engine
-        let src = engine.appSource
-        let eqOn = engine.settings.appChannel.eq.enabled
-        StripPanel(width: 118) {
-            Scribble(title: "CH 2 · APP", subtitle: src.label, color: Console.app)
-            Menu {
-                Button("Tắt") { model.setAppSource(.off) }
-                Button("Tất cả app (trừ MuzicBox)") { model.setAppSource(.allApps) }
-                Divider()
-                if model.audioApps.isEmpty { Text("Chưa có app nào phát âm thanh") }
-                ForEach(model.audioApps) { a in
-                    Button((a.isPlaying ? "▶︎ " : "") + a.name) { model.setAppSource(.app(bundleID: a.bundleID, name: a.name)) }
-                }
-            } label: {
-                Text(src == .off ? "Chọn app…" : "Đổi nguồn…").font(.system(size: 10, weight: .semibold))
-            }
-            .menuStyle(.borderlessButton).controlSize(.small).fixedSize()
-            .onTapGesture { model.refreshAudioApps() }
-            if let status = engine.appStatus {
-                Text(status).font(.system(size: 8)).foregroundStyle(.orange).lineLimit(3).fixedSize(horizontal: false, vertical: true)
-            } else if src != .off && !engine.appActive {
-                Text(engine.isRunning ? "Đang chờ…" : "Bấm START").font(.system(size: 8)).foregroundStyle(Console.label)
-            }
-            Knob(label: "TRIM", value: $engine.settings.appChannel.trimDb, range: -20...12, defaultValue: 0,
-                 unit: "dB", step: 0.5, color: Console.app, size: 36)
-            SectionCaption(text: "EQ")
-            LitButton(title: eqOn ? "EQ ON" : "EQ OFF", lit: eqOn, color: Console.eq) { engine.settings.appChannel.eq.enabled.toggle() }
-            HStack(spacing: 2) {
-                Knob(label: "LO", value: $engine.settings.appChannel.eq.lowGainDb, range: -12...12, defaultValue: 0,
-                     unit: "dB ", step: 0.5, color: Console.eq, size: 28)
-                Knob(label: "MI", value: $engine.settings.appChannel.eq.midGainDb, range: -12...12, defaultValue: 0,
-                     unit: "dB ", step: 0.5, color: Console.eq, size: 28)
-                Knob(label: "HI", value: $engine.settings.appChannel.eq.highGainDb, range: -12...12, defaultValue: 0,
-                     unit: "dB ", step: 0.5, color: Console.eq, size: 28)
-            }
-            .opacity(eqOn ? 1 : 0.45)
-            LitButton(title: "MUTE", lit: engine.appMuted, color: .red) { engine.appMuted.toggle() }
-            Spacer(minLength: 0)
-            HStack(alignment: .bottom, spacing: 2) {
-                Fader(id: "ch2", value: $engine.appFaderDb, taper: .channel, defaultValue: 0, color: Console.app)
-                FastVMeter(read: { engine.live.app }, width: 9)
-            }
-            .frame(maxHeight: .infinity)
-            .frame(minHeight: 170)
-            Text(Fmt.db(engine.appFaderDb) + " dB").font(.system(size: 11, weight: .semibold).monospacedDigit())
-                .foregroundStyle(engine.appMuted ? .red : Console.value)
-        }
-        .opacity(src == .off ? 0.75 : 1)
-    }
-}
-
-private struct DelayStrip: View {
-    @Environment(AppModel.self) private var model
-    @Environment(AudioEngineManager.self) private var engine
-
-    var body: some View {
-        @Bindable var engine = engine
-        let on = engine.settings.delay.enabled
-        StripPanel(width: 112) {
-            Scribble(title: "FX 1", subtitle: "DELAY", color: Console.delay).onTapGesture { model.page = .delay }
-            LitButton(title: on ? "ON" : "OFF", lit: on, color: Console.delay) { engine.settings.delay.enabled.toggle() }
-            Group {
-                Knob(label: "TIME", value: $engine.settings.delay.timeMs, range: 20...1000, defaultValue: 180,
-                     unit: "ms", log: true, step: 1, color: Console.delay)
-                Knob(label: "FEEDBACK", value: $engine.settings.delay.feedbackPercent, range: 0...90, defaultValue: 20,
-                     unit: "%", step: 1, color: Console.delay)
-                Knob(label: "LOW-PASS", value: $engine.settings.delay.lowPassCutoff, range: 1000...15000, defaultValue: 6000,
-                     unit: "Hz", log: true, step: 50, color: Console.delay)
-            }
-            .opacity(on ? 1 : 0.45)
-            LitButton(title: "EDIT", lit: model.page == .delay, color: Console.delay) { model.page = .delay }
-            Spacer(minLength: 0)
-            Fader(id: "fx1", value: $engine.settings.delay.mixPercent, taper: .linear(0...60, marks: [60, 50, 40, 30, 20, 10, 0]),
-                  defaultValue: 12, color: Console.delay, step: 1)
-                .frame(maxHeight: .infinity).frame(minHeight: 170)
-            Text(String(format: "MIX %.0f%%", engine.settings.delay.mixPercent))
-                .font(.system(size: 11, weight: .semibold).monospacedDigit()).foregroundStyle(Console.value)
-        }
-    }
-}
-
-private struct ReverbStrip: View {
-    @Environment(AppModel.self) private var model
-    @Environment(AudioEngineManager.self) private var engine
-
-    var body: some View {
-        @Bindable var engine = engine
-        let on = engine.settings.reverb.enabled
-        StripPanel(width: 112) {
-            Scribble(title: "FX 2", subtitle: "REVERB", color: Console.reverb).onTapGesture { model.page = .reverb }
-            LitButton(title: on ? "ON" : "OFF", lit: on, color: Console.reverb) { engine.settings.reverb.enabled.toggle() }
-            VStack(spacing: 2) {
-                Text("KIỂU").font(.system(size: 9, weight: .semibold)).foregroundStyle(Console.label)
-                Picker("Kiểu", selection: $engine.settings.reverb.preset) {
-                    ForEach(ReverbPreset.allCases) { Text($0.label).tag($0) }
-                }
-                .labelsHidden().controlSize(.mini)
-            }
-            .opacity(on ? 1 : 0.45)
-            LitButton(title: "EDIT", lit: model.page == .reverb, color: Console.reverb) { model.page = .reverb }
-            Spacer(minLength: 0)
-            Fader(id: "fx2", value: $engine.settings.reverb.mixPercent, taper: .linear(0...80, marks: [80, 60, 40, 20, 0]),
-                  defaultValue: 10, color: Console.reverb, step: 1)
-                .frame(maxHeight: .infinity).frame(minHeight: 170)
-            Text(String(format: "MIX %.0f%%", engine.settings.reverb.mixPercent))
-                .font(.system(size: 11, weight: .semibold).monospacedDigit()).foregroundStyle(Console.value)
-        }
-    }
-}
-
-// MARK: - Main
-
-/// Sub out: device, ON, level fader + meter, mute. Tuning lives on the SUB page.
-private struct SubStrip: View {
-    @Environment(AppModel.self) private var model
-    @Environment(AudioEngineManager.self) private var engine
-    @Environment(DeviceManager.self) private var devices
-
-    var body: some View {
-        @Bindable var engine = engine
-        let on = engine.sub.enabled
-        StripPanel(width: 104) {
-            Scribble(title: "SUB", subtitle: devices.selectedSubOutput?.name ?? "chưa chọn", color: Console.sub)
-                .onTapGesture { model.page = .sub }
-            Picker("Sub", selection: Binding(get: { devices.selectedSubOutputUID ?? "" },
-                                            set: { model.setSubDevice($0.isEmpty ? nil : $0) })) {
-                Text("Không dùng").tag("")
-                ForEach(devices.outputDevices.filter { $0.uid != devices.selectedOutputUID && !$0.uid.hasPrefix(AggregateDevice.uidPrefix) }) {
-                    Text($0.name).tag($0.uid)
-                }
-            }
-            .labelsHidden().controlSize(.mini)
-            if let s = engine.subStatus {
-                Text(s).font(.system(size: 8)).foregroundStyle(.orange).lineLimit(3).fixedSize(horizontal: false, vertical: true)
-            }
-            LitButton(title: on ? "ON" : "OFF", lit: on, color: Console.sub) { engine.sub.enabled.toggle() }
-            Text(String(format: "X-OVER %.0f Hz", engine.sub.crossoverHz)).font(.system(size: 9, weight: .semibold).monospacedDigit())
-                .foregroundStyle(Console.label)
-            LitButton(title: engine.sub.invert ? "Ø 180°" : "Ø 0°", lit: engine.sub.invert, color: Console.sub) { engine.sub.invert.toggle() }
-            LitButton(title: "MUTE", lit: engine.sub.muted, color: .red) { engine.sub.muted.toggle() }
-            LitButton(title: "EDIT", lit: model.page == .sub, color: Console.sub) { model.page = .sub }
-            Spacer(minLength: 0)
-            HStack(alignment: .bottom, spacing: 2) {
-                Fader(id: "sub", value: $engine.sub.levelDb, taper: .channel, defaultValue: 0, color: Console.sub)
-                FastVMeter(read: { engine.live.sub }, width: 9)
-            }
-            .frame(maxHeight: .infinity)
-            .frame(minHeight: 170)
-            Text(Fmt.db(engine.sub.levelDb) + " dB").font(.system(size: 11, weight: .semibold).monospacedDigit())
-                .foregroundStyle(engine.sub.muted ? .red : Console.value)
-        }
-        .opacity(on && engine.subActive ? 1 : 0.75)
-    }
-}
-
-private struct MainStrip: View {
-    @Environment(AppModel.self) private var model
-    @Environment(AudioEngineManager.self) private var engine
-
-    var body: some View {
-        @Bindable var engine = engine
-        StripPanel(width: 150) {
-            Scribble(title: "MAIN", subtitle: "LOA", color: Console.main).onTapGesture { model.page = .main }
-            SectionCaption(text: "LIMITER • LUÔN BẬT")
-            HStack(spacing: 2) {
-                Knob(label: "ATTACK", value: $engine.settings.limiter.attackMs, range: 1...30, defaultValue: 1,
-                     unit: "ms", step: 0.5, color: Console.main, size: 32)
-                Knob(label: "RELEASE", value: $engine.settings.limiter.releaseMs, range: 1...60, defaultValue: 25,
-                     unit: "ms", step: 1, color: Console.main, size: 32)
-            }
-            LitButton(title: engine.isMuted ? "MUTED ALL (Space)" : "MUTE ALL (Space)", lit: engine.isMuted, color: .red, height: 36) {
-                engine.toggleMute()
-            }
-            .help("Tắt tất cả: loa chính và sub")
-            HStack(spacing: 4) {
-                LitButton(title: "MAIN OUT", lit: engine.mainOutMuted, color: .red) { engine.mainOutMuted.toggle() }
-                    .help("Mute riêng loa chính (sub vẫn chạy)")
-                LitButton(title: "SUB OUT", lit: engine.sub.muted, color: .red) { engine.sub.muted.toggle() }
-                    .help("Mute riêng sub (loa chính vẫn chạy)")
-            }
-            LitButton(title: "PANIC (Esc)", lit: false, color: .red) { engine.panicMute() }
-                .help("Mute ngay lập tức")
-            LitButton(title: "MAIN EQ", lit: model.page == .mainEQ, color: Console.main) { model.page = .mainEQ }
-            HStack(alignment: .bottom, spacing: 3) {
-                Fader(id: "main", value: $engine.masterVolumeDb, taper: .master, color: Console.main)
-                FastVMeter(read: { engine.live.output }, width: 9)
-                FastVMeter(read: { engine.live.output }, width: 9)
-            }
-            .frame(maxHeight: .infinity).frame(minHeight: 170)
-            Text(String(format: "%.1f dB", engine.masterVolumeDb)).font(.system(size: 13, weight: .bold).monospacedDigit())
-                .foregroundStyle(engine.isMuted ? .orange : Console.value)
-        }
     }
 }
