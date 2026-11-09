@@ -1,0 +1,5 @@
+#!/bin/sh
+# Quit a running MuzicBox (its executable is still called LiveMic) so the new copy replaces it cleanly.
+/usr/bin/pkill -x LiveMic 2>/dev/null
+sleep 1
+exit 0

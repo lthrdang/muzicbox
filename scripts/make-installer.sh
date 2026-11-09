@@ -8,6 +8,7 @@
 #
 # The package is unsigned (no Apple Developer account); a locally built .pkg carries no quarantine flag,
 # so Installer opens it directly. Copied to another Mac it needs right-click → Open.
+# Support/installer/preinstall quits a running MuzicBox first so the new copy replaces it cleanly.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -28,12 +29,15 @@ ditto "$APP" "$WORK/root/Applications/MuzicBox.app"
 pkgbuild --analyze --root "$WORK/root" "$WORK/component.plist" >/dev/null
 /usr/libexec/PlistBuddy -c 'Delete :0:BundleIsRelocatable' "$WORK/component.plist" 2>/dev/null || true
 /usr/libexec/PlistBuddy -c 'Add :0:BundleIsRelocatable bool false' "$WORK/component.plist"
+# Not version-checked: reinstalling the same version (a fresh build) always replaces the app.
+/usr/libexec/PlistBuddy -c 'Set :0:BundleIsVersionChecked false' "$WORK/component.plist"
 
 pkgbuild --root "$WORK/root" \
   --component-plist "$WORK/component.plist" \
   --identifier "$BUNDLE_ID.pkg" \
   --version "$VERSION" \
   --install-location / \
+  --scripts Support/installer \
   "$WORK/MuzicBox-component.pkg"
 
 # Product archive: gives the Installer app a title, checks the macOS version, installs system-wide.
