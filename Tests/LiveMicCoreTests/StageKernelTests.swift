@@ -23,6 +23,31 @@ import Testing
         return out
     }
 
+    /// Runs past the 200 ms fade-in every (re)start begins with (21 × 10 ms).
+    static func skipStartFade(_ s: UnsafeMutablePointer<LMOutputStage>) {
+        let silence = buffer(channels: 2) { _, _ in 0 }
+        for _ in 0..<21 { _ = runOutput(s, input: silence) }
+    }
+
+    @Test func restartFadesInOver200ms() {
+        let s = UnsafeMutablePointer<LMOutputStage>.allocate(capacity: 1)
+        defer { lm_output_deallocate(s); s.deallocate() }
+        lm_output_init(s)
+        lm_output_set_volume_db(s, 0)
+        lm_output_set_muted(s, false)
+        #expect(lm_output_allocate(s, 2, 2, 4096, Self.rate))   // a (re)start: allocate again
+        let dc = Self.buffer(channels: 2) { _, _ in 0.5 }
+        var levels: [Float] = []
+        for _ in 0..<22 {
+            let out = Self.runOutput(s, input: dc)
+            levels.append(withExtendedLifetime(out) { out.floatChannelData![0][Int(Self.frames) - 1] })
+        }
+        #expect(levels[0] < 0.05, "starts near silence: \(levels[0])")
+        #expect(abs(levels[9] - 0.25) < 0.02, "half way at 100 ms: \(levels[9])")
+        #expect(abs(levels[21] - 0.5) < 0.001, "full level after 200 ms: \(levels[21])")
+        #expect(zip(levels, levels.dropFirst()).allSatisfy { $0 <= $1 }, "never jumps down/up")
+    }
+
     @Test func outputStartsMutedAndSilent() {
         let s = UnsafeMutablePointer<LMOutputStage>.allocate(capacity: 1)
         defer { lm_output_deallocate(s); s.deallocate() }
@@ -41,6 +66,7 @@ import Testing
         lm_output_set_volume_db(s, 0)
         #expect(lm_output_allocate(s, 2, 2, 4096, Self.rate))
         let dc = Self.buffer(channels: 2) { _, _ in 0.5 }
+        Self.skipStartFade(s)
 
         lm_output_set_muted(s, false)
         var out = Self.runOutput(s, input: dc)
@@ -62,6 +88,7 @@ import Testing
         lm_output_set_muted(s, false)
         #expect(lm_output_allocate(s, 2, 2, 4096, Self.rate))
         let hot = Self.buffer(channels: 2) { _, _ in 3.0 }
+        Self.skipStartFade(s)
         _ = Self.runOutput(s, input: hot)
         let out = Self.runOutput(s, input: hot)
         let maxAbs = (0..<Int(Self.frames)).map { abs(out.floatChannelData![0][$0]) }.max()!

@@ -105,6 +105,7 @@ typedef struct {
     double sampleRate;
     float volume, volumeCoef;
     float muteGain, muteStep;
+    float startGain, startStep;  // fade-in after every (re)start, so a restart never jumps in at full level
     double secondsPerTick;
     LMInBuffer in;
     // Stats (audio → UI)

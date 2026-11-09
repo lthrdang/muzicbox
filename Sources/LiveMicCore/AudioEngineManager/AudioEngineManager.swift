@@ -297,6 +297,8 @@ public final class AudioEngineManager {
         return m
     }()
     private var taps: [ProcessTap] = []
+    /// Taps carried over a restart, waiting to be reused by `startEngine`.
+    private var keptTaps: [ProcessTap] = []
     private var tapUIDByKey: [String: String] = [:]
     private var analysis: [Int: StripAnalysis] = [:]
     private var stripInHold = [PeakHold](repeating: PeakHold(), count: AudioEngineManager.channelCount)
@@ -384,7 +386,7 @@ public final class AudioEngineManager {
     public func applyRouting() async {
         guard runState == .running else { return }
         record("Đổi cấu hình → khởi động lại")
-        teardown()
+        teardown(keepTaps: true)
         await startEngine()
     }
 
@@ -417,7 +419,7 @@ public final class AudioEngineManager {
         record("CH \(channel + 1) nguồn: \(source.label)")
         if runState == .running || runState == .starting {
             restartTask?.cancel()
-            teardown()
+            teardown(keepTaps: true)
             await startEngine()
         } else {
             channelStatus[channel] = nil
@@ -431,7 +433,7 @@ public final class AudioEngineManager {
         record(on ? "MIC ON — mở lại thiết bị micro" : "MIC OFF — không mở thiết bị micro (chỉ app/sub/loa)")
         if runState == .running || runState == .starting {
             restartTask?.cancel()
-            teardown()
+            teardown(keepTaps: true)
             await startEngine()
         }
     }
@@ -480,6 +482,14 @@ public final class AudioEngineManager {
                 // "All apps" leaves out the apps other channels tap on their own (heard once, not twice).
                 let excluded = src == .allApps ? tappedApps : []
                 var lastError: String?
+                // Same source as before a restart: reuse its tap (the app stayed muted through the gap).
+                if let k = keptTaps.firstIndex(where: { $0.source == src && $0.excluded == excluded }) {
+                    let tap = keptTaps.remove(at: k)
+                    taps.append(tap)
+                    tapUIDByKey[src.key] = tap.uid
+                    record("\(users): giữ tap [\(tap.id)] cho \(src.label)")
+                    continue
+                }
                 // Right after an aggregate is torn down (restart), the HAL can refuse a new tap for a
                 // moment (returns noErr but no object) — retry briefly.
                 for attempt in 0..<15 {
@@ -500,7 +510,13 @@ public final class AudioEngineManager {
                     tapErrors[src.key] = e
                     record("\(users): \(e)")
                 }
-                guard myGeneration == generation else { destroyTaps(); return }
+                // Superseded by a newer start: drop only the taps this run made (kept ones belong to it).
+                guard myGeneration == generation else {
+                    taps.forEach { $0.destroy() }
+                    taps = []
+                    tapUIDByKey = [:]
+                    return
+                }
             }
 
             // 2b. Sub out device (must be a different device than the main output).
@@ -678,6 +694,7 @@ public final class AudioEngineManager {
             engine.prepare()
             try engine.start()
             try hardware.start()
+            releaseUnusedKeptTaps()
             updateAnalysis()
 
             activeInputUID = input?.uid
@@ -701,12 +718,14 @@ public final class AudioEngineManager {
         } catch {
             let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             record("LỖI: \(message)")
-            teardown()
+            teardown(keepTaps: true)   // tapped apps stay muted until START works or the user presses STOP
             if myGeneration == generation { runState = .failed(message) }
         }
     }
 
-    private func teardown() {
+    /// `keepTaps`: a restart keeps the app taps (and so keeps those apps muted) — `startEngine` reuses
+    /// the ones still wanted and drops the rest. STOP and failures release them (apps play normally).
+    private func teardown(keepTaps: Bool = false) {
         meterTimer?.invalidate()
         meterTimer = nil
         removeOverloadListener()
@@ -737,7 +756,13 @@ public final class AudioEngineManager {
         channelNotches = [[NotchInfo]](repeating: [], count: Self.channelCount)
         aggregate?.destroy()
         aggregate = nil
-        destroyTaps()   // after the aggregate that contains them
+        if keepTaps {
+            keptTaps += taps   // muted taps live on; startEngine reuses them
+            taps = []
+            tapUIDByKey = [:]
+        } else {
+            destroyTaps()   // after the aggregate that contains them
+        }
         ioDevice = AudioDeviceID(kAudioObjectUnknown)
         micStatus = nil
         activeInputUID = nil
@@ -749,9 +774,17 @@ public final class AudioEngineManager {
     }
 
     private func destroyTaps() {
-        taps.forEach { $0.destroy() }
+        (taps + keptTaps).forEach { $0.destroy() }
         taps = []
+        keptTaps = []
         tapUIDByKey = [:]
+    }
+
+    /// Taps kept from the previous run that this run doesn't use: released once the new I/O plays
+    /// (an app that left every channel becomes audible again only then).
+    private func releaseUnusedKeptTaps() {
+        keptTaps.forEach { $0.destroy() }
+        keptTaps = []
     }
 
     // MARK: - Pushing parameters
@@ -816,7 +849,7 @@ public final class AudioEngineManager {
         restartTask?.cancel()
         restartTask = Task { [weak self] in
             guard let self else { return }
-            self.teardown()
+            self.teardown(keepTaps: true)
             await self.startEngine()
         }
     }
@@ -1041,7 +1074,7 @@ public final class AudioEngineManager {
         restartTask?.cancel()
         generation += 1
         isMuted = true
-        teardown()
+        teardown(keepTaps: true)   // apps on CH taps stay muted: no burst from the default output
         let message = "Mất thiết bị (\(lost.joined(separator: " + "))) — đã dừng và MUTE."
         record(message)
         runState = .failed(message)
@@ -1059,13 +1092,13 @@ public final class AudioEngineManager {
             self.recentRestarts = self.recentRestarts.filter { now.timeIntervalSince($0) < 10 } + [now]
             if self.recentRestarts.count > 5 {
                 self.generation += 1
-                self.teardown()
+                self.teardown(keepTaps: true)
                 self.runState = .failed("Thiết bị liên tục đổi cấu hình — đã dừng. Bấm START để thử lại.")
                 self.record("Quá nhiều lần khởi động lại trong 10 s — dừng")
                 return
             }
             self.carried.restarts += 1
-            self.teardown()
+            self.teardown(keepTaps: true)
             await self.startEngine()
         }
     }

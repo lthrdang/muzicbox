@@ -188,6 +188,8 @@ bool lm_output_allocate(LMOutputStage *s, uint32_t inChannels, uint32_t outChann
     s->muteStep = (float)(1.0 / (0.005 * s->sampleRate));  // 5 ms fade: fast but click-free
     s->volume = db_to_lin(lm_load_f(&s->volumeDb));
     s->muteGain = lm_load_i32(&s->muted) ? 0.0f : 1.0f;
+    s->startGain = 0.0f;
+    s->startStep = (float)(1.0 / (0.200 * s->sampleRate));  // 200 ms fade-in after a (re)start
     s->meter.meanSquare = 0;
     return lm_inbuffer_alloc(&s->in, inChannels, outChannels, maxFrames);
 }
@@ -208,12 +210,14 @@ void lm_output_process(LMOutputStage *s, const AudioBufferList *in, AudioBufferL
     uint32_t clips = 0;
 
     // Gains are computed once per frame and applied to every channel.
-    float v = s->volume, m = s->muteGain;
+    float v = s->volume, m = s->muteGain, st = s->startGain;
+    const float stStep = s->startStep;
     for (uint32_t i = 0; i < frames; i++) {
         v += (target - v) * coef;
         if (m < muteTarget) { m += step; if (m > muteTarget) m = muteTarget; }
         else if (m > muteTarget) { m -= step; if (m < muteTarget) m = muteTarget; }
-        float g = v * m;
+        if (st < 1.0f) { st += stStep; if (st > 1.0f) st = 1.0f; }
+        float g = v * m * st;
         for (uint32_t c = 0; c < outCh; c++) {
             const float *src = (const float *)in->mBuffers[c < inCh ? c : inCh - 1].mData;
             float y = src[i] * g;
@@ -228,6 +232,7 @@ void lm_output_process(LMOutputStage *s, const AudioBufferList *in, AudioBufferL
     }
     s->volume = v;
     s->muteGain = m;
+    s->startGain = st;
     meter_commit(&s->meter, peak, frames ? sumSq / (float)frames : 0.0f, clips, frames, s->sampleRate);
 
     // CPU load of the whole upstream chain for this cycle.

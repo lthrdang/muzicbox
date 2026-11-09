@@ -81,8 +81,17 @@ enum SelfTest {
             }
             if let l = engine.layout { print("layout: \(l.summary)") }
             engine.channelSummary().forEach { print("  \($0)") }
+            // `--restart-at N`: at second N toggle MIC (a restart), at N + 2 toggle it back — checks that
+            // app taps are kept (the tapped app must stay muted through the gap).
+            let restartAt = value(after: "--restart-at").flatMap(Int.init)
             for t in 1...seconds {
                 try? await Task.sleep(for: .seconds(1))
+                if let r = restartAt, t == r || t == r + 2 {
+                    let before = engine.log.count
+                    await engine.setMicEnabled(!engine.micEnabled)
+                    print("── restart (MIC \(engine.micEnabled ? "ON" : "OFF")) → \(engine.runState)")
+                    engine.log.dropFirst(before).filter { $0.contains("tap") }.forEach { print("   \($0)") }
+                }
                 engine.isMuted = true  // belt and braces
                 let s = engine.stats
                 // CH 1 = the mic strip, CH 2 = the app strip (the defaults; `--app` sets CH 2's source).

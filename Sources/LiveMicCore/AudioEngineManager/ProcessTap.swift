@@ -55,19 +55,23 @@ public final class ProcessTap {
     public let id: AudioObjectID
     public let uid: String
     public let source: AppInputSource
+    /// Bundle IDs left out of an all-apps tap.
+    public let excluded: Set<String>
 
     public struct Failure: LocalizedError {
         public let errorDescription: String?
     }
 
-    private init(id: AudioObjectID, uid: String, source: AppInputSource) {
+    private init(id: AudioObjectID, uid: String, source: AppInputSource, excluded: Set<String>) {
         self.id = id
         self.uid = uid
         self.source = source
+        self.excluded = excluded
     }
 
-    /// Creates a private stereo tap. The tapped app's own output is muted while LiveMic reads the tap,
-    /// so the music isn't heard twice (once direct, once through LiveMic).
+    /// Creates a private stereo tap. The tapped app's own output is muted for as long as the tap exists
+    /// (not only while it is read), so the app never bursts out of the default output while the engine
+    /// restarts (device change, source change, MIC ON/OFF) — the tap is kept across those restarts.
     /// `excludingBundleIDs` (all-apps tap only): apps another channel taps on its own, so they are not
     /// heard twice (once on their channel, once in "all apps").
     public static func create(_ source: AppInputSource, excludingBundleIDs: Set<String> = []) throws -> ProcessTap {
@@ -76,7 +80,7 @@ public final class ProcessTap {
         desc.isPrivate = true
         desc.isMixdown = true
         desc.isMono = false
-        desc.muteBehavior = .mutedWhenTapped
+        desc.muteBehavior = .muted
         switch source {
         case .off:
             throw Failure(errorDescription: "Không có nguồn app.")
@@ -108,7 +112,7 @@ public final class ProcessTap {
         guard status == noErr, tapID != kAudioObjectUnknown else {
             throw Failure(errorDescription: "Không tạo được tap âm thanh app (OSStatus \(status) '\(CA.fourCC(UInt32(bitPattern: status)))').")
         }
-        return ProcessTap(id: tapID, uid: desc.uuid.uuidString, source: source)
+        return ProcessTap(id: tapID, uid: desc.uuid.uuidString, source: source, excluded: source == .allApps ? excludingBundleIDs : [])
     }
 
     public func destroy() {
