@@ -88,6 +88,9 @@ import Testing
         #expect(subs(off) == ["out", "sub"])
         #expect((off[kAudioAggregateDeviceTapListKey] as? [[String: Any]])?.first?[kAudioSubTapUIDKey] as? String == "tap")
         #expect(off[kAudioAggregateDeviceClockDeviceKey] as? String == "out")
+        // Tap auto-start must stay off: with it on, the aggregate only runs while a tapped app plays, so
+        // with no app audio the whole mixer (mic included) stood still.
+        #expect(off[kAudioAggregateDeviceTapAutoStartKey] as? Int == 0)
         // MIC ON: mic after the output; same device is not listed twice.
         #expect(subs(AggregateDevice.description(uid: "u", inputUID: "mic", outputUID: "out", tapUID: nil, subUID: nil)) == ["out", "mic"])
         #expect(subs(AggregateDevice.description(uid: "u", inputUID: "out", outputUID: "out", tapUID: "tap", subUID: nil)) == ["out"])

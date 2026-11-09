@@ -90,7 +90,9 @@ public final class AggregateDevice {
         ]
         if !tapUIDs.isEmpty {
             description[kAudioAggregateDeviceTapListKey] = tapUIDs.map { [kAudioSubTapUIDKey: $0, kAudioSubTapDriftCompensationKey: 1] }
-            description[kAudioAggregateDeviceTapAutoStartKey] = 1
+            // No tap auto-start: with it the aggregate's IO only runs while a tapped app is playing, so
+            // with no app audio the whole mixer (mic included) stands still. Our AUHAL starts the IO.
+            description[kAudioAggregateDeviceTapAutoStartKey] = 0
         }
         return description
     }
