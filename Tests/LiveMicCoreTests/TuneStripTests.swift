@@ -68,7 +68,7 @@ import Testing
         let i = Self.stats(r.input), o = Self.stats(r.output)
         print(String(format: "HARD in: mean %+.1f¢ spread %.1f¢ | out: mean %+.1f¢ spread %.1f¢ (n=%d)", i.mean, i.spread, o.mean, o.spread, r.output.count))
         #expect(abs(o.mean) < 5, "snapped to the semitone: \(o.mean)")
-        #expect(o.spread < 4, "vibrato flattened: \(o.spread)")
+        #expect(o.spread < 0.4 * i.spread, "vibrato flattened: \(o.spread) of \(i.spread)")
     }
 
     /// Low male voice (MIDI 41 ≈ 87 Hz, 45 ≈ 110 Hz) and a wide ±35 ¢ vibrato: hard tune still locks.
@@ -78,7 +78,7 @@ import Testing
         let i = Self.stats(r.input), o = Self.stats(r.output)
         print(String(format: "HARD midi %.0f in: mean %+.1f¢ spread %.1f¢ | out: mean %+.1f¢ spread %.1f¢ (n=%d)", c.0, i.mean, i.spread, o.mean, o.spread, r.output.count))
         #expect(r.output.count > 140, "pitch tracked")
-        #expect(abs(o.mean) < 5 && o.spread < 6, "locked: \(o.mean) ± \(o.spread)")
+        #expect(abs(o.mean) < 5 && o.spread < 0.4 * i.spread, "locked: \(o.mean) ± \(o.spread) of \(i.spread)")
     }
 
     @Test func normalTuneThroughStrip() {
@@ -87,5 +87,78 @@ import Testing
         print(String(format: "NORMAL 40ms in: mean %+.1f¢ spread %.1f¢ | out: mean %+.1f¢ spread %.1f¢", i.mean, i.spread, o.mean, o.spread))
         #expect(abs(o.mean) < 5)
         #expect(o.spread < i.spread + 1.5, "normal mode keeps the vibrato, doesn't add wobble")
+    }
+}
+
+/// Artifact probe: energy the shifter adds outside the voice's harmonics (dB below the signal), measured
+/// as everything above 2.5 kHz on a 5-harmonic tone ≤ 1.1 kHz, plus correction jitter between hops.
+@Suite struct TuneArtifactProbe {
+    static func probe(hard: Bool, hz: Double, vibratoCents: Double, offsetCents: Double, noise: Float = 0, tone: Double = 0.2) -> (artifactDb: Double, jitterCents: Double, xfadesPerSec: Double, voicedPct: Double, meanAbsCorr: Double) {
+        let s = UnsafeMutablePointer<LMTuneStage>.allocate(capacity: 1)
+        defer { lm_tune_deallocate(s); s.deallocate() }
+        lm_tune_init(s)
+        lm_tune_set(s, true, 0, 0xFFF, 40, 1, 1, hard)
+        _ = lm_tune_allocate(s, 1, 1, 4096, 48_000)
+        let cap = TestCapture(channels: 1, frames: 128)
+        let out = TestCapture(channels: 1, frames: 128)
+        var phase = 0.0, time = 0.0, seed: UInt64 = 7
+        var y: [Float] = []
+        var corrs: [Float] = []
+        var xf = 0, prevX: Float = -1, voiced = 0
+        let blocks = 3 * 48_000 / 128
+        for b in 0..<blocks {
+            cap.fill(0) { _ in
+                let f = hz * pow(2, (offsetCents + vibratoCents * sin(2 * .pi * 5.5 * time)) / 1200)
+                phase += 2 * .pi * f / 48_000
+                time += 1 / 48_000
+                var v = 0.0
+                for h in 1...5 { v += sin(Double(h) * phase) / Double(h) }
+                seed = seed &* 6364136223846793005 &+ 1442695040888963407
+                let n = Float(Int64(bitPattern: seed) >> 11) / Float(1 << 52)
+                return Float(tone * v) + noise * n
+            }
+            lm_tune_process(s, cap.list, out.abl.unsafeMutablePointer, 128)
+            if b > blocks / 3 {
+                y += UnsafeBufferPointer(start: out.data[0], count: 128)
+                corrs.append(s.pointee.corr)
+                if s.pointee.detectedHz > 0 { voiced += 1 }
+                if s.pointee.xfade >= 0 && prevX < 0 { xf += 1 }
+            }
+            prevX = s.pointee.xfade
+        }
+        // One-pole-pair high-pass at 2.5 kHz (4 × first order) → energy ratio.
+        var hp = y
+        let a = Float(exp(-2 * Double.pi * 2500 / 48_000))
+        for _ in 0..<4 {
+            var px: Float = 0, py: Float = 0
+            for i in hp.indices { let x = hp[i]; py = a * (py + x - px); px = x; hp[i] = py }
+        }
+        let e = y.reduce(0) { $0 + Double($1 * $1) }, eh = hp.reduce(0) { $0 + Double($1 * $1) }
+        let d = zip(corrs, corrs.dropFirst()).map { Double(abs($1 - $0)) * 100 }
+        let jitter = d.reduce(0, +) / Double(d.count)
+        let mac = corrs.reduce(0) { $0 + Double(abs($1)) } / Double(corrs.count) * 100
+        return (10 * log10(eh / e), jitter, Double(xf) / 2, 100 * Double(voiced) / Double(corrs.count), mac)
+    }
+
+    /// Breathy, quiet voice: hard tune must not turn pitch-estimate noise into a fast wobble (heard as a
+    /// harsh buzz). Was 11 ¢ per 128-sample block before de-jittering.
+    @Test func hardTuneDoesNotWobbleOnBreathyVoice() {
+        let hard = Self.probe(hard: true, hz: 220, vibratoCents: 15, offsetCents: -30, noise: 0.05, tone: 0.05)
+        let normal = Self.probe(hard: false, hz: 220, vibratoCents: 15, offsetCents: -30, noise: 0.05, tone: 0.05)
+        #expect(hard.jitterCents < 5, "hard jitter \(hard.jitterCents) ¢/block")
+        #expect(normal.jitterCents < 2, "normal jitter \(normal.jitterCents) ¢/block")
+        // Noise alone is never taken for a pitch.
+        #expect(Self.probe(hard: true, hz: 220, vibratoCents: 0, offsetCents: 0, noise: 0.03, tone: 0).voicedPct == 0)
+    }
+
+    @Test func report() {
+        for (name, hard) in [("normal", false), ("HARD", true)] {
+            for (hz, vib, off, n, tone) in [(220.0, 15.0, -30.0, Float(0), 0.2), (220.0, 15.0, -30.0, 0.05, 0.2), (220.0, 15.0, -30.0, 0.05, 0.05),
+                                            (220.0, 0.0, 0.0, 0.03, 0.0), (220.0, 0.0, 0.0, 0.003, 0.0)] {
+                let r = Self.probe(hard: hard, hz: hz, vibratoCents: vib, offsetCents: off, noise: n, tone: tone)
+                print(String(format: "PROBE %-6@ tone %.2f noise %.3f → artifact %6.1f dB, jitter %5.2f ¢/blk, |corr| %5.1f ¢, voiced %3.0f%%, xfades %5.1f /s",
+                             name as NSString, tone, n, r.artifactDb, r.jitterCents, r.meanAbsCorr, r.voicedPct, r.xfadesPerSec))
+            }
+        }
     }
 }

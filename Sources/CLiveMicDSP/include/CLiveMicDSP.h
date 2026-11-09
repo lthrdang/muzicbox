@@ -434,6 +434,9 @@ typedef struct {
     float corr;             // smoothed semitones
     uint32_t holdHops;      // hard mode: hops left to keep the last correction through unvoiced gaps
     float lastHz;           // last voiced pitch (octave-jump guard)
+    int32_t midiCount;      // hard mode: 0 = tracker empty (reset when unvoiced), 1 = first estimate, 2 = tracking
+    float midiSmooth;       // hard mode: de-jittered pitch (MIDI) the correction is computed from
+    float midiSlope;        // hard mode: its trend (semitones per hop), alpha-beta tracker
     uint32_t sinceVoiced;   // hops since lastHz
     float line[LM_TUNE_LINE];
     uint32_t w;

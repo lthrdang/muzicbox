@@ -3,6 +3,11 @@
 #include <math.h>
 #include <string.h>
 
+#ifndef LM_TUNE_AB_ALPHA
+#define LM_TUNE_AB_ALPHA 0.3f
+#define LM_TUNE_AB_BETA 0.05f
+#endif
+
 void lm_tune_init(LMTuneStage *s) {
     memset(s, 0, sizeof(*s));
     s->enabled = 0;
@@ -24,6 +29,9 @@ bool lm_tune_allocate(LMTuneStage *s, uint32_t inChannels, uint32_t outChannels,
     s->decPos = 0; s->sinceHop = 0; s->decPhase = 0; s->s1 = s->s2 = 0;
     s->period = 0; s->target = -1; s->corrTarget = 0; s->corr = 0;
     s->w = 0;
+    s->midiCount = 0;
+    s->midiSmooth = 0;
+    s->midiSlope = 0;
     s->dMin = (float)(0.0013 * s->sampleRate);            // ~1.3 ms safety behind the write head
     s->L = (float)(0.005 * s->sampleRate);                // jump size until a pitch is known
     s->d = s->dMin + 0.5f * s->L;
@@ -223,6 +231,7 @@ static void analyze(LMTuneStage *s, int32_t key, int32_t mask, float amount, boo
         return;
     }
     if (hz <= 0.0f) {
+        s->midiCount = 0;
         s->period = 0.0f;
         s->target = -1.0f;
         s->corrTarget = 0.0f;
@@ -231,6 +240,26 @@ static void analyze(LMTuneStage *s, int32_t key, int32_t mask, float amount, boo
     }
     s->period = (float)(s->sampleRate / hz);
     float midi = 69.0f + 12.0f * log2f(hz / 440.0f);
+    if (hard) {
+        // Hard tune applies the correction instantly, so any jitter of the estimate would be heard as a
+        // fast random pitch wobble (a harsh, buzzy edge on breathy/quiet voice). De-jitter it with an
+        // alpha-beta tracker; a real note change (> 0.6 st off the prediction) is taken at once, so the
+        // robotic note steps stay instant.
+        if (s->midiCount < 1) s->midiCount = 1; else s->midiCount = 2;
+        float m = midi;
+        if (s->midiCount == 1 || fabsf(m - (s->midiSmooth + s->midiSlope)) > 0.6f) {
+            s->midiSmooth = m;
+            s->midiSlope = 0.0f;
+        } else {
+            // Alpha-beta tracker: follows the pitch *and* its trend, so it smooths noise without lagging
+            // behind vibrato or glides (a plain low-pass would let them leak through).
+            float pred = s->midiSmooth + s->midiSlope;
+            float r = m - pred;
+            s->midiSmooth = pred + LM_TUNE_AB_ALPHA * r;
+            s->midiSlope += LM_TUNE_AB_BETA * r;
+        }
+        midi = s->midiSmooth;
+    }
     s->target = lm_tune_snap(midi, key, mask, s->target);
     lm_store_f(&s->targetMidi, s->target);
     float c = (s->target - midi) * amount;
@@ -255,7 +284,9 @@ void lm_tune_process(LMTuneStage *s, const AudioBufferList *in, AudioBufferList 
     const int32_t key = lm_load_i32(&s->key), mask = lm_load_i32(&s->scaleMask);
     const float amount = fminf(1.0f, fmaxf(0.0f, lm_load_f(&s->amount)));
     const bool hard = lm_load_i32(&s->hard) != 0;
-    const float retune = hard ? 0.0f : lm_load_f(&s->retuneMs);
+    // Hard: ~2 ms instead of a hard step, so the per-hop (2.7 ms) correction updates don't become a
+    // 375 Hz buzz; still far faster than any audible glide.
+    const float retune = hard ? 1.0f : lm_load_f(&s->retuneMs);
     const float sr = (float)s->sampleRate;
     const float coef = retune <= 0.5f ? 1.0f : 1.0f - expf(-1.0f / (retune * 0.001f * sr));
     const float wetStep = 1.0f / (0.010f * sr);
