@@ -94,6 +94,56 @@ float lm_yin_ex(const float *x, double rate, float minHz, float maxHz, float thr
     return t > 0.0f ? (float)(rate / t) : 0.0f;
 }
 
+/// YIN over the newest samples: `x[n − 1]` is the latest, the difference function compares the last `W`
+/// samples with the `W` samples `tau` earlier — so every lag measures the most recent audio (centre
+/// ≈ (W + tau) / 2 back) instead of the start of the history. Needs n ≥ W + tauMax + 1.
+static float yin_recent(const float *x, int n, int W, double rate, float minHz, float maxHz, float threshold,
+                        float maxAperiodicity, float minEnergy, float *d) {
+    int tauMin = (int)(rate / maxHz);
+    int tauMax = (int)(rate / minHz);
+    if (tauMax > LM_TUNE_TAU_MAX) tauMax = LM_TUNE_TAU_MAX;
+    if (tauMax > n - W - 1) tauMax = n - W - 1;
+    if (tauMin < 2) tauMin = 2;
+    const float *e = x + n - W;   // e[0 … W) = newest W samples
+
+    float energy = 0.0f;
+    for (int j = 0; j < W; j++) energy += e[j] * e[j];
+    if (energy / W < minEnergy) return 0.0f;
+
+    d[0] = 1.0f;
+    float running = 0.0f;
+    for (int tau = 1; tau <= tauMax; tau++) {
+        float sum = 0.0f;
+        const float *p = e - tau;
+        for (int j = 0; j < W; j++) {
+            float diff = e[j] - p[j];
+            sum += diff * diff;
+        }
+        running += sum;
+        d[tau] = running > 0.0f ? sum * (float)tau / running : 1.0f;
+    }
+    int best = -1;
+    for (int tau = tauMin; tau < tauMax; tau++) {
+        if (d[tau] < threshold) {
+            while (tau + 1 < tauMax && d[tau + 1] < d[tau]) tau++;
+            best = tau;
+            break;
+        }
+    }
+    if (best < 0) {
+        float m = 1e9f;
+        for (int tau = tauMin; tau < tauMax; tau++) if (d[tau] < m) { m = d[tau]; best = tau; }
+        if (m > maxAperiodicity) return 0.0f;
+    }
+    float t = (float)best;
+    if (best > 1 && best < tauMax) {
+        float a = d[best - 1], b = d[best], c = d[best + 1];
+        float den = a - 2.0f * b + c;
+        if (den != 0.0f) t += 0.5f * (a - c) / den;
+    }
+    return t > 0.0f ? (float)(rate / t) : 0.0f;
+}
+
 // MARK: - Scale snapping
 
 static inline bool allowed(int note, int32_t key, int32_t mask) {
@@ -152,10 +202,12 @@ static void analyze(LMTuneStage *s, int32_t key, int32_t mask, float amount, boo
     for (int j = 0; j < need; j++) s->yinScratch[j] = s->dec[(start + (uint32_t)j) & m];
     double decRate = s->sampleRate / 2.0;
     // Hard tune accepts rougher, quieter voicing (rap/speech): dip 0.25, aperiodicity ≤ 0.45, level −60 dBFS.
-    float hz = hard ? lm_yin_ex(s->yinScratch, decRate, 70.0f, 1000.0f, 0.25f, 0.45f, 1e-6f, s->yinD)
-                    : lm_yin(s->yinScratch, decRate, 70.0f, 1000.0f, s->yinD);
+    // Newest-aligned windows (the correction must match the audio being shifted now, or vibrato and
+    // pitch moves leak through). Hard tune: half the window (≈ 10.7 ms) so the pitch is locked tight.
+    float hz = hard ? yin_recent(s->yinScratch, need, LM_TUNE_WIN / 2, decRate, 70.0f, 1000.0f, 0.25f, 0.45f, 1e-6f, s->yinD)
+                    : yin_recent(s->yinScratch, need, LM_TUNE_WIN, decRate, 70.0f, 1000.0f, 0.15f, 0.25f, 1e-5f, s->yinD);
     if (s->sinceVoiced < 1000000) s->sinceVoiced++;
-    if (hz > 0.0f && hard && s->lastHz > 0.0f && s->sinceVoiced <= 20) {
+    if (hz > 0.0f && hard && s->lastHz > 0.0f && s->sinceVoiced <= 40) {   // ~100 ms of 2.7 ms hops
         // Looser voicing makes octave errors likelier: a sudden ×2 / ×½ jump from a pitch heard within
         // the last ~100 ms is folded back to that octave.
         float oct = log2f(hz / s->lastHz);
@@ -185,7 +237,7 @@ static void analyze(LMTuneStage *s, int32_t key, int32_t mask, float amount, boo
     if (c > 3.0f) c = 3.0f;
     if (c < -3.0f) c = -3.0f;
     s->corrTarget = c;
-    s->holdHops = (uint32_t)(0.080 * s->sampleRate / 256.0);  // ~80 ms
+    s->holdHops = (uint32_t)(0.080 * s->sampleRate / (hard ? 128.0 : 256.0));  // ~80 ms
 }
 
 // MARK: - Process
@@ -237,7 +289,7 @@ void lm_tune_process(LMTuneStage *s, const AudioBufferList *in, AudioBufferList 
         if (s->decPhase) {
             s->dec[s->decPos & (LM_TUNE_DEC_SIZE - 1)] = 0.25f * s->s2 + 0.5f * s->s1 + 0.25f * xi;
             s->decPos++;
-            if (++s->sinceHop >= 128) {
+            if (++s->sinceHop >= (hard ? 64u : 128u)) {
                 s->sinceHop = 0;
                 if (s->decPos >= (uint32_t)(LM_TUNE_WIN + LM_TUNE_TAU_MAX + 1)) analyze(s, key, mask, amount, hard);
             }
