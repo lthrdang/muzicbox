@@ -143,6 +143,9 @@ struct ChannelStripView: View {
             }
 
             HStack(alignment: .bottom, spacing: 2) {
+                // The room left of the fader holds the channel's 4-band EQ gains.
+                StripEQColumn(index: i, eq: c.eq)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 Fader(id: "ch\(i)", value: $engine.channelRouting[i].faderDb, taper: .channel, defaultValue: 0, color: color)
                 FastVMeter(read: { engine.live.channels[i].output }, width: 8)
             }
@@ -284,6 +287,81 @@ struct ChannelStripView: View {
             } else {
                 HStack(spacing: gap) { first }
                 HStack(spacing: gap) { second }
+            }
+        }
+    }
+}
+
+/// The channel's PEQ beside its fader: EQ on/off, then LOW / LOW-MID / HIGH-MID / HIGH gain knobs
+/// (frequency, type and Q stay on the EQ page; a band set to HPF/LPF shows its type instead of a knob).
+/// Sizes itself to the room it gets and hides when that is too small for a usable knob.
+private struct StripEQColumn: View {
+    let index: Int
+    @Binding var eq: PEQ
+    @Environment(AppModel.self) private var model
+
+    private static let short = ["LOW", "L-MID", "H-MID", "HIGH"]
+    private static let header: CGFloat = 15
+    /// Caption + value around each knob.
+    private static let textRows: CGFloat = 8 + 10
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let slot = (geo.size.height - Self.header - 4) / 4
+            // Roomy: caption + knob + value. Tight: knob + value (the band name is in the tooltip).
+            let roomy = min(w - 2, slot - Self.textRows, 40).rounded(.down)
+            let captions = roomy >= 20
+            let knob = captions ? roomy : min(w - 2, slot - 10, 40).rounded(.down)
+            if knob >= 16 {
+                VStack(spacing: 0) {
+                    TinyToggle(title: "EQ", lit: eq.enabled, color: Console.eq, width: min(w - 2, 34), height: 13) {
+                        eq.enabled.toggle()
+                    }
+                    .help("Bật/tắt EQ 4 band của CH \(index + 1)")
+                    .frame(height: Self.header, alignment: .top)
+                    Spacer(minLength: 2)
+                    ForEach(0..<4, id: \.self) { b in
+                        band(b, knob: knob, caption: captions)
+                            .frame(height: slot)
+                    }
+                }
+                .frame(width: w, height: geo.size.height, alignment: .bottom)
+                .opacity(eq.enabled ? 1 : 0.5)
+            }
+        }
+    }
+
+    @ViewBuilder private func band(_ b: Int, knob: CGFloat, caption: Bool) -> some View {
+        let key = PEQ.bandKeys[b]
+        let band = eq[keyPath: key]
+        let name = PEQ.bandNames[b]
+        VStack(spacing: 0) {
+            if caption {
+                Button { model.select(index, page: .eq) } label: {
+                    Text(Self.short[b]).font(.system(size: 7, weight: .bold)).foregroundStyle(Console.label)
+                        .lineLimit(1).minimumScaleFactor(0.7).frame(height: 8)
+                }
+                .buttonStyle(.plain).focusable(false)
+                .help("\(name) · \(band.type.label) \(Fmt.peqHz(band.frequency)) — bấm để mở trang EQ")
+            }
+            if band.usesGain {
+                MiniKnob(id: "eq\(index).\(b)", value: $eq[dynamicMember: key].gainDb, range: PEQ.gainRange,
+                         defaultValue: 0, step: 0.5, color: band.gainDb == 0 ? Console.off : Console.eq, size: knob,
+                         help: "\(name) gain ±18 dB · \(band.type.label) \(Fmt.peqHz(band.frequency)). Nhấp đúp = 0 dB.")
+                Text(Fmt.shortDb(band.gainDb))
+                    .font(.system(size: 9, weight: .semibold).monospacedDigit()).foregroundStyle(Console.value)
+                    .lineLimit(1).minimumScaleFactor(0.7)
+                    .frame(height: 10).padding(.top, -3)
+            } else {
+                Text(band.type.label)
+                    .font(.system(size: 8, weight: .heavy)).foregroundStyle(Console.eq)
+                    .frame(width: knob, height: knob)
+                    .background(RoundedRectangle(cornerRadius: 3).stroke(Console.eq.opacity(0.5)))
+                Text(Fmt.peqHz(band.frequency))
+                    .font(.system(size: 9, weight: .semibold).monospacedDigit()).foregroundStyle(Console.value)
+                    .lineLimit(1).minimumScaleFactor(0.7)
+                    .frame(height: 10)
             }
         }
     }
