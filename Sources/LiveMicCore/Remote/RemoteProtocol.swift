@@ -11,7 +11,14 @@ import Foundation
 //         "action": "panic" | "start" | "stop" | "learn" | "stopLearn" | "resetNotches",
 //         "appSource": "off" | "all" | "bundle:<id>", "appDb": −90…10, "appMuted": bool,
 //         "sub": {…partial SubOutSettings…}, "subDevice": "<device UID>" | "",
-//         "mainEQ": {…partial PEQ…}, "mainOutMuted": bool}
+//         "mainEQ": {…partial PEQ…}, "mainOutMuted": bool,
+//         "micEnabled": bool,     ← MIC ON/OFF (OFF = the mic device is not opened; restarts the audio)
+//         "channels": {"<0…7>": {…RemoteChannelPatch…}}, "fx": {…partial FXBusSettings…},
+//         "monitorDb": −90…10, "monitorMuted": bool, "monitorDevice": "<device UID>" | "",
+//         "ch": 0…7 (channel of learn/stopLearn/resetNotches, default 0)}
+//      or one channel parameter: {"cmd": "channel", "ch": 3, "param": "faderDb", "value": −6}
+//      The 8-channel part is documented in RemoteMixer.swift. The single-channel keys (settings,
+//      channelDb/channelMuted = CH 1, appSource/appDb/appMuted = CH 2) keep working.
 
 /// Full state pushed to remotes whenever it changes.
 public struct RemoteState: Codable, Equatable, Sendable {
@@ -45,6 +52,9 @@ public struct RemoteState: Codable, Equatable, Sendable {
     /// MAIN bus EQ and MAIN OUT mute (L/R only).
     public var mainEQ = PEQ()
     public var mainOutMuted = false
+    /// MIC ON/OFF and why OFF may not be fully honoured (nil = fine).
+    public var micEnabled = true
+    public var micStatus: String?
     /// Sub out.
     public var sub = Sub()
     public struct Sub: Codable, Equatable, Sendable {
@@ -57,6 +67,15 @@ public struct RemoteState: Codable, Equatable, Sendable {
         public var status: String?
         public init() {}
     }
+    /// The 8 channel strips, the FX bus, the monitor master and the sources a channel can take.
+    public var channels: [Channel] = []
+    public var fx = FXBusSettings()
+    public var monitor = Monitor()
+    /// [key, label, "1" if playing] — `ChannelSource.remoteKey` values.
+    public var sources: [[String]] = []
+    /// Feedback suppressor / autotune: at most this many channels each.
+    public var fbMax = MixerSettings.maxFeedbackChannels
+    public var tuneMax = MixerSettings.maxTuneChannels
     /// Static lists for the page's pickers: [id, label].
     public var reverbPresets: [[String]] = ReverbPreset.allCases.map { [$0.rawValue, $0.label] }
     public var scales: [[String]] = TuneScale.allCases.map { [$0.rawValue, $0.label] }
@@ -102,6 +121,15 @@ public struct RemoteCommand: Equatable {
     public var mainEQPatch: [String: Any]?
     public var mainOutMuted: Bool?
     public var subDevice: String?
+    public var micEnabled: Bool?
+    /// Channel-indexed changes (0…7).
+    public var channels: [Int: RemoteChannelPatch] = [:]
+    public var fxPatch: [String: Any]?
+    public var monitorDb: Float?
+    public var monitorMuted: Bool?
+    public var monitorDevice: String?
+    /// Channel of `learn` / `stopLearn` / `resetNotches` (nil = CH 1).
+    public var actionChannel: Int?
 
     public static let actions: Set<String> = ["panic", "start", "stop", "learn", "stopLearn", "resetNotches"]
     public static let masterRange: ClosedRange<Float> = -60...0
@@ -114,7 +142,10 @@ public struct RemoteCommand: Equatable {
             && a.appSource == b.appSource && a.appDb == b.appDb && a.appMuted == b.appMuted && a.subDevice == b.subDevice
             && (a.subPatch.map { NSDictionary(dictionary: $0) } == b.subPatch.map { NSDictionary(dictionary: $0) })
             && (a.mainEQPatch.map { NSDictionary(dictionary: $0) } == b.mainEQPatch.map { NSDictionary(dictionary: $0) })
-            && a.mainOutMuted == b.mainOutMuted
+            && a.mainOutMuted == b.mainOutMuted && a.micEnabled == b.micEnabled
+            && a.channels == b.channels && a.monitorDb == b.monitorDb && a.monitorMuted == b.monitorMuted
+            && a.monitorDevice == b.monitorDevice && a.actionChannel == b.actionChannel
+            && (a.fxPatch.map { NSDictionary(dictionary: $0) } == b.fxPatch.map { NSDictionary(dictionary: $0) })
             && (a.settingsPatch.map { NSDictionary(dictionary: $0) } == b.settingsPatch.map { NSDictionary(dictionary: $0) })
     }
 
@@ -159,6 +190,7 @@ public struct RemoteCommand: Equatable {
             c.mainEQPatch = d
         }
         c.mainOutMuted = try bool("mainOutMuted")
+        c.micEnabled = try bool("micEnabled")
         if let v = obj["subDevice"] {
             guard let s = v as? String else { throw Invalid(description: "subDevice must be a string") }
             c.subDevice = s
@@ -173,7 +205,66 @@ public struct RemoteCommand: Equatable {
             guard let s = v as? String, actions.contains(s) else { throw Invalid(description: "unknown action") }
             c.action = s
         }
+        func channelIndex(_ v: Any?) throws -> Int {
+            guard let n = v as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue == n.doubleValue.rounded(),
+                  (0..<MixerSettings.channelCount).contains(n.intValue) else { throw Invalid(description: "ch must be 0…\(MixerSettings.channelCount - 1)") }
+            return n.intValue
+        }
+        // {"cmd": "channel", "ch": 3, "param": "faderDb", "value": -6}
+        if let v = obj["cmd"] {
+            guard v as? String == "channel" else { throw Invalid(description: "unknown cmd") }
+            let i = try channelIndex(obj["ch"])
+            guard let param = obj["param"] as? String, let value = obj["value"] else { throw Invalid(description: "param and value required") }
+            var p = c.channels[i] ?? RemoteChannelPatch()
+            try p.set(param, value)
+            c.channels[i] = p
+        } else if obj["ch"] != nil {
+            c.actionChannel = try channelIndex(obj["ch"])
+        }
+        if let v = obj["channels"] {
+            guard let d = v as? [String: Any] else { throw Invalid(description: "channels must be an object") }
+            for (k, body) in d {
+                guard let i = Int(k), (0..<MixerSettings.channelCount).contains(i) else { throw Invalid(description: "bad channel \(k)") }
+                guard let b = body as? [String: Any] else { throw Invalid(description: "channels.\(k) must be an object") }
+                var p = c.channels[i] ?? RemoteChannelPatch()
+                p.merge(try RemoteChannelPatch.decode(b))
+                c.channels[i] = p
+            }
+        }
+        if let v = obj["fx"] {
+            guard let d = v as? [String: Any] else { throw Invalid(description: "fx must be an object") }
+            c.fxPatch = d
+        }
+        c.monitorDb = try float("monitorDb").map { min(channelRange.upperBound, max(channelRange.lowerBound, $0)) }
+        c.monitorMuted = try bool("monitorMuted")
+        if let v = obj["monitorDevice"] {
+            guard let s = v as? String else { throw Invalid(description: "monitorDevice must be a string") }
+            c.monitorDevice = s
+        }
         return c
+    }
+
+    /// The channel changes including the single-channel keys: channelDb/channelMuted → CH 1,
+    /// appDb/appMuted/appSource → CH 2. Explicit `channels` entries win over the old keys.
+    public var allChannelPatches: [Int: RemoteChannelPatch] {
+        var out = channels
+        func legacy(_ i: Int, _ f: (inout RemoteChannelPatch) -> Void) {
+            var p = RemoteChannelPatch()
+            f(&p)
+            guard !p.isEmpty else { return }
+            if let explicit = out[i] { p.merge(explicit) }
+            out[i] = p
+        }
+        legacy(0) { p in
+            if let v = channelDb { p.floats["faderDb"] = v }
+            if let v = channelMuted { p.bools["muted"] = v }
+        }
+        legacy(1) { p in
+            if let v = appDb { p.floats["faderDb"] = v }
+            if let v = appMuted { p.bools["muted"] = v }
+            if let v = appSource { p.source = v }
+        }
+        return out
     }
 }
 

@@ -1,276 +1,473 @@
 # MuzicBox
 
-App macOS đưa giọng từ mic ra loa theo thời gian thực, có hiệu ứng và chống hú. Đặc tả đầy đủ ở [SPEC.md](SPEC.md).
+A macOS app that sends a microphone to the speakers in real time, with effects and feedback
+suppression. Full specification: [SPEC.md](SPEC.md).
 
-**Trạng thái:** Phase 3: spectrum analyzer, chống hú (12 notch tự động), Ring out / Learn. Hoàn thành trên nền Phase 2 (chuỗi hiệu ứng, preset).
+**Status:** 8-channel mixer (phases 1–4 done): MIC ON/OFF, 8 channel strips, FX / MONITOR / SUB
+buses, per-channel control from the Mac UI and the web remote. Detailed design:
+[docs/design/mixer-8ch.md](docs/design/mixer-8ch.md).
 
-## Yêu cầu
+The app's user interface is in Vietnamese; everything else (code, docs, logs, commits) is in English
+(see [CLAUDE.md](CLAUDE.md)). UI labels quoted below are given as they appear in the app, with an
+English gloss.
 
-- macOS 14 trở lên, Apple Silicon.
-- Swift 5.9 trở lên. Chỉ cần **Command Line Tools** (`xcode-select --install`), không bắt buộc có Xcode.
+## Requirements
 
-## Build và chạy
+- macOS 14 or later, Apple Silicon.
+- Swift 5.9 or later. **Command Line Tools** are enough (`xcode-select --install`); Xcode is not required.
+
+## Build and run
 
 ```bash
-scripts/build-app.sh            # build release → build/MuzicBox.app
-scripts/build-app.sh release --run   # build rồi mở app
+scripts/build-app.sh                 # release build → build/MuzicBox.app
+scripts/build-app.sh release --run   # build, then open the app
 open build/MuzicBox.app
 ```
 
-### Bộ cài đặt (.pkg)
+### Installer (.pkg)
 
 ```bash
-scripts/make-installer.sh       # build release → build/MuzicBox-<version>.pkg
+scripts/make-installer.sh              # release build → build/MuzicBox-<version>.pkg
+scripts/make-installer.sh --no-build   # package the existing build/MuzicBox.app only
 ```
 
-Mở file `.pkg` rồi bấm qua các bước (cần mật khẩu admin), hoặc chạy `sudo installer -pkg build/MuzicBox-0.0.1.pkg -target /`. App được cài vào `/Applications/MuzicBox.app`. Nếu MuzicBox đang chạy, bộ cài tắt nó trước khi thay. Gói chưa ký bằng chứng chỉ Developer ID nên chỉ hợp để cài trên máy build. Trên máy khác, Gatekeeper sẽ chặn: chuột phải → Mở, hoặc vào System Settings → Privacy & Security → Open Anyway.
+Open the `.pkg` and click through (an admin password is required), or run
+`sudo installer -pkg build/MuzicBox-0.0.1.pkg -target /`. The app is installed to
+`/Applications/MuzicBox.app`. If MuzicBox is running, the installer quits it before replacing it.
+The package is not signed with a Developer ID certificate, so it is meant for the build machine.
+On another Mac, Gatekeeper blocks it: right-click → Open, or System Settings → Privacy & Security →
+Open Anyway.
 
-Lần đầu mở, macOS hỏi quyền micro. Bấm **Allow**. Nếu lỡ bấm từ chối: System Settings → Privacy & Security → Microphone → bật MuzicBox (trong app có nút mở thẳng trang này).
+On first launch macOS asks for microphone access. Click **Allow**. If it was denied: System Settings →
+Privacy & Security → Microphone → enable MuzicBox (the app has a button that opens this page).
 
-> App được ký ad-hoc (không cần tài khoản Apple Developer), kèm designated requirement theo bundle id. Nhờ vậy macOS giữ quyền mic qua các lần build lại.
-> Nếu quyền bị kẹt: `tccutil reset Microphone local.livemic.LiveMic`.
+> The app is ad-hoc signed (no Apple Developer account needed) with a designated requirement based on
+> the bundle id, so macOS keeps the microphone permission across rebuilds.
+> If the permission gets stuck: `tccutil reset Microphone local.livemic.LiveMic`.
 
-### Phím tắt
+### Keyboard shortcuts
 
-| Phím | Tác dụng |
+| Key | Action |
 |---|---|
-| Space | Bật/tắt mute |
-| Esc | Mute ngay (fade 5 ms) |
+| Space | Toggle mute |
+| Esc | Mute now (5 ms fade) |
 
-App luôn khởi động ở trạng thái **MUTED**, master −30 dB.
+The app always starts **MUTED** with the master at −30 dB.
 
-### Self-test (không phát ra tiếng)
+### Self-test (makes no sound)
 
-Lệnh này chạy engine thật nhưng **luôn mute**. Mỗi giây in ra meter, CPU, dropout và overload:
+Runs the real engine, **always muted**, printing meters, CPU, dropouts and overloads every second:
 
 ```bash
 open -n -W --stdout /tmp/selftest.txt build/MuzicBox.app --args --selftest 60 --in DGM20 --out "External Headphones" --buffer 128
 cat /tmp/selftest.txt
 ```
 
-Thêm `--preset "Karaoke"` để chạy self-test với một preset cụ thể.
+- `--preset "Karaoke"` runs it with a given preset.
+- `--app all` (or `--app <bundle id>`) puts an app source on CH 2; `--micoff` runs with MIC OFF;
+  `--restart-at N` toggles MIC at second N and N + 2 to check that app taps survive restarts.
+- Run it through the app bundle with `open` as above. Run directly from a shell, macOS attributes the
+  microphone and system-audio permissions to the shell, and app taps stay silent.
 
-### Preset
+### Presets
 
-- Có 3 preset sẵn: **Nói**, **Karaoke**, **Ballad nhiều reverb**. Các preset này chỉ đọc. Khi mở app, preset "Nói" được nạp.
-- Preset của bạn được lưu thành file JSON trong `~/Library/Application Support/MuzicBox/Presets/` (trong app có nút "Mở thư mục"). Có thể sửa tay file JSON hoặc dùng nút "Nhập…" để nạp một file JSON từ chỗ khác.
-- Preset **không** lưu master volume và mute, nên nạp preset không bao giờ làm loa to lên.
-- File preset đọc kiểu "dễ dãi": key nào thiếu thì lấy giá trị mặc định, key lạ thì bỏ qua. Vì vậy preset cũ vẫn dùng được khi các phase sau thêm tham số mới, ví dụ notch cố định học được từ Ring out ở Phase 3.
+- Three built-in presets: **Nói** (speech), **Karaoke**, **Ballad nhiều reverb** (ballad, lots of
+  reverb). They are read-only. "Nói" is loaded at launch.
+- Your presets are saved as JSON files in `~/Library/Application Support/MuzicBox/Presets/` (the app
+  has a button that opens the folder). You can edit the JSON by hand or use the import button to load
+  a JSON file from elsewhere.
+- A preset is a mixer **scene**. A scene stores the processing of all 8 channels (gain, Ø, HPF, gate,
+  preamp comp, feedback suppression + fixed notches, TUNE, 4-band EQ, comp, balance/pan, MAIN/MON/SUB/FX
+  send levels and PRE flags), the FX bus (delay, reverb, return level) and the limiter.
+- A scene does **not** store: each channel's source (routing), channel faders and mutes, solo, master
+  volume and mute, the MONITOR master, the SUB setup, the MAIN EQ, MIC ON/OFF, input/output devices.
+  Loading a preset therefore never makes the speakers louder and never changes a running source.
+  These settings are remembered separately between launches.
+- **Old single-channel presets are converted on load**, nothing to do: the old mic chain → CH 1; the
+  old delay/reverb → the FX bus, and the old mix % → CH 1's FX send level (same dry/wet balance); the
+  old `appChannel` (trim + 3-band EQ) → CH 2 (4-band EQ); the old Apple compressor → the C compressor.
+  On first launch of the new version, the previously chosen app source becomes CH 2's source.
+- Feedback suppression and TUNE can each be enabled on **at most 2 channels**; a preset with more has
+  the extra channels turned off on load.
+- Preset files are read leniently: missing keys take their defaults, unknown keys are ignored. Old
+  presets keep working when later phases add parameters (for example the fixed notches learned by
+  Ring out in phase 3).
 
-### Liệt kê thiết bị từ dòng lệnh (không mở UI)
+### List devices from the command line (no UI)
 
 ```bash
 swift build && .build/debug/LiveMic --list-devices
 ```
 
-### Unit test
+### Unit tests
 
 ```bash
 scripts/test.sh
 ```
 
-Script này tự nạp plugin macro của swift-testing. Khi chỉ có Command Line Tools, `swift test` không tự nạp plugin này.
+The script loads the swift-testing macro plugin, which `swift test` does not load by itself when only
+the Command Line Tools are installed. There are currently **122 tests** in 26 suites.
 
-## Giao diện mixer
+## MIC ON / OFF (releasing the mic)
 
-Cửa sổ được bố trí như một bàn mixer số:
+The **MIC ON/OFF** button is in the mixer window's top bar and in the menu-bar panel. It is manual
+only; nothing releases the mic automatically.
 
-- **Thanh trên cùng**: START/STOP, trạng thái (MUTED / ON AIR), thiết bị vào/ra, độ trễ, CPU, số lần dropout, chọn preset (scene).
-- **CH 1 · MIC**: knob GAIN, đèn PEAK, các khối xử lý theo thứ tự tín hiệu (HPF, GATE, PRE COMP, CHỐNG HÚ, TUNE, EQ, COMP, INSERT). Ô đèn bên trái mỗi khối dùng để bật hoặc bypass; bấm vào tên khối để mở trang của nó trên màn hình giữa. Bên dưới có 2 knob FX send (mix của delay và reverb), nút MUTE kênh, fader kênh (−∞…+10 dB, nằm sau compressor và trước delay/reverb) và meter vào.
-- **FX 1 DELAY / FX 2 REVERB**: nút ON, các thông số chính, fader = mix.
-- **Màn hình giữa**: các trang SETUP, HPF/GATE, PRE COMP (compressor preamp một núm: OPTO/FAST, OUTPUT, đường cong + GR), CHỐNG HÚ, TUNE, EQ (đồ thị có điểm kéo được), COMP (đường cong nén + GR), INSERT, DELAY, REVERB, MAIN, PRESET, DEBUG.
-- **MAIN**: limiter (luôn bật), MUTE (Space), PANIC (Esc), fader master và meter ra.
+- **MIC OFF**: MuzicBox **does not open the mic device** (macOS's orange mic indicator goes off, and
+  START does not need the microphone permission). App audio (taps), the sub and the main speakers keep
+  running. Channels whose source is the interface show `MIC OFF` and process nothing.
+- Switching while running restarts the engine (~1 s of silence), like a source change.
+- Check: with MIC OFF, the mic device's `DeviceIsRunningSomewhere` must be 0 (unless another app is
+  using the mic). This line is written to the log and the self-test.
+- **Caveat:** if the output device (or the sub or monitor device) has inputs of its own, for example a
+  USB interface used as the output, macOS may still open those inputs while an app tap is active, so
+  the mic indicator can light up. Core Audio has no way to exclude one device's inputs from an
+  aggregate, so the app shows a warning line in the UI and the log instead of hiding it.
 
-Thao tác với knob và fader: kéo lên/xuống, giữ ⌥ để chỉnh tinh, nhấp đúp để về giá trị mặc định. Fader MAIN không có giá trị mặc định nên nhấp đúp không làm loa to lên. Fader và mute (cả kênh lẫn master) không được lưu trong preset.
+## 8-channel mixer UI
 
-`LiveMic --snapshot DIR` render giao diện của mọi trang ra file PNG mà không cần mở cửa sổ.
+The window is laid out like a digital console: 8 channel strips, then FX return, MONITOR, SUB and
+MAIN. Click a strip to select it; the screen in the middle (HPF/GATE, PRE COMP, CHỐNG HÚ (feedback),
+TUNE, EQ, COMP… pages) edits the selected channel.
 
-## CH 2 · APP — âm thanh từ các app trên Mac
+- **Top bar:** START/STOP, MIC ON/OFF, status (MUTED / ON AIR), input/output/MONITOR/SUB devices,
+  latency, CPU, dropout count, preset (scene) picker.
+- **Source of each channel** (one interface at a time): off / a channel of the selected interface
+  (**mono** or a **stereo pair**) / **one app** (or **Tất cả app**, all apps). Changing a source while
+  running restarts the engine (~1.5 s). "All apps" leaves out MuzicBox itself and the apps other
+  channels already take on their own, so nothing is heard twice. Defaults: CH 1 = input 1 (mic),
+  CH 2 = the previously chosen app source.
+- **Each strip, in signal order:** GAIN and Ø (polarity) → HPF → GATE → PRE COMP (one-knob preamp
+  compressor) → feedback suppression (if assigned) → TUNE (if assigned) → 4-band EQ → COMP → pan (mono
+  source) or balance (stereo source) → MUTE / SOLO → fader → **MAIN / MON / SUB / FX** sends. Each
+  block's light button enables or bypasses it.
+- **EQ beside the fader:** each strip has an EQ on/off switch and LOW / L-MID / H-MID / HIGH gain
+  knobs in the space next to its fader. The column sizes itself to the window (band names when there
+  is room, knobs only when tight) and hides when too short. Click a band name to open the EQ page.
+- **Sends:** MAIN is an on/off post-fader assign. MON, SUB and FX are level knobs, each with a **PRE**
+  (pre-fader) switch. Defaults: MON = pre, SUB and FX = post.
+- **SOLO = PFL:** while any channel is soloed, the MON bus carries only the soloed channels (pre-fader,
+  post-comp) instead of the MON sends. MAIN is not affected.
+- **Pan law:** **mono** sources use constant power, **−3 dB** per side of MAIN at centre (the old
+  single-channel version played dual-mono at 0 dB, so the mic can be ~3 dB quieter at the same fader).
+  Stereo sources use balance: 0 dB at centre, the opposite side is attenuated when offset.
+- **Feedback suppression and TUNE:** each can be enabled on **at most 2 channels**; a third is refused
+  with an explanation. Every feedback-suppressed channel has its own detector.
+- **FX bus:** one bus shared by all 8 channels: **delay → reverb** (in series) and a return level.
+  Channels feed it through their FX send. With both delay and reverb off, the return is silent.
+- **MONITOR:** a separate output device (headphones / monitor speakers) with its own master, mute,
+  safety limiter and meter. Chosen in the top bar; without one the MON bus is unused.
+- **SUB:** taken from the **MAIN crossover** (see SUB below) or used as an **aux** bus fed by each
+  channel's SUB send.
+- **MAIN:** limiter (always on), MUTE (Space), PANIC (Esc), master fader and output meter.
 
-Trộn nhạc nền / video (Spotify, YouTube trên Chrome/Safari, Apple Music…) vào loa cùng micro, không cần driver ảo.
+Knobs and faders: drag up/down, hold ⌥ for fine control, double-click for the default value. The MAIN
+fader has no default, so a double-click never makes the speakers louder. Faders and mutes (channel,
+master) are not stored in presets.
 
-- Strip **CH 2 · APP** (trên Mac và trên web): chọn nguồn **Tắt / Tất cả app / một app** → TRIM, EQ 3 band (LO/MI/HI), MUTE, fader, meter.
-- Dùng Core Audio *process tap* (macOS 14.2+; chọn theo bundle ID trên macOS 26+, nên app tắt/mở lại vẫn được bắt). Tap nằm trong aggregate device riêng của MuzicBox: cùng một chu kỳ I/O và cùng clock với mic.
-- Khi MuzicBox đang lấy tiếng của app, tiếng gốc của app bị tắt (để không nghe 2 lần). Tắt CH 2 hoặc thoát MuzicBox → app phát bình thường lại.
-- Lần đầu macOS hỏi quyền **ghi âm thanh hệ thống** → Cho phép (System Settings → Privacy & Security → Screen & System Audio Recording).
-- CH 2 đi thẳng vào bus chính (không qua chống hú/tune/comp/delay/reverb của mic), sau đó chung limiter và MASTER.
-- Đổi nguồn khi đang chạy sẽ khởi động lại engine (~1,5 s mất tiếng).
-- Trình duyệt phát tiếng qua tiến trình phụ: Chrome = "Google Chrome" (helper), Safari = "Safari / WebKit".
+`LiveMic --snapshot DIR` renders every page of the UI to PNG files without opening a window.
 
-## EQ kiểu Yamaha (PEQ 4 band) — kênh mic và bus MAIN
+## Mac apps as sources (process taps)
 
-- **CH 1 (mic)** và **MAIN** đều dùng PEQ 4 band bố trí như EQ trên console số Yamaha (CL/QL/Rivage, TF): **LOW / LOW-MID / HIGH-MID / HIGH**, mặc định **125 Hz / 1 kHz / 4 kHz / 10 kHz**.
-- Tần số 20 Hz–20 kHz theo **bước 1/12 octave** (dãy số ưu tiên ISO R40: …, 100, 106, 112, 118, 125, 132, 140, …), gain **±18 dB** bước 0,1 dB, **Q 0.10–16**.
-- LOW: **SHELF / PEAK / HPF**; HIGH: **SHELF / PEAK / LPF**; LOW-MID và HIGH-MID: PEAK.
-- Kéo điểm trên đồ thị (ngang = tần số, dọc = gain) hoặc vặn núm FREQ/GAIN/Q. Có trên cả Mac và web.
-- **MAIN EQ** nằm trên tổng mix (mic + app), trước limiter — cấp cho cả loa chính và sub (giống sub lấy từ matrix sau EQ stereo bus). Là thiết lập hệ thống: không nằm trong preset, được nhớ giữa các lần mở app.
-- Preset cũ (EQ 3 band) tự chuyển sang 4 band khi nạp: low shelf → LOW, mid → LOW-MID (< 1,5 kHz) hoặc HIGH-MID, high shelf → HIGH; đáp tuyến giữ gần như nguyên.
+Mix background music or video (Spotify, YouTube in Chrome/Safari, Apple Music…) into the speakers
+together with the mic, without a virtual audio driver. Any channel can take an app as its source
+(CH 2 by default).
 
-## Mute đầu ra
+- Choose the source **off / all apps / one app** on the strip (Mac and web). App strips are stereo, so
+  they use balance instead of pan.
+- Uses Core Audio *process taps* (macOS 14.2+; on macOS 26+ apps are matched by bundle ID, so an app
+  that quits and relaunches is still captured). The taps join MuzicBox's private aggregate device:
+  same I/O cycle and same clock as the mic.
+- A tapped app's own output is muted for as long as MuzicBox holds the tap (so it isn't heard twice).
+  The tap is kept across engine restarts (source change, MIC ON/OFF, device change or loss, failed
+  start), so the app never bursts out of the default output during the gap. STOP, turning the channel
+  off or quitting MuzicBox gives the app its normal output back.
+- The aggregate does not use tap auto-start: MuzicBox starts the I/O itself, so the mixer (mic
+  included) runs whether or not a tapped app is playing.
+- macOS asks once for **system audio recording** permission → Allow (System Settings → Privacy &
+  Security → Screen & System Audio Recording).
+- App channels go through the same strip as every channel (EQ, comp, sends…).
+- Browsers play audio through helper processes: Chrome = "Google Chrome" (helper), Safari =
+  "Safari / WebKit".
 
-- **Khi mở app, tất cả đều MUTE**: MUTE ALL, CH 1, CH 2, MAIN OUT và SUB OUT. Bỏ mute từng cái sau khi đã đặt mức.
+## Yamaha-style EQ (4-band PEQ) — channels and the MAIN bus
 
-- **MUTE ALL** (Space): tắt tất cả (loa chính + sub). **PANIC** (Esc): như MUTE ALL, ngay lập tức.
-- **MAIN OUT**: chỉ tắt loa chính (sub vẫn chạy). **SUB OUT**: chỉ tắt sub (loa chính vẫn chạy). Đều có ramp 5–10 ms, không lách tách.
+- **Every channel (CH 1…8)** and **MAIN** use a 4-band PEQ laid out like the EQ of Yamaha digital
+  consoles (CL/QL/Rivage, TF): **LOW / LOW-MID / HIGH-MID / HIGH**, defaults
+  **125 Hz / 1 kHz / 4 kHz / 10 kHz**.
+- Frequency 20 Hz–20 kHz in **1/12-octave steps** (ISO R40 preferred numbers: …, 100, 106, 112, 118,
+  125, 132, 140, …), gain **±18 dB** in 0.1 dB steps, **Q 0.10–16**.
+- LOW: **SHELF / PEAK / HPF**; HIGH: **SHELF / PEAK / LPF**; LOW-MID and HIGH-MID: PEAK.
+- Drag the points on the graph (horizontal = frequency, vertical = gain) or turn the FREQ/GAIN/Q
+  knobs. Available on the Mac and the web.
+- The **MAIN EQ** sits on the sum of the channels, before the limiter, and feeds both the main speakers
+  and the sub (like a sub fed from a matrix after the stereo-bus EQ). It is a system setting: not part
+  of presets, remembered between launches.
+- Old presets (3-band EQ) are converted to 4 bands on load: low shelf → LOW, mid → LOW-MID (< 1.5 kHz)
+  or HIGH-MID, high shelf → HIGH; the response stays nearly the same.
 
-## SUB — ngõ ra loa sub riêng
+## Output mutes
 
-- Strip **SUB** (Mac và web): chọn **thiết bị ra cho sub** (bất kỳ thiết bị ra nào khác ngõ ra chính, ví dụ "USB Audio Device"), ON, Ø (đảo pha), MUTE, fader level + meter. Trang **SUB** có đồ thị đáp tuyến và đủ tham số.
-- Tín hiệu sub = mix chính **sau MASTER** (MUTE/PANIC tắt cả sub), cộng mono → **HPF subsonic** (15–60 Hz, 24 dB/oct) → **crossover LPF** (40–200 Hz, Linkwitz-Riley 24 dB/oct) → **EQ 2 band** (F/G/Q) → **pha** (0°/180°) → **delay** 0–20 ms (căn thời gian với loa chính) → level.
-- **HPF loa chính**: cắt bass loa chính ở cùng tần số crossover (LR 24 dB/oct — hai nửa cộng lại phẳng, cùng pha). Bật/tắt có crossfade, không lách tách.
-- Thiết bị sub được ghép vào aggregate riêng của MuzicBox (bù lệch clock), sau ngõ ra chính: ví dụ loa chính = kênh ra 1–2, sub = 3–4. Đổi thiết bị sub khi đang chạy sẽ khởi động lại engine (~1,5 s).
-- Thiết lập sub thuộc về hệ thống/địa điểm, **không nằm trong preset**; được nhớ giữa các lần mở app.
+- **At launch everything is MUTED:** MUTE ALL, all 8 channels, MAIN OUT and SUB OUT. Unmute each one
+  after setting its level.
+- **MUTE ALL** (Space): silences everything (main speakers + sub). **PANIC** (Esc): like MUTE ALL,
+  immediately.
+- **MAIN OUT:** mutes only the main speakers (the sub keeps playing). **SUB OUT:** mutes only the sub
+  (the main speakers keep playing). Both ramp over 5–10 ms, without clicks.
+- After every engine (re)start the output fades in over 200 ms.
 
-## Thanh menu macOS — mixer nhanh, thu nhỏ
+## SUB — a separate subwoofer output
 
-- Icon MuzicBox trên thanh menu (góc phải trên): 🔇 khi MUTE ALL, thanh trượt khi đang chạy. Bấm vào → panel **mixer nhanh**: START/STOP, CPU, fader + meter + mute của **CH 1, CH 2, SUB, MAIN (OUT)**, **MUTE ALL**, **PANIC**, chọn scene, **Mở mixer**, **Thoát**.
-- **Thu nhỏ**: nút ⬆︎ ở cuối thanh trên cùng của cửa sổ mixer (hoặc nút đóng đỏ) → cửa sổ và icon Dock ẩn đi, âm thanh **vẫn chạy**; điều khiển từ icon thanh menu (và từ web). Khi cửa sổ ẩn, giao diện không vẽ nên tốn ít CPU hơn.
-- Công tắc **Điều khiển web** trong panel: bật/tắt điều khiển từ điện thoại; khi bật hiện địa chỉ, PIN và số máy đang kết nối.
-- Tiết kiệm CPU: khi không có gì hiển thị meter (cửa sổ ẩn/bị che, panel đóng, không có điện thoại kết nối), meter chỉ đọc 2 lần/giây; mở panel/cửa sổ hoặc có điện thoại vào là về 30 lần/giây ngay. Âm thanh, chống hú, limiter không bị ảnh hưởng.
-- Mở lại: icon thanh menu → **Mở mixer**. Thoát hẳn: **Thoát** trong panel (hoặc ⌘Q khi cửa sổ mixer đang mở).
+- Sub modes: crossover from MAIN (below) or **aux** from the channels' SUB sends. The **SUB** strip
+  (Mac and web): choose the **sub output device** (any output device other than the main output, for
+  example "USB Audio Device"), ON, Ø (polarity), MUTE, level fader + meter. The **SUB** page has a
+  response graph and every parameter.
+- Sub signal = the main mix **after MASTER** (MUTE/PANIC silence the sub too), summed to mono →
+  **subsonic HPF** (15–60 Hz, 24 dB/oct) → **crossover LPF** (40–200 Hz, Linkwitz-Riley 24 dB/oct) →
+  **2-band EQ** (F/G/Q) → **polarity** (0°/180°) → **delay** 0–20 ms (time alignment with the mains)
+  → level.
+- **Main-speaker HPF:** cuts the mains' bass at the same crossover frequency (LR 24 dB/oct — the two
+  halves sum flat and in phase). Switching it crossfades, without clicks.
+- The sub device joins MuzicBox's private aggregate (drift-compensated) after the main output: for
+  example mains = outputs 1–2, sub = 3–4. Changing the sub device while running restarts the engine
+  (~1.5 s).
+- Sub settings belong to the system/venue, **not to presets**; they are remembered between launches.
 
-## Phím âm lượng của Mac → MAIN
+## macOS menu bar — quick mixer, minimize
 
-Công tắc **Phím âm lượng → MAIN** trong panel thanh menu (mặc định tắt mỗi lần mở app). Khi bật và engine đang chạy:
-- Tăng / giảm âm lượng (F12 / F11): MASTER ±2 dB; giữ ⌥⇧ để chỉnh ±0,5 dB. Không bao giờ vượt quá 0 dB, thấp nhất −60 dB.
-- Mute (F10): bật/tắt MAIN OUT.
-- Một khung nhỏ hiện mức MAIN ở giữa phía dưới màn hình. Âm lượng hệ thống macOS không đổi.
+- The MuzicBox icon in the menu bar (top right): 🔇 when MUTE ALL is on, sliders while running. Click
+  it for the **quick mixer** panel: START/STOP, CPU, fader + meter + mute for **the channels, SUB,
+  MAIN (OUT)**, **MUTE ALL**, **PANIC**, scene picker, open mixer, quit.
+- **Minimize:** the ⬆︎ button at the end of the mixer window's top bar (or the red close button) hides
+  the window and the Dock icon; audio **keeps running**, controlled from the menu-bar icon (and the
+  web). While the window is hidden the UI does not draw, so it uses less CPU.
+- The **Điều khiển web** (web remote) switch in the panel turns phone control on/off; when on it shows
+  the address, PIN and the number of connected devices.
+- CPU saving: when nothing shows meters (window hidden or covered, panel closed, no phone connected),
+  meters are read 2 times a second; opening the panel or window, or a phone connecting, brings them
+  back to 30 a second at once. Audio, feedback suppression and the limiter are not affected.
+- Reopen: menu-bar icon → open mixer. Quit: the quit button in the panel (or ⌘Q while the mixer window
+  is open).
 
-Khi công tắc tắt hoặc engine dừng, phím trả về cho macOS như bình thường.
-Cần quyền **Trợ năng** (Cài đặt hệ thống → Quyền riêng tư & Bảo mật → Trợ năng). App ký ad-hoc nên sau mỗi lần build lại có thể phải xoá MuzicBox khỏi danh sách đó rồi bật lại.
+## Mac volume keys → MAIN
 
-## Điều khiển từ xa qua trình duyệt (LAN)
+The **Phím âm lượng → MAIN** (volume keys → MAIN) switch in the menu-bar panel (off at every launch).
+While it is on and the engine is running:
 
-Điều khiển mixer từ điện thoại hoặc iPad bằng trình duyệt, không cần cài app.
+- Volume up / down (F12 / F11): MASTER ±2 dB; hold ⌥⇧ for ±0.5 dB. Never above 0 dB, never below
+  −60 dB.
+- Mute (F10): toggles MAIN OUT.
+- A small HUD shows the MAIN level near the bottom centre of the screen. The macOS system volume does
+  not change.
 
-1. Trên máy Mac: vào trang **SETUP**, mục **Điều khiển từ xa** → **Bật**. Ô này hiện địa chỉ (ví dụ `http://192.168.1.6:8080`), mã QR và **PIN** 4 số.
-2. Điện thoại vào **cùng mạng Wi-Fi** với máy Mac, quét QR (hoặc gõ địa chỉ), nhập PIN.
-3. Trên điện thoại có: START/STOP, MUTE, PANIC, MASTER, meter vào/ra, GAIN, fader kênh, MUTE kênh, send delay/reverb, bật/tắt và chỉnh từng khối (HPF, GATE, PRE COMP, CHỐNG HÚ + Ring out, TUNE, EQ, COMP, DELAY, REVERB), nạp preset.
+With the switch off or the engine stopped, the keys go back to macOS as usual. Requires the
+**Accessibility** permission (System Settings → Privacy & Security → Accessibility). The app is
+ad-hoc signed, so after a rebuild you may have to remove MuzicBox from that list and enable it again.
 
-- Mất Wi-Fi chỉ mất quyền điều khiển, âm thanh vẫn chạy như cũ. Trang tự kết nối lại.
-- PIN được nhớ giữa các lần mở app; bấm **Đổi PIN** để đá mọi máy đang kết nối ra. Nhập sai 10 lần trong 1 phút thì máy đó bị khoá 1 phút.
-- Lần đầu bật, macOS có thể hỏi cho phép kết nối đến → chọn **Cho phép**.
-- Ở sự kiện nên dùng router 5 GHz riêng cho hệ thống, không dùng chung Wi-Fi khách.
-- Kỹ thuật: server HTTP nhỏ trên Network.framework (cổng 8080, nếu bận thì 8088/8090/8181). Lệnh: `POST /api/cmd`; trạng thái và meter: Server-Sent Events `GET /api/events` (~15 lần/giây). Mọi giá trị từ xa bị giới hạn theo dải của giao diện (MASTER tối đa 0 dB).
+## Browser remote control (LAN)
 
-## Cấu trúc
+Control the mixer from a phone or iPad in a browser, with nothing to install.
+
+1. On the Mac: **SETUP** page, remote-control section → enable. It shows the address (for example
+   `http://192.168.1.6:8080`), a QR code and a 4-digit **PIN**.
+2. Put the phone on the **same Wi-Fi network** as the Mac, scan the QR code (or type the address),
+   enter the PIN.
+3. The phone gets: START/STOP, MUTE, PANIC, MASTER, input/output meters, MIC ON/OFF, the 8 channels
+   (source, GAIN, fader, MUTE, SOLO, sends, pan/balance), the FX bus, MONITOR, every block's on/off and
+   parameters (HPF, GATE, PRE COMP, feedback suppression + Ring out, TUNE, EQ, COMP, DELAY, REVERB),
+   preset loading.
+
+- Losing Wi-Fi only loses control; the audio keeps running. The page reconnects by itself.
+- The PIN is remembered between launches; changing it disconnects every connected device. 10 wrong
+  PINs within a minute lock that device out for a minute.
+- The first time, macOS may ask to allow incoming connections → **Allow**.
+- At events, use a dedicated 5 GHz router for the system rather than shared guest Wi-Fi.
+- Technical: a small HTTP server on Network.framework (port 8080, or 8088/8090/8181 if taken).
+  Commands: `POST /api/cmd`; state and meters: Server-Sent Events `GET /api/events` (~15 per second).
+  Every remote value is clamped to the UI's range (MASTER at most 0 dB).
+
+## Layout
 
 ```
 Package.swift
 Sources/
-  LiveMicCore/            # phần lõi, không có UI
-    DeviceManager/        # liệt kê thiết bị Core Audio, theo dõi cắm/rút
-    Permissions/          # quyền micro (TCC)
-    AudioEngineManager/   # AudioEngineManager, AggregateDevice, HardwareIO (AUHAL)
-    DSP/                  # AUv3 in-process bọc kernel C + EffectsChain (các AU của Apple)
-    Presets/              # ChainSettings (Codable, đọc JSON dễ dãi), PresetStore
-    FeedbackSuppressor/   # FeedbackDetector (FFT vDSP), NotchBank (logic notch), FeedbackSuppressor (thread)
-  CLiveMicDSP/            # code chạy trên audio thread: C/ObjC, không cấp phát, không khoá
-    stages.c              # input gain/meter, master/mute/clamp/meter
-    clean.c               # high-pass 24 dB/oct + noise gate
-    compressor.c          # compressor feed-forward, không có look-ahead
-    feedback.c            # 12 notch biquad + ring buffer lấy mẫu cho bộ phát hiện
-    autotune.c            # YIN + bộ dịch cao độ delay-line đồng bộ chu kỳ
+  LiveMicCore/            # core, no UI
+    DeviceManager/        # Core Audio device list, hot-plug tracking
+    Permissions/          # microphone permission (TCC)
+    AudioEngineManager/   # AudioEngineManager, AggregateDevice, HardwareIO (AUHAL), ProcessTap
+    DSP/                  # in-process AUv3 wrapping the C kernels + EffectsChain (Apple AUs)
+    Presets/              # MixerSettings (scene, Codable, lenient JSON), ChainSettings (old preset format, conversion only), PresetStore
+    FeedbackSuppressor/   # FeedbackDetector (vDSP FFT), NotchBank (notch logic), FeedbackSuppressor (thread)
+    MediaKeys/            # Mac volume-key decoding and master stepping
+    Remote/               # HTTP server, remote protocol
+  CLiveMicDSP/            # audio-thread code: C/ObjC, no allocation, no locks
+    mixer.c, peq.c        # 8-strip mixer + MAIN/MON/SUB/FX buses, 4-band PEQ
+    stages.c              # input gain/meter, master/mute/clamp/meter, sub stage
+    clean.c               # 24 dB/oct high-pass + noise gate + preamp comp
+    compressor.c          # feed-forward compressor, no look-ahead
+    feedback.c            # 12 biquad notches + sample ring buffer for the detector
+    autotune.c            # YIN + pitch-synchronous delay-line pitch shifter
     io.m                  # AUHAL render callback → AVAudioEngine manual rendering
-  LiveMic/                # app SwiftUI
-    LiveMicMain.swift     # entry point (+ cờ --list-devices)
-    UI/
+  LiveMic/                # SwiftUI app
+    LiveMicMain.swift     # entry point (+ --list-devices, --snapshot, --selftest)
+    UI/, Remote/
 Support/
-  Info.plist              # có NSMicrophoneUsageDescription
+  Info.plist              # NSMicrophoneUsageDescription, NSAudioCaptureUsageDescription
   LiveMic.entitlements    # com.apple.security.device.audio-input
+  installer/preinstall    # quits a running MuzicBox before the package installs
 scripts/
-  build-app.sh            # đóng gói .app và ký ad-hoc
-  make-installer.sh       # bộ cài .pkg → /Applications
+  build-app.sh            # builds the .app and ad-hoc signs it
+  make-installer.sh       # .pkg installer → /Applications
   test.sh
 Tests/LiveMicCoreTests/
 ```
 
-## Ghi chú kỹ thuật
+## Technical notes
 
 ### Autotune
 
-Khối 4 trong chuỗi, nằm sau chống hú và trước EQ. Mặc định tắt và không có trong preset có sẵn. Bật nó bằng ô đèn TUNE trên channel strip, chỉnh ở trang TUNE.
+Sits in the strip after feedback suppression and before the EQ (at most 2 channels). Off by default
+and not part of the built-in presets. Enable it with the TUNE light on the channel strip (selected
+channel) and adjust it on the TUNE page.
 
-- **Dò cao độ:** YIN trên tín hiệu đã giảm mẫu 2× (24 kHz), cửa sổ 21 ms, đo lại mỗi khoảng 5 ms, dải 70–1000 Hz. Tín hiệu nhỏ hơn khoảng −50 dBFS hoặc không có chu kỳ rõ thì app coi là không có cao độ, và trả hệ số chỉnh về 0.
-- **Chọn nốt đích:** nốt gần nhất trong **giọng (key) + thang âm**: chromatic, trưởng, thứ, ngũ cung trưởng, ngũ cung thứ. Có độ trễ chuyển nốt 0,15 cung (hysteresis) để nốt hát lơ lửng không bị nhảy qua lại. Mỗi lần chỉnh tối đa ±3 cung.
-- **Tốc độ chỉnh:** 0 ms là hiệu ứng "robot". 20–80 ms sửa rõ nhưng vẫn tự nhiên. 150 ms trở lên thì rất nhẹ. **Độ mạnh** 0–100 % là tỷ lệ phần chỉnh được áp dụng.
-- **Mix (dry/wet):** 100 % là chỉ nghe giọng đã chỉnh (mặc định). Vặn thấp hơn thì app trộn thêm giọng gốc. Giọng gốc được đọc từ cùng delay line và bám theo đầu đọc của bộ chỉnh, nên khi hát đúng nốt hai giọng trùng khít, không bị lọc răng lược (comb filter). Mức ở giữa nghe như giọng đôi (double). Mix 0 vẫn có độ trễ khoảng 3–5 ms của bộ chỉnh khi TUNE đang bật.
-- **Dịch cao độ:** delay line với đầu đọc chạy nhanh hoặc chậm theo tỷ lệ cao độ. Khi đầu đọc trôi quá xa, nó nhảy đúng một số nguyên chu kỳ của giọng, có crossfade, nên không lệch pha và không có tiếng click. Độ trễ thêm trung bình **khoảng 3–5 ms**. Bộ dịch cao độ dùng phase vocoder (như AVAudioUnitTimePitch) trễ 40 ms trở lên, không dùng được để hát trực tiếp.
-- Khi bật autotune, độ trễ cả vòng khoảng **15,5 ms** ở buffer 128. Muốn thấp hơn thì dùng buffer 64, khoảng 12,8 ms.
-- Chỉ dùng cho **giọng đơn** (một nốt tại một thời điểm), không dùng cho hợp âm hoặc nhạc nền.
-- **Hard tune (rap):** nhận cao độ dễ hơn (YIN dip 0,25, aperiodicity tới 0,45, mức tối thiểu −60 dBFS). App giữ nguyên phần chỉnh khoảng 80 ms qua phụ âm và hơi thở, ép tốc độ chỉnh = 0, và chống nhảy quãng tám (×2, ×½ so với cao độ vừa nghe trong vòng 100 ms). Nên dùng chung với **Ngũ cung thứ** theo giọng của beat. Chế độ này có thể chỉnh cả hơi thở hoặc tiếng ồn, nên mặc định tắt.
-- Độ trễ của autotune tăng khi giọng trầm: app nhảy theo đúng một chu kỳ giọng, giọng 100 Hz có chu kỳ 10 ms. Giọng nam rap khoảng 100–150 Hz thêm khoảng 5–7 ms.
-- Unit test (`AutotuneTests.swift`): YIN nhận đúng 150/220/440 Hz trong ±5 cent; nốt hát lệch ±35–40 cent được kéo về đúng nốt trong ±8 cent; thang C trưởng không cho ra C♯; độ mạnh 0 hoặc tắt thì không đổi cao độ và không thêm trễ; mix 100 % cho kết quả giống hệt từng mẫu; mix 0 giữ nguyên cao độ gốc và trễ khớp với đầu đọc của bộ chỉnh; mix 50 % khi đã hát đúng nốt không bị lọc răng lược (RMS ≥ 95 %); đổi mix liên tục không gây click; trễ < 6 ms; không có tiếng click.
+- **Pitch detection:** YIN on the 2× decimated signal (24 kHz), 70–1000 Hz. The difference window is
+  aligned to the newest samples, so the measured pitch is that of the audio being shifted now (an
+  older-aligned window measured audio ~23 ms old, which let vibrato and glides leak through).
+  Normal mode: 21 ms window, a new estimate every ~5 ms. Signals below about −50 dBFS or without a
+  clear period count as unvoiced, and the correction returns to 0.
+- **Target note:** the nearest note of the **key + scale**: chromatic, major, minor, major pentatonic,
+  minor pentatonic. A 0.15-semitone hysteresis keeps a note sung between two steps from flipping back
+  and forth. At most ±3 semitones of correction.
+- **Retune speed:** 20–80 ms corrects clearly but naturally; 150 ms or more is very light. **Amount**
+  0–100 % is the share of the correction applied.
+- **Mix (dry/wet):** 100 % = only the corrected voice (default). Lower values add the original voice.
+  The dry voice is read from the same delay line and follows the shifter's read head, so when the
+  singer is in tune the two are identical and there is no comb filtering. Middle values sound like a
+  double. Mix 0 still carries the shifter's ~3–5 ms delay while TUNE is on.
+- **Pitch shifting:** a delay line whose read head runs faster or slower by the pitch ratio. When the
+  head drifts too far it jumps by a whole number of voice periods with a crossfade, so there is no
+  phase jump and no click. Added delay is **about 3–5 ms** on average. A phase vocoder (like
+  AVAudioUnitTimePitch) adds 40 ms or more and is unusable for live singing.
+- With autotune on, the round trip is about **15.5 ms** at buffer 128 (about 12.8 ms at buffer 64).
+- For **monophonic voice** only (one note at a time), not chords or backing tracks.
+- **Hard tune (rap/robot):** accepts rougher voicing (YIN dip 0.25, aperiodicity up to 0.45, level down
+  to −60 dBFS), uses a half-length window (~10.7 ms) with a new estimate every ~2.7 ms, keeps the last
+  correction for ~80 ms through consonants and breaths, and folds octave jumps (×2, ×½ of a pitch heard
+  in the last ~100 ms) back. The estimate is de-jittered by an alpha-beta tracker (follows vibrato and
+  glides without lag; a jump of more than 0.6 semitone is taken at once, so note steps stay instant),
+  and the correction glides over 1 ms instead of stepping at every estimate — together these remove
+  the harsh buzz an instant correction made on breathy voices. Pairs well with the minor pentatonic in
+  the key of the beat. It can also tune breath or noise, so it is off by default.
+- Autotune's delay grows for low voices because it jumps by whole voice periods (100 Hz = 10 ms
+  period). A male rap voice around 100–150 Hz adds about 5–7 ms.
+- Known limitation: with the speakers leaking into the mic, autotune also processes feedback and can
+  turn it into a buzz after a while. Planned: skip pitches the feedback suppressor flags, and only
+  correct while a real voice is present.
+- Unit tests: `AutotuneTests.swift` (YIN accuracy, snapping, scales, amount/off, mix behaviour, latency,
+  clicks) and `TuneStripTests.swift` (through a mixer strip at 128-frame blocks: notes at 87–330 Hz with
+  vibrato are pulled to the semitone; hard tune flattens vibrato to < 40 % of the input; normal mode
+  keeps the vibrato; breathy-voice wobble stays < 5 ¢ per block in hard mode; noise alone is never
+  taken for a pitch).
 
-### Chống hú (Phase 3)
-
-```
-audio thread:  HPF/Gate/Preamp comp → [FeedbackStage: 12 notch biquad] → EQ → …
-                              │ ghi tín hiệu vào (sau HPF) vào ring buffer lock-free
-detector thread (5 ms/lần):   ▼
-               FFT 4096, hop 512, Hann (vDSP) → tìm đỉnh → theo dõi theo thời gian
-               → NotchBank quyết định → ghi độ sâu notch (atomic) → audio thread ramp 3 dB/30 ms
-```
-
-Một đỉnh chỉ bị coi là hú khi thoả **tất cả** điều kiện sau. Mỗi ngưỡng đều chỉnh được ở trang CHỐNG HÚ.
-1. Cao hơn trung bình phổ xung quanh (±4…40 bin) ≥ **PAPR** (mặc định 15 dB).
-2. Tồn tại liên tục ≥ **300 ms**.
-3. Tần số dao động ≤ **4 Hz** trong khoảng đó. Tần số được tính chính xác dưới 1 bin bằng nội suy parabol. Giọng có vibrato ±5 Hz dao động khoảng 10 Hz nên không bị cắt.
-4. **Không nằm trong chuỗi hài.** App tìm đỉnh rõ ở 2×, 3×, ½, ⅓ tần số, sai lệch ≤ 1,5 % và không nhỏ hơn quá 20 dB. Giọng hát luôn có hài, tiếng hú thường chỉ có một tần số.
-5. Biên độ đang **tăng hoặc giữ** (không đang tắt dần).
-
-Notch:
-- Tối đa 12 notch, Q 30. Mỗi lần phát hiện cắt sâu thêm **−3 dB**, tối đa **−18 dB**. Hai lần cắt cùng một tần số cách nhau ít nhất khoảng 85 ms.
-- **Notch động** (màu cam) tự nhả +3 dB mỗi 2 s, sau 15 s không còn hú.
-- **Notch cố định** (màu tím) do Ring out tạo ra. Notch này không tự nhả và được lưu trong preset (`notches`).
-- **Ring out / Learn:** bấm nút, tăng Master từ từ. Mỗi lần hú, app đặt một notch cố định. Bấm DỪNG HỌC, rồi lưu preset.
-- Ring out chỉ được tạo tối đa **8 notch cố định** (chỉnh được 0–10). Các slot còn lại luôn để dành cho notch động khi đang dùng. Nếu preset cũ có nhiều hơn số này, app giữ lại các notch sâu nhất.
-- **Cảnh báo notch dồn cụm:** từ 3 notch trở lên trong 1 octave, với độ sâu trung bình ≤ −9 dB, nghĩa là cả dải đó đang có loop gain > 1. Lúc này notch hẹp chỉ đuổi theo tiếng hú từ tần số này sang tần số bên cạnh. Nút "Cắt EQ tại …" dùng band Mid của EQ để cắt rộng −3 dB; bấm lại để cắt thêm. Sau đó bấm Reset tất cả và Ring out lại.
-
-Unit test dùng tín hiệu tổng hợp (`Tests/LiveMicCoreTests/FeedbackTests.swift`):
-- sine tăng dần ở 315 Hz / 1,23 kHz / 4,2 kHz → phải có notch trong phạm vi ±3 Hz;
-- giọng giả (8 hài, vibrato ±5 Hz) ở 110/220/330 Hz trong 2 s → không có notch;
-- nốt hát đứng yên, không vibrato → không có notch (nhờ kiểm tra chuỗi hài);
-- tiếng ồn trắng 3 s → không có notch;
-- **vòng lặp kín**: mô phỏng một phòng hú ở 2 kHz (trễ 5 ms, loop gain > 1). App phải đặt notch gần 2 kHz và dập được tiếng hú.
-
-### Chuỗi hiệu ứng (Phase 2)
+### Feedback suppression (phase 3)
 
 ```
-InputStage → HPF+Gate+Preamp comp (C) → Chống hú (C, 12 notch) → Autotune (C) → EQ (AVAudioUnitEQ) → Compressor
-→ [Plugin AU: Phase 4] → Delay (AVAudioUnitDelay) → Reverb (AVAudioUnitReverb)
-→ Limiter (AU PeakLimiter, luôn bật) → OutputStage (master, mute)
+audio thread:  HPF/Gate/Preamp comp → [FeedbackStage: 12 biquad notches] → EQ → …
+                              │ writes the (post-HPF) input into a lock-free ring buffer
+detector thread (every 5 ms): ▼
+               FFT 4096, hop 512, Hann (vDSP) → peak picking → tracking over time
+               → NotchBank decides → writes notch depths (atomic) → audio thread ramps 3 dB/30 ms
 ```
 
-- **Compressor:** mặc định dùng compressor tự viết bằng C. Nó không có look-ahead nên không thêm độ trễ, có soft knee, và có ratio dễ hiểu. Đổi sang **Apple DynamicsProcessor** (đúng theo SPEC) bằng ô "Loại". Lưu ý DynamicsProcessor tự báo **5,33 ms look-ahead**: với nó, độ trễ cả vòng lên khoảng 17 ms, vượt mục tiêu 15 ms.
-- **Limiter:** PeakLimiter chặn ở 0 dBFS. Thời gian attack chính là look-ahead của nó, mặc định 1 ms. Master volume nằm *sau* limiter, nên chỉ làm tín hiệu nhỏ đi, không làm to lên.
-- **Độ trễ DSP** (look-ahead của các khối đang bật) được cộng vào con số "Độ trễ ước tính". Với preset có sẵn ở buffer 128: khoảng 12,1 ms.
-- **Bypass:** khối Apple dùng `bypass` của AU. Khối C dùng cờ atomic (compressor crossfade 10 ms, gate fade 5 ms). Thông số được đẩy sang audio thread qua API tham số của AU hoặc qua atomic, không có lock.
+A peak counts as feedback only when it meets **all** of these conditions. Every threshold is
+adjustable on the feedback page.
+1. It stands above the surrounding spectrum average (±4…40 bins) by ≥ **PAPR** (default 15 dB).
+2. It persists for ≥ **300 ms**.
+3. Its frequency moves ≤ **4 Hz** over that time. The frequency is resolved below one bin by parabolic
+   interpolation. A voice with ±5 Hz vibrato moves about 10 Hz, so it is not cut.
+4. **It is not part of a harmonic series.** The app looks for clear peaks at 2×, 3×, ½, ⅓ of the
+   frequency, within 1.5 % and no more than 20 dB weaker. A voice always has harmonics; feedback usually
+   has a single frequency.
+5. Its level is **rising or holding** (not decaying).
 
-### Đường âm thanh (Phase 1)
+Notches:
+- Up to 12 notches, Q 30. Each detection cuts **−3 dB** deeper, down to **−18 dB**. Two cuts at the same
+  frequency are at least ~85 ms apart.
+- **Live notches** (orange) release +3 dB every 2 s after 15 s without feedback.
+- **Fixed notches** (purple) come from Ring out. They never release and are saved in the preset
+  (`notches`).
+- **Ring out / Learn:** press the button and raise the master slowly. Each time it rings, the app
+  places a fixed notch. Stop learning, then save the preset.
+- Ring out creates at most **8 fixed notches** (adjustable 0–10). The remaining slots are always kept
+  for live notches during use. If an old preset has more, the deepest ones are kept.
+- **Clustered-notch warning:** 3 or more notches within one octave with an average depth ≤ −9 dB mean
+  that whole band has loop gain > 1, and narrow notches only chase the feedback from one frequency to
+  the next. The "cut EQ at …" button uses an EQ mid band for a broad −3 dB cut; press again to cut
+  more. Then reset all notches and ring out again.
+
+Unit tests with synthetic signals (`Tests/LiveMicCoreTests/FeedbackTests.swift`):
+- rising sines at 315 Hz / 1.23 kHz / 4.2 kHz → a notch within ±3 Hz;
+- a fake voice (8 harmonics, ±5 Hz vibrato) at 110/220/330 Hz for 2 s → no notch;
+- a steady sung note without vibrato → no notch (thanks to the harmonic check);
+- 3 s of white noise → no notch;
+- **closed loop:** a simulated room ringing at 2 kHz (5 ms delay, loop gain > 1). The app must place a
+  notch near 2 kHz and stop the ringing.
+
+### Effects chain (one strip)
 
 ```
-DGM20 ─┐                                         ┌─> External Headphones (MR4)
-       ├─ Aggregate riêng tư (clock = loa, drift ─┤
-loa ───┘   compensation cho mic)                 │
-               │                                 │
-          AUHAL (in + out, 1 chu kỳ IO)  ────────┘
+Each strip (C): source → trim/Ø → HPF+Gate+Preamp comp → feedback (if assigned) → Autotune (if assigned) → 4-band EQ → Compressor → pan/balance → fader/mute → sends
+MAIN bus: sum of the strips + FX return → MAIN EQ → Limiter (AU PeakLimiter, always on) → OutputStage (master, mute)
+FX bus:   FX sends → Delay (AVAudioUnitDelay) → Reverb (AVAudioUnitReverb) → return
+```
+
+- **Compressor:** a C compressor with no look-ahead (no added latency), soft knee and a plain ratio.
+  The Apple DynamicsProcessor option was dropped (5.33 ms look-ahead); old presets that used it are
+  converted to the C compressor.
+- **Limiter:** PeakLimiter at 0 dBFS. Its attack time is its look-ahead, 1 ms by default. The master
+  volume sits *after* the limiter, so it can only make the signal quieter.
+- **DSP latency** (look-ahead of the active blocks) is added to the estimated latency. With the
+  built-in presets at buffer 128: about 12.1 ms.
+- **Bypass:** Apple blocks use the AU's `bypass`. C blocks use atomic flags (compressor 10 ms
+  crossfade, gate 5 ms fade). Parameters reach the audio thread through the AU parameter API or
+  atomics, never a lock.
+
+### Audio path (phase 1)
+
+```
+DGM20 ────┐                                          ┌─> External Headphones (MR4)
+          ├─ private aggregate (clock = speakers, ───┤
+speakers ─┘   drift compensation for the mic)        │
+               │                                     │
+          AUHAL (in + out, one IO cycle)  ───────────┘
                │ render callback (C/ObjC)
                ▼
-   AVAudioEngine (manual rendering, realtime)
-   inputNode → InputStage (chọn kênh, gain, meter)
-             → OutputStage (master, mute, clamp, meter) → mainMixer
+   C mixer (8 strips, buses) → AVAudioEngine (manual rendering, realtime)
+   → FX, MAIN EQ, limiter → OutputStage (master, mute, clamp, meter)
 ```
 
-- **Vì sao không dùng thẳng input/output node của AVAudioEngine:** trên macOS, khi tạo `engine.inputNode`, engine tự dựng một aggregate từ thiết bị *mặc định của hệ thống* (`CADefaultDeviceAggregate`). Nếu đổi thiết bị sau đó, input node bị kẹt ở format 0 kênh (đã kiểm tra trên máy này). Vì vậy app tự điều khiển một AUHAL trên aggregate của mình, và chạy AVAudioEngine ở chế độ manual rendering bên trong callback. Mic → xử lý → loa nằm trong cùng một chu kỳ IO, không thêm độ trễ.
-- **Lệch đồng hồ:** mic và loa có hai đồng hồ riêng. Aggregate lấy loa làm clock chính và bật drift compensation cho mic (Core Audio resample nhẹ). App xoá aggregate khi STOP hoặc thoát. Nếu app crash, macOS tự xoá aggregate riêng tư.
-- **Độ trễ ước tính** = 2 × buffer + latency phần cứng của mic + của loa (gồm device latency, safety offset, stream latency). Con số này chưa tính độ trễ nhỏ của bộ resampler drift compensation.
-- **Mất thiết bị khi đang chạy:** app dừng và MUTE, không tự chuyển sang thiết bị khác, để tránh hú qua loa khác. Nếu thiết bị đổi sample rate hoặc cấu hình kênh, app tự khởi động lại. Nếu đổi quá 5 lần trong 10 s thì app dừng.
+- **Why not AVAudioEngine's own input/output nodes:** on macOS, creating `engine.inputNode` makes the
+  engine build an aggregate from the *system default* devices (`CADefaultDeviceAggregate`). After a
+  device change, the input node is stuck with a 0-channel format (verified on this machine). So the app
+  drives its own AUHAL on its own aggregate and runs AVAudioEngine in manual-rendering mode inside the
+  callback. Mic → processing → speakers stay in one IO cycle, with no added latency.
+- **Clock drift:** the mic and the speakers have separate clocks. The aggregate uses the speakers as
+  the main clock and enables drift compensation for the mic (Core Audio resamples it slightly). The
+  app destroys the aggregate on STOP or quit; if the app crashes, macOS removes the private aggregate.
+- **Estimated latency** = 2 × buffer + the mic's and the speakers' hardware latency (device latency,
+  safety offset, stream latency). It does not include the small delay of the drift-compensation
+  resampler.
+- **Device lost while running:** the app stops and MUTES rather than switching to another device, to
+  avoid feedback through different speakers. If a device changes sample rate or channel layout, the app
+  restarts by itself; more than 5 changes within 10 s stops it.
 - **Debug overlay:**
-  - *Dropout*: timeline của HAL bị nhảy, tức âm thanh bị mất hoặc lặp.
-  - *HAL overload*: Core Audio báo trễ deadline.
-  - *Quá hạn render*: chuỗi xử lý mất nhiều thời gian hơn 1 buffer.
-  - *CPU chain*: phần trăm thời gian của 1 buffer mà callback dùng.
+  - *Dropout*: the HAL timeline jumped, i.e. audio was lost or repeated.
+  - *HAL overload*: Core Audio reported a missed deadline.
+  - *Render over budget*: the processing chain took longer than one buffer.
+  - *CPU chain*: the share of one buffer period the callback used.
 
-- App **không bật sandbox**. Các phase sau cần tạo aggregate device riêng và nạp plugin AU bên thứ ba, sandbox sẽ cản trở việc đó.
-- Máy build chỉ có Command Line Tools. Trong SDK này, `@State` của SwiftUI là macro, mà plugin của macro đó chỉ có trong Xcode. Vì vậy UI **không dùng `@State`**. State nằm trong các class `@Observable` (`AppModel`, `DeviceManager`).
+- The app is **not sandboxed**. It creates private aggregate devices and process taps, and later phases
+  load third-party AU plugins; the sandbox would get in the way.
+- The build machine has only the Command Line Tools. In this SDK SwiftUI's `@State` is a macro whose
+  plugin ships only with Xcode, so the UI **does not use `@State`**. State lives in `@Observable`
+  classes (`AppModel`, `DeviceManager`).

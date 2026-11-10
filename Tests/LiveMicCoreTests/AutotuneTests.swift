@@ -207,6 +207,20 @@ import Testing
         #expect(maxStep < 0.1, "max sample step \(maxStep)")
     }
 
+    @Test(arguments: [false, true]) func longRunningOutputMatchesFreshStart(hard: Bool) {
+        // The write counter keeps counting for as long as the app runs (tune on or off). Reading the line
+        // must not depend on its magnitude: a float position loses the fractional read offset after a few
+        // minutes (2^23 samples ≈ 175 s at 48 kHz), which turned the smooth tap into a stepping, buzzing one.
+        let fresh = Rig(mask: Self.chromatic, retuneMs: 0, hard: hard)
+        let aged = Rig(mask: Self.chromatic, retuneMs: 0, hard: hard)
+        aged.s.pointee.w = 1 << 27   // ≈ 47 minutes at 48 kHz
+        let a = fresh.run(hz: Self.midiHz(57 - 0.45), seconds: 1.5, vibrato: 2)
+        let b = aged.run(hz: Self.midiHz(57 - 0.45), seconds: 1.5, vibrato: 2)
+        var maxDiff: Float = 0
+        for i in 0..<a.count { maxDiff = max(maxDiff, abs(a[i] - b[i])) }
+        #expect(maxDiff < 1e-4, "max difference after a long run: \(maxDiff)")
+    }
+
     // MARK: Mix (dry/wet)
 
     @Test func mixOneIsSampleIdenticalToDefault() {

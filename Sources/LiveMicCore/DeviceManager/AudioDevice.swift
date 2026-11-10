@@ -125,3 +125,11 @@ extension AudioDevice {
         )
     }
 }
+
+extension AudioDevice {
+    /// kAudioDevicePropertyDeviceIsRunningSomewhere: the device does IO for some process (any direction).
+    /// Used to verify MIC OFF (the mic device must not be running). nil = unreadable.
+    public static func isRunningSomewhere(_ id: AudioDeviceID) -> Bool? {
+        CA.isRunningSomewhere(id)
+    }
+}

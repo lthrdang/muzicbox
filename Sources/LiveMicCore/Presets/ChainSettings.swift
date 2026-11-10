@@ -264,6 +264,9 @@ public enum TuneScale: String, Codable, CaseIterable, Identifiable, Sendable {
 /// Sub-out tuning. Belongs to the venue/system (not to a voice preset), so it is stored on its own.
 public struct SubOutSettings: Codable, Equatable, Sendable {
     public var enabled = false
+    /// What feeds the sub: the crossover from MAIN (default, the original behaviour) or the mixer's SUB
+    /// aux bus (each channel's SUB send; the mains then stay full range).
+    public var source: SubSource = .crossover
     /// Crossover: the sub gets everything below, the mains (optionally) everything above. 40…200 Hz.
     public var crossoverHz: Float = 90
     /// High-pass the main pair at the crossover (Linkwitz-Riley 24 dB/oct).
@@ -284,6 +287,11 @@ public struct SubOutSettings: Codable, Equatable, Sendable {
         public var frequency: Float          // 20…200 Hz
         public var gainDb: Float             // −12…+12
         public var q: Float                  // 0.5…8
+    }
+
+    public enum SubSource: String, Codable, CaseIterable, Sendable {
+        case crossover, aux
+        public var label: String { self == .crossover ? "Crossover từ MAIN" : "Aux (SUB send)" }
     }
 
     public init() {}

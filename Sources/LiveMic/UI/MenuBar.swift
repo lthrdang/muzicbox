@@ -11,7 +11,7 @@ struct MenuBarIcon: View {
     }
 }
 
-/// Quick mixer in the menu bar: transport, the four faders with meters and mutes, panic.
+/// Quick mixer in the menu bar: transport, MIC/MUTE/PANIC, MAIN and a mini row per channel with a source.
 struct QuickMixerView: View {
     @Environment(AppModel.self) private var model
     @Environment(AudioEngineManager.self) private var engine
@@ -44,26 +44,42 @@ struct QuickMixerView: View {
                 .buttonStyle(.plain).focusable(false)
             }
 
-            // Strips
-            HStack(alignment: .top, spacing: 8) {
-                strip("CH 1", "MIC", Console.input, value: $engine.channelFaderDb, taper: .channel, def: 0,
-                      meter: { engine.live.input }, muted: engine.channelMuted) { engine.channelMuted.toggle() }
-                strip("CH 2", engine.appSource.label, Console.app, value: $engine.appFaderDb, taper: .channel, def: 0,
-                      meter: { engine.live.app }, muted: engine.appMuted) { engine.appMuted.toggle() }
-                    .opacity(engine.appSource == .off ? 0.5 : 1)
-                strip("SUB", devices.selectedSubOutput?.name ?? "—", Console.sub, value: $engine.sub.levelDb, taper: .channel, def: 0,
-                      meter: { engine.live.sub }, muted: engine.sub.muted) { engine.sub.muted.toggle() }
-                    .opacity(engine.sub.enabled && engine.subActive ? 1 : 0.5)
-                strip("MAIN", "OUT", Console.main, value: $engine.masterVolumeDb, taper: .master, def: nil,
-                      meter: { engine.live.output }, muted: engine.mainOutMuted, muteTitle: "OUT") { engine.mainOutMuted.toggle() }
-            }
-            .frame(height: 250)
-
+            // MIC / MUTE ALL / PANIC
             HStack(spacing: 6) {
-                LitButton(title: engine.isMuted ? "MUTED ALL" : "MUTE ALL", lit: engine.isMuted, color: .red, height: 30) {
+                MicSwitch(height: 28)
+                LitButton(title: engine.isMuted ? "MUTED ALL" : "MUTE ALL", lit: engine.isMuted, color: .red, height: 28) {
                     engine.toggleMute()
                 }
-                LitButton(title: "PANIC", lit: false, color: .red, height: 30) { engine.panicMute() }
+                LitButton(title: "PANIC", lit: false, color: .red, height: 28) { engine.panicMute() }
+            }
+
+            // MAIN master + one mini row per channel that has a source (+ SUB / MON when a device is set)
+            VStack(spacing: 4) {
+                MiniRow(title: "MAIN", color: Console.main, value: $engine.masterVolumeDb, taper: .master,
+                        meter: { engine.live.output }, muted: engine.mainOutMuted, muteTitle: "OUT") { engine.mainOutMuted.toggle() }
+                let active = engine.channelRouting.indices.filter { !engine.channelRouting[$0].source.isOff }
+                if active.isEmpty {
+                    Text("Chưa kênh nào có nguồn — mở mixer để chọn.").font(.system(size: 10)).foregroundStyle(Console.label)
+                }
+                ForEach(active, id: \.self) { i in
+                    let src = engine.channelRouting[i].source
+                    MiniRow(title: "\(i + 1) \(engine.mixer.channels[i].name)", color: StripStyle.color(src),
+                            value: $engine.channelRouting[i].faderDb, taper: .channel,
+                            meter: { engine.live.channels[i].output }, muted: engine.channelRouting[i].muted) {
+                        engine.channelRouting[i].muted.toggle()
+                    }
+                    .opacity(src.usesInterface && !engine.micEnabled ? 0.5 : 1)
+                }
+                if devices.selectedSubOutputUID != nil {
+                    MiniRow(title: "SUB", color: Console.sub, value: $engine.sub.levelDb, taper: .channel,
+                            meter: { engine.live.sub }, muted: engine.sub.muted) { engine.sub.muted.toggle() }
+                        .opacity(engine.sub.enabled && engine.subActive ? 1 : 0.5)
+                }
+                if devices.selectedMonitorOutputUID != nil {
+                    MiniRow(title: "MON", color: Console.mon, value: $engine.monitorLevelDb, taper: .channel,
+                            meter: { engine.live.buses.monitor }, muted: engine.monitorMuted) { engine.monitorMuted.toggle() }
+                        .opacity(engine.monitorActive ? 1 : 0.5)
+                }
             }
 
             Divider()
@@ -143,28 +159,36 @@ struct QuickMixerView: View {
         case .failed: return "LỖI"
         }
     }
+}
 
-    private func strip(_ title: String, _ subtitle: String, _ color: Color, value: Binding<Float>, taper: FaderTaper, def: Float?,
-                       meter: @escaping () -> MeterReading, muted: Bool, muteTitle: String = "MUTE",
-                       toggleMute: @escaping () -> Void) -> some View {
-        VStack(spacing: 5) {
-            VStack(spacing: 0) {
-                Text(title).font(.system(size: 11, weight: .heavy)).foregroundStyle(.black)
-                Text(subtitle).font(.system(size: 8, weight: .semibold)).foregroundStyle(.black.opacity(0.7)).lineLimit(1)
+/// One compact menu-bar row: name, horizontal level meter, fader as a slider (fader taper), dB, mute.
+private struct MiniRow: View {
+    let title: String
+    let color: Color
+    @Binding var value: Float
+    let taper: FaderTaper
+    let meter: () -> MeterReading
+    let muted: Bool
+    var muteTitle = "M"
+    let toggleMute: () -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(title).font(.system(size: 10, weight: .heavy)).foregroundStyle(.black).lineLimit(1)
+                .frame(width: 74, height: 18, alignment: .leading).padding(.leading, 4)
+                .background(RoundedRectangle(cornerRadius: 3).fill(color))
+            VStack(spacing: 2) {
+                Slider(value: Binding(get: { Double(taper.position(of: value)) },
+                                      set: { value = (taper.value(at: CGFloat($0)) * 2).rounded() / 2 }), in: 0...1)
+                    .controlSize(.mini)
+                FastHBar(read: {
+                    let m = meter()
+                    return (Fmt.meterFraction(m.rmsDb), Fmt.meterFraction(m.peakDb))
+                }, colors: StripStyle.meterColors(), height: 3)
             }
-            .frame(maxWidth: .infinity).padding(.vertical, 3)
-            .background(RoundedRectangle(cornerRadius: 4).fill(color))
-            HStack(alignment: .bottom, spacing: 2) {
-                Fader(id: "quick." + title, value: value, taper: taper, defaultValue: def, color: color)
-                FastVMeter(read: meter, width: 8)
-            }
-            .frame(maxHeight: .infinity)
-            Text(Fmt.db(value.wrappedValue)).font(.system(size: 10, weight: .semibold).monospacedDigit())
-                .foregroundStyle(muted ? .red : Console.value)
-            LitButton(title: muteTitle, lit: muted, color: .red, height: 22, action: toggleMute)
+            Text(Fmt.db(value)).font(.system(size: 9, weight: .semibold).monospacedDigit())
+                .foregroundStyle(muted ? .red : Console.value).frame(width: 34, alignment: .trailing)
+            LitButton(title: muteTitle, lit: muted, color: .red, width: 30, height: 18, action: toggleMute)
         }
-        .padding(6)
-        .background(RoundedRectangle(cornerRadius: 6).fill(Console.strip))
-        .frame(maxWidth: .infinity)
     }
 }

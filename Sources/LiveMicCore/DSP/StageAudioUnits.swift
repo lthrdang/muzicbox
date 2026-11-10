@@ -41,8 +41,17 @@ enum StageUnits {
         componentManufacturer: manufacturer, componentFlags: 0, componentFlagsMask: 0
     )
 
+    static let gainDescription = AudioComponentDescription(
+        componentType: kAudioUnitType_Effect, componentSubType: fourCC("lmgn"),
+        componentManufacturer: manufacturer, componentFlags: 0, componentFlagsMask: 0
+    )
+
+    /// The FX source (mixer FX bus → engine) is an `AppSourceUnit` reading the FX bus view instead of a tap.
+    static var fxSourceDescription: AudioComponentDescription { appDescription }
+
     /// Registers the subclasses once per process.
     static let register: Void = {
+        AUAudioUnit.registerSubclass(GainStageUnit.self, as: gainDescription, name: "LiveMic: Gain", version: 1)
         AUAudioUnit.registerSubclass(AppSourceUnit.self, as: appDescription, name: "LiveMic: App Channel", version: 1)
         AUAudioUnit.registerSubclass(TuneStageUnit.self, as: tuneDescription, name: "LiveMic: Autotune", version: 1)
         AUAudioUnit.registerSubclass(FeedbackStageUnit.self, as: feedbackDescription, name: "LiveMic: Feedback Suppressor", version: 1)
@@ -392,6 +401,48 @@ public final class AppSourceUnit: AUAudioUnit {
         let kernel = self.kernel
         return { _, _, frameCount, _, outputData, _, _ in
             lm_app_process(kernel, outputData, frameCount)
+            return noErr
+        }
+    }
+}
+
+/// Smoothed level + mute + meter (no clamp). Used as the FX bus return.
+public final class GainStageUnit: StageUnitBase {
+    let kernel: UnsafeMutablePointer<LMGainStage>
+
+    public override init(componentDescription: AudioComponentDescription, options: AudioComponentInstantiationOptions = []) throws {
+        kernel = .allocate(capacity: 1)
+        lm_gain_init(kernel)
+        try super.init(componentDescription: componentDescription, options: options)
+    }
+
+    deinit {
+        lm_gain_deallocate(kernel)
+        kernel.deallocate()
+    }
+
+    public override func allocateRenderResources() throws {
+        try super.allocateRenderResources()
+        let shape = busShape
+        guard lm_gain_allocate(kernel, shape.inChannels, shape.outChannels, maximumFramesToRender, shape.sampleRate) else {
+            throw Self.allocationError()
+        }
+    }
+
+    public override func deallocateRenderResources() {
+        lm_gain_deallocate(kernel)
+        super.deallocateRenderResources()
+    }
+
+    public override var internalRenderBlock: AUInternalRenderBlock {
+        let kernel = self.kernel
+        return { _, timestamp, frameCount, _, outputData, _, pullInputBlock in
+            guard let pull = pullInputBlock else { return kAudioUnitErr_NoConnection }
+            guard let input = lm_gain_prepare(kernel, frameCount) else { return kAudioUnitErr_TooManyFramesToProcess }
+            var flags = AudioUnitRenderActionFlags()
+            let status = pull(&flags, timestamp, frameCount, 0, input)
+            if status != noErr { return status }
+            lm_gain_process(kernel, input, outputData, frameCount)
             return noErr
         }
     }

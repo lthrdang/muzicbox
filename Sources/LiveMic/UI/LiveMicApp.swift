@@ -18,8 +18,9 @@ struct LiveMicApp: App {
                 .environment(appDelegate.model.engine)
                 .environment(appDelegate.model.presets)
                 .environment(appDelegate.model.remote)
-                .frame(minWidth: 1440, minHeight: 800)
+                .frame(minWidth: 900, minHeight: 600)
         }
+        .defaultSize(width: 1440, height: 860)
         .windowResizability(.contentMinSize)
 
         // Menu-bar icon with a quick mixer. Closing the main window keeps LiveMic running here.
@@ -49,6 +50,14 @@ final class AppModel {
     let mediaKeys = MediaKeyControl()
     var permission = MicPermission.current
     var page: MixerPage = .eq
+    /// The channel the screen's channel pages (HPF/GATE … COMP) edit. Clicking a strip selects it.
+    var selectedChannel = 0
+    /// Strip whose name is being edited (double-click on the name), nil = none.
+    var renamingChannel: Int?
+    /// Window split: share of the area under the top bar given to the console row (divider drag).
+    var consoleFraction = MixerLayout.defaultConsoleFraction
+    /// Screen hidden: the console row takes the whole window (double-click the divider).
+    var screenCollapsed = false
 
     // Presets
     var currentPresetName = PresetStore.defaultPresetName
@@ -63,18 +72,38 @@ final class AppModel {
     private static let subKey = "sub.settings"
     private static let subDeviceKey = "sub.deviceUID"
     private static let mainEQKey = "main.eq"
+    private static let micEnabledKey = "mic.enabled"
+    private static let routingKey = "mixer.routing"
+    private static let monitorDeviceKey = "monitor.deviceUID"
+    private static let monitorKey = "monitor.master"
+    private static let consoleFractionKey = "layout.consoleFraction"
+    private static let screenCollapsedKey = "layout.screenCollapsed"
+
+    /// Monitor master (level/mute), persisted like the sub settings.
+    private struct MonitorMaster: Codable {
+        var levelDb: Float = 0
+        var muted = false
+    }
 
     init() {
         devices = DeviceManager()
         engine = AudioEngineManager(devices: devices)
-        if let p = presets.preset(named: currentPresetName) { engine.settings = p.settings }
+        if let p = presets.preset(named: currentPresetName) { engine.mixer = p.mixer }
         remote.attach(self)
         mediaKeys.engine = engine
         remote.onClientsChange = { [weak self] in self?.updateMeterDemand() }
         // Sub out: venue tuning + device, remembered across launches.
         if let d = UserDefaults.standard.data(forKey: Self.subKey), let s = SubOutSettings.decodeLenient(d) { engine.sub = s }
         devices.selectedSubOutputUID = UserDefaults.standard.string(forKey: Self.subDeviceKey)
+        devices.selectedMonitorOutputUID = UserDefaults.standard.string(forKey: Self.monitorDeviceKey)
+        if let d = UserDefaults.standard.data(forKey: Self.monitorKey), let m = try? JSONDecoder().decode(MonitorMaster.self, from: d) {
+            engine.monitorLevelDb = min(10, max(-90, m.levelDb.isFinite ? m.levelDb : 0))
+        }
         if let d = UserDefaults.standard.data(forKey: Self.mainEQKey), let e = PEQ.decodeLenient(d) { engine.mainEQ = e }
+        // MIC ON/OFF survives relaunch (absent = ON, the behaviour before the switch existed).
+        if UserDefaults.standard.object(forKey: Self.micEnabledKey) != nil {
+            engine.micEnabled = UserDefaults.standard.bool(forKey: Self.micEnabledKey)
+        }
         engine.onSystemChange = { [weak engine] in
             guard let engine, let d = try? JSONEncoder().encode(engine.mainEQ) else { return }
             UserDefaults.standard.set(d, forKey: AppModel.mainEQKey)
@@ -82,19 +111,23 @@ final class AppModel {
         engine.onSubChange = { s in
             if let d = try? JSONEncoder().encode(s) { UserDefaults.standard.set(d, forKey: AppModel.subKey) }
         }
+        let fraction = UserDefaults.standard.double(forKey: Self.consoleFractionKey)
+        if fraction.isFinite, (0.1...0.95).contains(fraction) { consoleFraction = fraction }
+        screenCollapsed = UserDefaults.standard.bool(forKey: Self.screenCollapsedKey)
+        refreshAudioApps()
+        engine.channelRouting = loadRouting()
         // Safe start: every channel and every output begins muted (MUTE ALL is already on by default).
-        // Unmute deliberately, one by one, once the levels are set.
-        engine.channelMuted = true
-        engine.appMuted = true
+        // Unmute deliberately, one by one, once the levels are set. (Mutes are saved but not restored.)
+        engine.channelRouting = engine.channelRouting.map { var r = $0; r.muted = true; return r }
         engine.mainOutMuted = true
         engine.sub.muted = true
-        refreshAudioApps()
-        if let key = UserDefaults.standard.string(forKey: Self.appSourceKey) {
-            var src = AppInputSource.from(key: key, apps: audioApps)
-            if case .app(let id, _)? = src, let name = UserDefaults.standard.string(forKey: Self.appSourceNameKey) {
-                src = .app(bundleID: id, name: name)
-            }
-            if let src { engine.appSource = src }
+        engine.monitorMuted = true
+        engine.onRoutingChange = { routing in
+            if let d = try? JSONEncoder().encode(routing) { UserDefaults.standard.set(d, forKey: AppModel.routingKey) }
+        }
+        engine.onMonitorChange = { [weak engine] in
+            guard let engine, let d = try? JSONEncoder().encode(MonitorMaster(levelDb: engine.monitorLevelDb, muted: engine.monitorMuted)) else { return }
+            UserDefaults.standard.set(d, forKey: AppModel.monitorKey)
         }
         // The list of apps that play audio changes as apps start/stop playing.
         appsTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
@@ -107,6 +140,25 @@ final class AppModel {
         }
     }
 
+    /// Remembers the screen / console split (called when a divider drag ends).
+    func saveLayout() {
+        UserDefaults.standard.set(consoleFraction, forKey: Self.consoleFractionKey)
+        UserDefaults.standard.set(screenCollapsed, forKey: Self.screenCollapsedKey)
+    }
+
+    /// Hides / shows the screen above the console row.
+    func toggleScreen() {
+        screenCollapsed.toggle()
+        saveLayout()
+    }
+
+    /// Selects a strip; with `page`, opens that page of the screen for it.
+    func select(_ channel: Int, page: MixerPage? = nil) {
+        guard (0..<MixerSettings.channelCount).contains(channel) else { return }
+        if selectedChannel != channel { selectedChannel = channel }
+        if let page, self.page != page { self.page = page }
+    }
+
     func refreshAudioApps() {
         let apps = ProcessTap.audioApps()
         if apps != audioApps { audioApps = apps }
@@ -117,35 +169,84 @@ final class AppModel {
         guard uid != devices.selectedSubOutputUID else { return }
         devices.selectedSubOutputUID = uid
         UserDefaults.standard.set(uid, forKey: Self.subDeviceKey)
-        engine.record("SUB: thiết bị → \(uid.flatMap { devices.device(uid: $0)?.name } ?? "không dùng")")
+        engine.record("SUB: device → \(uid.flatMap { devices.device(uid: $0)?.name } ?? "none")")
         // MixerView's onChange(selectedSubOutputUID) restarts a running engine.
     }
 
+    /// Per-channel source/fader/solo (not in presets). First launch of the mixer version: migrated once
+    /// from the old keys — CH 2's app source (`app.source` + name); CH 1 = interface input 1 (mono).
+    /// The single-channel app never persisted faders, mutes or the L/R/mix input mode, so those start
+    /// at their defaults (0 dB, input 1).
+    private func loadRouting() -> [ChannelRouting] {
+        let ud = UserDefaults.standard
+        if let d = ud.data(forKey: Self.routingKey), let r = try? JSONDecoder().decode([ChannelRouting].self, from: d) {
+            return ChannelRouting.normalized(r)
+        }
+        var app = AppInputSource.off
+        if let key = ud.string(forKey: Self.appSourceKey) {
+            var src = AppInputSource.from(key: key, apps: audioApps)
+            if case .app(let id, _)? = src, let name = ud.string(forKey: Self.appSourceNameKey) {
+                src = .app(bundleID: id, name: name)
+            }
+            app = src ?? .off
+        }
+        let routing = ChannelRouting.defaults(appSource: app)
+        if let d = try? JSONEncoder().encode(routing) { ud.set(d, forKey: Self.routingKey) }
+        engine.record("Routing: migrated from the single-channel version — CH 1 = In 1, CH 2 = \(app.label)")
+        return routing
+    }
+
     func setAppSource(_ src: AppInputSource) {
+        // Old keys kept current too, so a downgrade still finds CH 2's source.
         UserDefaults.standard.set(src.key, forKey: Self.appSourceKey)
         UserDefaults.standard.set(src.label, forKey: Self.appSourceNameKey)
-        Task { await engine.setAppSource(src) }
+        Task { await engine.setSource(src == .off ? .off : .app(src), channel: 1) }
+    }
+
+    /// One channel's source (Phase 4 UI). A running engine restarts.
+    func setSource(_ src: ChannelSource, channel: Int) {
+        if channel == 1 {
+            let app = src.appSource ?? .off
+            UserDefaults.standard.set(app.key, forKey: Self.appSourceKey)
+            UserDefaults.standard.set(app.label, forKey: Self.appSourceNameKey)
+        }
+        Task { await engine.setSource(src, channel: channel) }
+    }
+
+    /// nil = no monitor device. A running engine restarts (the device joins/leaves the aggregate).
+    func setMonitorDevice(_ uid: String?) {
+        guard uid != devices.selectedMonitorOutputUID else { return }
+        devices.selectedMonitorOutputUID = uid
+        UserDefaults.standard.set(uid, forKey: Self.monitorDeviceKey)
+        engine.record("MONITOR: device → \(uid.flatMap { devices.device(uid: $0)?.name } ?? "none")")
+        Task { await engine.applyRouting() }
+    }
+
+    /// MIC ON/OFF. OFF = the mic device is never opened (orange indicator off); a running engine restarts.
+    func setMicEnabled(_ on: Bool) {
+        UserDefaults.standard.set(on, forKey: Self.micEnabledKey)
+        Task { await engine.setMicEnabled(on) }
     }
 
     var currentPreset: Preset? { presets.preset(named: currentPresetName) }
     /// The live settings differ from the selected preset.
-    var presetModified: Bool { currentPreset.map { $0.settings != engine.settings } ?? true }
+    var presetModified: Bool { currentPreset.map { $0.mixer != engine.mixer } ?? true }
 
     func loadPreset(_ name: String) {
         guard let p = presets.preset(named: name) else { return }
         currentPresetName = name
-        engine.settings = p.settings
+        engine.mixer = p.mixer
         presetMessage = nil
-        engine.record("Nạp preset “\(name)”")
+        engine.record("Loaded preset “\(name)”")
     }
 
     func savePreset(as name: String) {
         do {
-            let p = try presets.save(name: name, settings: engine.settings)
+            let p = try presets.save(name: name, mixer: engine.mixer)
             currentPresetName = p.name
             newPresetName = ""
             presetMessage = "Đã lưu “\(p.name)”"
-            engine.record("Lưu preset “\(p.name)”")
+            engine.record("Saved preset “\(p.name)”")
         } catch {
             presetMessage = error.localizedDescription
         }
@@ -187,7 +288,7 @@ final class AppModel {
         if !shown.isEmpty { MeterTicker.shared.wake() }
         if engine.fastMeters != demand {
             engine.fastMeters = demand
-            engine.record("Hiển thị: " + (shown.isEmpty ? "không có cửa sổ" : shown.map { String(describing: type(of: $0)) }.joined(separator: ", "))
+            engine.record("Showing: " + (shown.isEmpty ? "no window" : shown.map { String(describing: type(of: $0)) }.joined(separator: ", "))
                           + ", web \(remote.clients) máy")
         }
     }
@@ -235,8 +336,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Needed when launched as a bare binary (`swift run`) instead of from the .app bundle.
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
-        // Ask for the mic up front so the prompt doesn't interrupt the first START.
-        if model.permission == .notDetermined { model.requestPermission() }
+        // Ask for the mic up front so the prompt doesn't interrupt the first START (not with MIC OFF:
+        // app-audio-only use never needs it; MIC ON later asks through the banner).
+        if model.permission == .notDetermined && model.engine.micEnabled { model.requestPermission() }
         installKeyMonitor()
         watchWindowClose()
         watchVisibility()

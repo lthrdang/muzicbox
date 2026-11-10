@@ -2,34 +2,68 @@ import AppKit
 import LiveMicCore
 import SwiftUI
 
-/// `LiveMic --snapshot DIR` renders the mixer window (engine stopped) for every screen page into
-/// DIR/page-<name>.png. Used to check the layout without screen-recording permission.
+/// `LiveMic --snapshot DIR` renders the mixer window (engine stopped) to PNGs in DIR, to check the
+/// layout without screen-recording permission:
+/// - `mixer.png`: the console with CH 1 = interface In 1 (mic), CH 2 = all apps, CH 3–8 off (EQ page, CH 1);
+/// - `mixer-WxH.png`: the same at each of `sizes` (responsive layout), `mixer-900x600-collapsed.png`
+///   with the screen hidden;
+/// - `page-<name>.png`: every screen page for CH 1;
+/// - `eq-ch2.png`: the EQ page of CH 2;
+/// - `feedback-limit.png`: the FEEDBACK page of CH 2 while CH 1 and CH 3 use the suppressor (2-channel limit);
+/// - `menubar.png`, `meters.png`.
+/// Nothing is persisted: the routing/monitor callbacks are detached before the demo state is set.
+/// ImageRenderer draws AppKit-backed controls (pickers, menus, text fields) as placeholders and not
+/// the Core Animation meters (`meters.png` renders those separately); scroll views are left out.
 @MainActor
 enum Snapshot {
+    /// True while rendering: views that ImageRenderer cannot draw (scroll views) lay out plainly.
+    static var isRendering = false
+
     static func run(directory: String) {
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.prohibited)
+        isRendering = true
         let model = AppModel()
+        let engine = model.engine
+        engine.onRoutingChange = nil
+        engine.onMonitorChange = nil
+        engine.onSubChange = nil
+        engine.onSystemChange = nil
+        var routing = ChannelRouting.defaults(appSource: .allApps)
+        routing[0].faderDb = -4
+        routing[1].faderDb = -10
+        routing[1].muted = true
+        engine.channelRouting = routing
+        engine.mixer.channels[1].eq.enabled = true
+        engine.mixer.channels[1].eq.low.gainDb = 3
+        engine.mixer.channels[1].eq.highMid.gainDb = -4
+        engine.mixer.channels[1].sends.monDb = -6
+        model.selectedChannel = 0
+        model.consoleFraction = MixerLayout.defaultConsoleFraction
+        model.screenCollapsed = false
         try? FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+
+        model.page = .eq
+        render(model, directory, "mixer")
+        // Responsive layout: the window at its minimum, default and large / fullscreen sizes.
+        for (w, h) in sizes {
+            render(model, directory, "mixer-\(Int(w))x\(Int(h))", size: CGSize(width: w, height: h))
+        }
+        renderStrips(model, directory)
+        model.screenCollapsed = true
+        render(model, directory, "mixer-900x600-collapsed", size: CGSize(width: 900, height: 600))
+        model.screenCollapsed = false
         for page in MixerPage.allCases {
             model.page = page
-            let view = MixerView()
-                .environment(model)
-                .environment(model.devices)
-                .environment(model.engine)
-                .environment(model.presets)
-                .environment(model.remote)
-                .frame(width: 1500, height: 860)
-            let r = ImageRenderer(content: view)
-            r.scale = 1
-            guard let img = r.nsImage, let tiff = img.tiffRepresentation,
-                  let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else {
-                print("render failed: \(page.rawValue)"); continue
-            }
-            let url = URL(fileURLWithPath: directory).appendingPathComponent("page-\(page.rawValue).png")
-            try? png.write(to: url)
-            print(url.path)
+            render(model, directory, "page-\(page.rawValue)")
         }
+        model.select(1, page: .eq)
+        render(model, directory, "eq-ch2")
+        engine.mixer.setFeedback(true, channel: 0)
+        engine.mixer.setFeedback(true, channel: 2)
+        model.select(1, page: .feedback)
+        render(model, directory, "feedback-limit")
+
         renderMeters(directory: directory)
         let quick = QuickMixerView()
             .environment(model).environment(model.devices).environment(model.engine).environment(model.presets)
@@ -39,6 +73,57 @@ enum Snapshot {
         if let img = r.nsImage, let tiff = img.tiffRepresentation,
            let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
             try? png.write(to: URL(fileURLWithPath: directory).appendingPathComponent("menubar.png"))
+        }
+        isRendering = false
+    }
+
+    /// Window sizes for the `mixer-WxH.png` snapshots (min, old min, default, 1080p, 1440p fullscreen).
+    static let sizes: [(CGFloat, CGFloat)] = [(900, 600), (1100, 760), (1440, 860), (1920, 1080), (2560, 1440)]
+
+    private static func render(_ model: AppModel, _ directory: String, _ name: String,
+                               size: CGSize = CGSize(width: 1440, height: 860)) {
+        let view = MixerView()
+            .environment(model)
+            .environment(model.devices)
+            .environment(model.engine)
+            .environment(model.presets)
+            .environment(model.remote)
+            .frame(width: size.width, height: size.height)
+        let r = ImageRenderer(content: view)
+        r.scale = 1
+        guard let img = r.nsImage, let tiff = img.tiffRepresentation,
+              let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else {
+            print("render failed: \(name)"); return
+        }
+        let url = URL(fileURLWithPath: directory).appendingPathComponent("\(name).png")
+        try? png.write(to: url)
+        print(url.path)
+    }
+
+    /// `strip-WxH@2x.png`: CH 1 and CH 2 alone at 2× with the strip size of the 1440×860 window, and
+    /// at the compact 900×600 size, for close inspection of the knob grid.
+    private static func renderStrips(_ model: AppModel, _ directory: String) {
+        for (w, h) in [(CGFloat(1440), CGFloat(860)), (900, 600)] {
+            let layout = MixerLayout(size: CGSize(width: w - 20, height: h - 68), consoleFraction: model.consoleFraction, screenCollapsed: false)
+            let view = HStack(spacing: MixerLayout.spacing) {
+                ForEach(0..<2, id: \.self) {
+                    ChannelStripView(index: $0, width: layout.channelWidth, knob: layout.channelKnob)
+                }
+            }
+            .frame(height: layout.rowHeight)
+            .padding(4)
+            .background(Console.background)
+            .environment(\.stripDensity, layout.density)
+            .environment(model).environment(model.devices).environment(model.engine).environment(model.presets)
+            .environment(model.remote)
+            let r = ImageRenderer(content: view)
+            r.scale = 2
+            if let img = r.nsImage, let tiff = img.tiffRepresentation,
+               let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+                let url = URL(fileURLWithPath: directory).appendingPathComponent("strip-\(Int(w))x\(Int(h))@2x.png")
+                try? png.write(to: url)
+                print(url.path, layout.channelWidth, layout.rowHeight, layout.channelKnob, layout.density)
+            }
         }
     }
 

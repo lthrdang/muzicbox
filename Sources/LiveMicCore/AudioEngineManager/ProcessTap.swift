@@ -55,26 +55,32 @@ public final class ProcessTap {
     public let id: AudioObjectID
     public let uid: String
     public let source: AppInputSource
+    /// Bundle IDs left out of an all-apps tap.
+    public let excluded: Set<String>
 
     public struct Failure: LocalizedError {
         public let errorDescription: String?
     }
 
-    private init(id: AudioObjectID, uid: String, source: AppInputSource) {
+    private init(id: AudioObjectID, uid: String, source: AppInputSource, excluded: Set<String>) {
         self.id = id
         self.uid = uid
         self.source = source
+        self.excluded = excluded
     }
 
-    /// Creates a private stereo tap. The tapped app's own output is muted while LiveMic reads the tap,
-    /// so the music isn't heard twice (once direct, once through LiveMic).
-    public static func create(_ source: AppInputSource) throws -> ProcessTap {
+    /// Creates a private stereo tap. The tapped app's own output is muted for as long as the tap exists
+    /// (not only while it is read), so the app never bursts out of the default output while the engine
+    /// restarts (device change, source change, MIC ON/OFF) — the tap is kept across those restarts.
+    /// `excludingBundleIDs` (all-apps tap only): apps another channel taps on its own, so they are not
+    /// heard twice (once on their channel, once in "all apps").
+    public static func create(_ source: AppInputSource, excludingBundleIDs: Set<String> = []) throws -> ProcessTap {
         let desc = CATapDescription()
         desc.name = "MuzicBox app input"
         desc.isPrivate = true
         desc.isMixdown = true
         desc.isMono = false
-        desc.muteBehavior = .mutedWhenTapped
+        desc.muteBehavior = .muted
         switch source {
         case .off:
             throw Failure(errorDescription: "Không có nguồn app.")
@@ -82,7 +88,10 @@ public final class ProcessTap {
             desc.isExclusive = true
             // Leave out LiveMic itself (and any other LiveMic instance) so it never taps its own output.
             let own = Bundle.main.bundleIdentifier
-            var excluded = Set(processObjects().filter { own != nil && bundleIDOf($0) == own })
+            var excluded = Set(processObjects().filter { obj in
+                guard let bid = bundleIDOf(obj) else { return false }
+                return bid == own || excludingBundleIDs.contains(bid)
+            })
             if let me = processObject(pid: getpid()) { excluded.insert(me) }
             desc.__processes = excluded.map { NSNumber(value: $0) }
         case .app(let bundleID, _):
@@ -103,11 +112,16 @@ public final class ProcessTap {
         guard status == noErr, tapID != kAudioObjectUnknown else {
             throw Failure(errorDescription: "Không tạo được tap âm thanh app (OSStatus \(status) '\(CA.fourCC(UInt32(bitPattern: status)))').")
         }
-        return ProcessTap(id: tapID, uid: desc.uuid.uuidString, source: source)
+        return ProcessTap(id: tapID, uid: desc.uuid.uuidString, source: source, excluded: source == .allApps ? excludingBundleIDs : [])
     }
 
     public func destroy() {
         AudioHardwareDestroyProcessTap(id)
+    }
+
+    /// Channels the tap delivers (kAudioTapPropertyFormat), nil if unreadable.
+    public var channelCount: Int? {
+        CA.get(id, CA.address(kAudioTapPropertyFormat), as: AudioStreamBasicDescription.self).map { Int($0.mChannelsPerFrame) }
     }
 
     // MARK: - Processes
@@ -124,6 +138,21 @@ public final class ProcessTap {
 
     static func processObjects() -> [AudioObjectID] {
         CA.getArray(AudioObjectID(kAudioObjectSystemObject), CA.address(kAudioHardwarePropertyProcessObjectList), of: AudioObjectID.self)
+    }
+
+    /// kAudioProcessPropertyIsRunningInput of THIS process: whether MuzicBox itself does input IO on any
+    /// device. Unlike the device's IsRunningSomewhere it ignores other apps using the mic (MIC OFF check).
+    public static func ownProcessIsRunningInput() -> Bool? {
+        guard let obj = processObject(pid: getpid()) else { return nil }
+        return CA.get(obj, CA.address(kAudioProcessPropertyIsRunningInput), as: UInt32.self).map { $0 != 0 }
+    }
+
+    /// Processes doing input IO right now (bundle ID, or pid when there is none) — for the debug log.
+    public static func processesRunningInput() -> [String] {
+        processObjects().compactMap { obj in
+            guard (CA.get(obj, CA.address(kAudioProcessPropertyIsRunningInput), as: UInt32.self) ?? 0) != 0 else { return nil }
+            return bundleIDOf(obj) ?? "pid \(CA.get(obj, CA.address(kAudioProcessPropertyPID), as: pid_t.self) ?? 0)"
+        }
     }
 
     static func bundleIDOf(_ obj: AudioObjectID) -> String? {

@@ -107,14 +107,16 @@ import Testing
         let store = PresetStore(directory: dir)
         #expect(store.userPresets.isEmpty)
 
-        var s = ChainSettings()
-        s.delay.enabled = true
-        s.notches = [.init(frequency: 2500, depthDb: -9, q: 30)]
-        try store.save(name: "Phòng khách", settings: s)
+        // (API change: presets store a mixer scene; same checks on the scene.)
+        var s = MixerSettings()
+        s.fx.delay.enabled = true
+        s.channels[0].notches = [.init(frequency: 2500, depthDb: -9, q: 30)]
+        s.channels[4].sends.monDb = -6
+        try store.save(name: "Phòng khách", mixer: s)
 
         let reopened = PresetStore(directory: dir)
-        #expect(reopened.preset(named: "Phòng khách")?.settings == s)
-        #expect(throws: PresetStore.StoreError.self) { try reopened.save(name: "Karaoke", settings: s) }
+        #expect(reopened.preset(named: "Phòng khách")?.mixer == s)
+        #expect(throws: PresetStore.StoreError.self) { try reopened.save(name: "Karaoke", mixer: s) }
 
         try reopened.delete(name: "Phòng khách")
         #expect(reopened.userPresets.isEmpty)

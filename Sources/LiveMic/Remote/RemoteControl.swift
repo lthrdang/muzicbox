@@ -62,7 +62,7 @@ final class RemoteControl {
         UserDefaults.standard.set(pin, forKey: Self.pinKey)
         // Open pages must log in again.
         server?.broadcast(event: "auth", data: "\"pin\"")
-        model?.engine.record("Remote: đổi PIN")
+        model?.engine.record("Remote: PIN changed")
     }
 
     private func start() async {
@@ -84,7 +84,7 @@ final class RemoteControl {
             timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 15, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.push() }
             }
-            model?.engine.record("Remote: bật, \(urls.first ?? "port \(p)")")
+            model?.engine.record("Remote: on, \(urls.first ?? "port \(p)")")
         } catch {
             isEnabled = false
             lastError = "Không mở được cổng mạng: \(error.localizedDescription)"
@@ -102,7 +102,7 @@ final class RemoteControl {
         clients = 0
         urls = []
         qrImage = nil
-        model?.engine.record("Remote: tắt")
+        model?.engine.record("Remote: off")
     }
 
     /// LAN addresses can change (Wi-Fi joins later); the Setup page calls this when shown.
@@ -118,20 +118,21 @@ final class RemoteControl {
     private func push() {
         guard let server, clients > 0, let model else { return }
         let e = model.engine
-        let d = e.dynamics
-        let fixed = e.feedback.notches.filter(\.isFixed).count
-        let meters: [Float] = [
-            e.live.input.peakDb, e.live.input.rmsDb, e.live.output.peakDb, e.live.output.rmsDb,
+        let d = e.stripDynamics[0]
+        let fb = e.channelFeedback[0]
+        let fixed = fb.notches.filter(\.isFixed).count
+        // The single-channel frame (CH 1 = mic, CH 2 = app), then the mixer (`RemoteMeters`).
+        let legacy: [Float] = [
+            e.live.channels[0].input.peakDb, e.live.channels[0].input.rmsDb, e.live.output.peakDb, e.live.output.rmsDb,
             d.preampReductionDb, d.compressorReductionDb, d.gateOpen ? 1 : 0,
             d.tuneHz, d.tuneTargetMidi, d.tuneCents, e.stats.cpuLoad * 100,
-            e.live.input.clipped ? 1 : 0, e.live.output.clipped ? 1 : 0,
-            Float(fixed), Float(e.feedback.notches.count - fixed),
-            e.live.app.peakDb, e.live.app.rmsDb, e.live.app.clipped ? 1 : 0,
+            e.live.channels[0].input.clipped ? 1 : 0, e.live.output.clipped ? 1 : 0,
+            Float(fixed), Float(fb.notches.count - fixed),
+            e.live.channels[1].input.peakDb, e.live.channels[1].input.rmsDb, e.live.channels[1].input.clipped ? 1 : 0,
             e.live.sub.peakDb, e.live.sub.rmsDb, e.live.sub.clipped ? 1 : 0,
             e.stats.cpuPeak * 100,
         ]
-        server.broadcast(event: "m", data: "[" + meters.map { String(format: "%.1f", $0.isFinite ? $0 : -120) }.joined(separator: ",") + "]",
-                         droppable: true)
+        server.broadcast(event: "m", data: RemoteMeters.encode(legacy + RemoteMeters.mixerValues(e.live)), droppable: true)
         tick += 1
         // Full state on change (sent by `current()`), and every ~2 s anyway as a keep-alive.
         let before = rev
@@ -165,34 +166,57 @@ final class RemoteControl {
         case .running: run = "running"
         case .failed(let msg): run = "failed"; err = msg
         }
+        let routing = ChannelRouting.normalized(e.channelRouting)
         var st = RemoteState(run: run, runError: err, muted: e.isMuted, masterDb: e.masterVolumeDb,
-                           channelDb: e.channelFaderDb, channelMuted: e.channelMuted, learning: e.isLearning,
+                           channelDb: routing[0].faderDb, channelMuted: routing[0].muted, learning: e.learning.first ?? false,
                            latencyMs: e.session?.estimatedLatencyMs,
-                           input: m.devices.selectedInput?.name ?? "—", output: m.devices.selectedOutput?.name ?? "—",
+                           input: e.micEnabled ? m.devices.selectedInput?.name ?? "—" : "MIC OFF", output: m.devices.selectedOutput?.name ?? "—",
                            preset: m.currentPresetName, presets: m.presets.all.map(\.name), modified: m.presetModified,
-                           settings: e.settings)
-        st.app.source = e.appSource.key
-        st.app.label = e.appSource.label
-        st.app.faderDb = e.appFaderDb
-        st.app.muted = e.appMuted
-        st.app.active = e.appActive
-        st.app.status = e.appStatus
+                           settings: RemoteLegacy.chain(from: e.mixer))
+        // CH 2 in the single-channel shape (old pages).
+        let app = routing[1].source.appSource ?? .off
+        st.app.source = app.key
+        st.app.label = app.label
+        st.app.faderDb = routing[1].faderDb
+        st.app.muted = routing[1].muted
+        st.app.active = e.channelActive.count > 1 && e.channelActive[1]
+        st.app.status = e.channelStatus.count > 1 ? e.channelStatus[1] : nil
         st.app.choices = [["off", "Tắt", ""], ["all", "Tất cả app", ""]]
             + m.audioApps.map { ["bundle:" + $0.bundleID, $0.name, $0.isPlaying ? "1" : ""] }
-        if case .app(let id, let name) = e.appSource, !m.audioApps.contains(where: { $0.bundleID == id }) {
+        if case .app(let id, let name) = app, !m.audioApps.contains(where: { $0.bundleID == id }) {
             st.app.choices.append(["bundle:" + id, name, ""])
         }
+        // The mixer.
+        st.channels = RemoteState.channels(mixer: e.mixer, routing: routing, active: e.channelActive,
+                                           status: e.channelStatus, learning: e.learning)
+        st.fx = e.mixer.fx
+        st.sources = RemoteState.sourceChoices(inputChannels: m.devices.selectedInput?.inputChannels ?? 0,
+                                               apps: m.audioApps, assigned: routing.map(\.source))
+        st.monitor.levelDb = e.monitorLevelDb
+        st.monitor.muted = e.monitorMuted
+        st.monitor.active = e.monitorActive
+        st.monitor.status = e.monitorStatus
+        st.monitor.device = m.devices.selectedMonitorOutputUID ?? ""
+        st.monitor.deviceName = m.devices.selectedMonitorOutput?.name ?? ""
+        st.monitor.choices = [["", "Không dùng"]] + outputChoices(m)
         st.mainEQ = e.mainEQ
         st.mainOutMuted = e.mainOutMuted
+        st.micEnabled = e.micEnabled
+        st.micStatus = e.micStatus
         st.sub.settings = e.sub
         st.sub.device = m.devices.selectedSubOutputUID ?? ""
         st.sub.deviceName = m.devices.selectedSubOutput?.name ?? ""
-        st.sub.choices = [["", "Không dùng"]] + m.devices.outputDevices
-            .filter { $0.uid != m.devices.selectedOutputUID && !$0.uid.hasPrefix(AggregateDevice.uidPrefix) }
-            .map { [$0.uid, $0.name] }
+        st.sub.choices = [["", "Không dùng"]] + outputChoices(m)
         st.sub.active = e.subActive
         st.sub.status = e.subStatus
         return st
+    }
+
+    /// Output devices other than the main output (for the sub and monitor pickers).
+    private func outputChoices(_ m: AppModel) -> [[String]] {
+        m.devices.outputDevices
+            .filter { $0.uid != m.devices.selectedOutputUID && !$0.uid.hasPrefix(AggregateDevice.uidPrefix) }
+            .map { [$0.uid, $0.name] }
     }
 
     // MARK: - Requests
@@ -239,6 +263,9 @@ final class RemoteControl {
         }
     }
 
+    /// Applies a command through the engine's mixer API. Values are validated at decode time; the
+    /// scene/routing changes are computed on copies and written once. A feedback/autotune switch refused
+    /// by the 2-channel limit is skipped (everything else is applied) and reported as the error.
     private func apply(_ c: RemoteCommand) throws {
         guard let model else { return }
         let e = model.engine
@@ -246,46 +273,57 @@ final class RemoteControl {
             guard model.presets.preset(named: name) != nil else { throw RemoteCommand.Invalid(description: "no such preset") }
             model.loadPreset(name)
         }
-        if let patch = c.settingsPatch {
-            let s = try e.settings.applying(patch: patch)
-            if s != e.settings { e.settings = s }
+        // Validate everything that can fail before changing anything.
+        let patches = c.allChannelPatches.sorted { $0.key < $1.key }
+        var sources: [(Int, ChannelSource)] = []
+        let inputChannels = model.devices.selectedInput?.inputChannels ?? 0
+        for (i, p) in patches {
+            guard let key = p.source else { continue }
+            sources.append((i, try ChannelSource.fromRemote(key: key, apps: model.audioApps, inputChannels: inputChannels)))
         }
-        if let v = c.masterDb { e.masterVolumeDb = v }
-        if let v = c.channelDb { e.channelFaderDb = v }
-        if let v = c.channelMuted { e.channelMuted = v }
-        if let v = c.muted { e.isMuted = v }
-        if let v = c.appDb { e.appFaderDb = v }
-        if let v = c.appMuted { e.appMuted = v }
-        if let patch = c.mainEQPatch {
-            let q = try e.mainEQ.applying(patch: patch)
-            if q != e.mainEQ { e.mainEQ = q }
-        }
-        if let v = c.mainOutMuted { e.mainOutMuted = v }
-        if let patch = c.subPatch {
-            let s = try e.sub.applying(patch: patch)
-            if s != e.sub { e.sub = s }
-        }
-        if let uid = c.subDevice {
-            if !uid.isEmpty {
-                guard let d = model.devices.device(uid: uid), d.hasOutput, uid != model.devices.selectedOutputUID else {
-                    throw RemoteCommand.Invalid(description: "bad subDevice")
-                }
+        for uid in [c.subDevice, c.monitorDevice].compactMap({ $0 }) where !uid.isEmpty {
+            guard let d = model.devices.device(uid: uid), d.hasOutput, uid != model.devices.selectedOutputUID else {
+                throw RemoteCommand.Invalid(description: "bad output device")
             }
-            model.setSubDevice(uid.isEmpty ? nil : uid)
         }
-        if let key = c.appSource {
-            guard let src = AppInputSource.from(key: key, apps: model.audioApps) else { throw RemoteCommand.Invalid(description: "bad appSource") }
-            model.setAppSource(src)
+        var mixer = e.mixer
+        var routing = ChannelRouting.normalized(e.channelRouting)
+        var refused: [String] = []
+        if let patch = c.settingsPatch { refused += try RemoteLegacy.apply(patch: patch, to: &mixer) }
+        for (i, p) in patches { refused += try p.apply(channel: i, mixer: &mixer, routing: &routing) }
+        if let patch = c.fxPatch { mixer.fx = try mixer.fx.applying(patch: patch) }
+        let mainEQ = try c.mainEQPatch.map { try e.mainEQ.applying(patch: $0) }
+        let sub = try c.subPatch.map { try e.sub.applying(patch: $0) }
+
+        if mixer != e.mixer { e.mixer = mixer }
+        // Sources are changed only through `setSource` (it restarts the engine); keep the live ones here.
+        for i in routing.indices where i < e.channelRouting.count { routing[i].source = e.channelRouting[i].source }
+        if routing != e.channelRouting { e.channelRouting = routing }
+        if let v = c.masterDb { e.masterVolumeDb = v }
+        if let v = c.muted { e.isMuted = v }
+        if let q = mainEQ, q != e.mainEQ { e.mainEQ = q }
+        if let v = c.mainOutMuted { e.mainOutMuted = v }
+        if let s = sub, s != e.sub { e.sub = s }
+        if let v = c.monitorDb { e.monitorLevelDb = v }
+        if let v = c.monitorMuted { e.monitorMuted = v }
+        if let v = c.micEnabled, v != e.micEnabled { model.setMicEnabled(v) }
+        if let uid = c.subDevice { model.setSubDevice(uid.isEmpty ? nil : uid) }
+        if let uid = c.monitorDevice { model.setMonitorDevice(uid.isEmpty ? nil : uid) }
+        let changed = sources.filter { i, src in i < e.channelRouting.count && e.channelRouting[i].source != src }
+        if !changed.isEmpty {
+            Task { for (i, src) in changed { await e.setSource(src, channel: i) } }
         }
+        let ch = c.actionChannel ?? 0
         switch c.action {
         case "panic": e.panicMute()
         case "start": Task { await e.start() }
         case "stop": e.stop()
-        case "learn": if e.isRunning { e.isLearning = true }
-        case "stopLearn": e.isLearning = false
-        case "resetNotches": e.resetNotches(includeFixed: false)
+        case "learn": if e.isRunning { e.learning[ch] = true }
+        case "stopLearn": e.learning[ch] = false
+        case "resetNotches": e.resetNotches(channel: ch, includeFixed: false)
         default: break
         }
+        if !refused.isEmpty { throw RemoteCommand.Invalid(description: refused.joined(separator: "\n")) }
     }
 
     // MARK: - Helpers
