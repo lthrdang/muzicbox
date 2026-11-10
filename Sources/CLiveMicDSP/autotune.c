@@ -180,8 +180,10 @@ float lm_tune_snap(float midi, int32_t key, int32_t mask, float current) {
 // MARK: - Shifter helpers
 
 static inline float tap(const LMTuneStage *s, float delay) {
-    // Cubic (Hermite) read at w − delay.
-    float pos = (float)s->w - delay;
+    // Cubic (Hermite) read at w − delay. Wrap the write counter into the line *before* converting to
+    // float: `w` grows for as long as the app runs, and a float of it loses the fractional read offset
+    // after ~2^23 samples (≈ 3 min at 48 kHz), which made the tuned voice step and buzz.
+    float pos = (float)(s->w & (LM_TUNE_LINE - 1)) - delay;
     while (pos < 0) pos += (float)LM_TUNE_LINE;
     int i1 = (int)pos;
     float f = pos - (float)i1;
