@@ -32,7 +32,7 @@ scripts/make-installer.sh --no-build   # package the existing build/MuzicBox.app
 ```
 
 Open the `.pkg` and click through (an admin password is required), or run
-`sudo installer -pkg build/MuzicBox-0.0.1.pkg -target /`. The app is installed to
+`sudo installer -pkg build/MuzicBox-0.0.2.pkg -target /`. The app is installed to
 `/Applications/MuzicBox.app`. If MuzicBox is running, the installer quits it before replacing it.
 The package is not signed with a Developer ID certificate, so it is meant for the build machine.
 On another Mac, Gatekeeper blocks it: right-click → Open, or System Settings → Privacy & Security →
