@@ -7,9 +7,10 @@
   pull request titles and descriptions, code review, README/SPEC/design docs, scripts and their output.
 - **Vietnamese only for what the end user sees while using the app:** UI labels, buttons, help
   tooltips, status lines, alerts, the web remote page, built-in preset/channel names, and Info.plist
-  usage strings. A test or comment may quote such a string verbatim when it checks or describes it.
-- New code follows this rule. Existing Vietnamese in dev-facing places (README.md, SPEC.md, the engine
-  log shown on the DEBUG page) is legacy, to be translated; don't add more of it.
+  usage strings, and error/status messages surfaced in the UI. A test, comment or log line may quote
+  such a string verbatim (e.g. a log line naming the source "Tất cả app").
+- The engine log (`record(...)`, shown on the DEBUG page and in the unified log), the debug report and
+  self-test output are developer diagnostics: English.
 
 ## Build and test
 

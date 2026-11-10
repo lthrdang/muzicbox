@@ -204,7 +204,7 @@ import Testing
         }
         let cleared = m.enforceLimits()
         #expect(m.feedbackChannels == [0, 1] && m.tuneChannels == [0, 1])
-        #expect(cleared.count == 6 && cleared.first == "CH 3: chống hú")
+        #expect(cleared.count == 6 && cleared.first == "CH 3: feedback suppressor")
         var bad = MixerSettings()
         for i in 0..<4 { bad.channels[i].feedback.enabled = true }
         // decodeLenient enforces it too (a hand-edited preset).

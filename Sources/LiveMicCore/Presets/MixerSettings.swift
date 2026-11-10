@@ -69,13 +69,13 @@ public struct MixerSettings: Codable, Equatable, Sendable {
     }
 
     /// Clears the feedback suppressor / autotune on every channel past the first two that use it (in
-    /// channel order). Returns what was cleared, for the log ("CH 3: chống hú", …).
+    /// channel order). Returns what was cleared, for the log ("CH 3: feedback suppressor", …).
     @discardableResult
     public mutating func enforceLimits() -> [String] {
         var cleared: [String] = []
         for i in feedbackChannels.dropFirst(Self.maxFeedbackChannels) {
             channels[i].feedback.enabled = false
-            cleared.append("CH \(i + 1): chống hú")
+            cleared.append("CH \(i + 1): feedback suppressor")
         }
         for i in tuneChannels.dropFirst(Self.maxTuneChannels) {
             channels[i].autotune.enabled = false

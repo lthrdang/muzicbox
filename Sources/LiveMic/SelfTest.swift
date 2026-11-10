@@ -16,7 +16,7 @@ enum SelfTest {
         setvbuf(stdout, nil, _IOLBF, 0)
         // Headless: no Dock icon (otherwise a window-less app looks hung and gets force-quit).
         NSApplication.shared.setActivationPolicy(.prohibited)
-        signal(SIGTERM) { _ in print("SELFTEST: nhận SIGTERM — bị dừng từ bên ngoài"); exit(2) }
+        signal(SIGTERM) { _ in print("SELFTEST: got SIGTERM — stopped from outside"); exit(2) }
         func value(after flag: String) -> String? {
             guard let i = arguments.firstIndex(of: flag), i + 1 < arguments.count else { return nil }
             return arguments[i + 1]
@@ -65,10 +65,10 @@ enum SelfTest {
 
         print("SELFTEST (muted) \(seconds)s — mic permission: \(MicPermission.current)")
         if MicPermission.current != .granted { print("WARNING: no mic permission → input will be silence; engine/clock checks still valid") }
-        print("in:  \(devices.selectedInput?.name ?? "none")" + (engine.micEnabled ? "" : " — MIC OFF (không mở)"))
+        print("in:  \(devices.selectedInput?.name ?? "none")" + (engine.micEnabled ? "" : " — MIC OFF (not opened)"))
         if !engine.micEnabled {
-            print("trước START: \(engine.micUsageLine())")
-            print("trước START: \(micOffProbe(devices))")
+            print("before START: \(engine.micUsageLine())")
+            print("before START: \(micOffProbe(devices))")
         }
         print("out: \(devices.selectedOutput?.name ?? "none")")
 
@@ -138,7 +138,7 @@ enum SelfTest {
         let b = l.buses
         let buses = String(format: "MAIN %5.1f MON %5.1f SUB %5.1f FX %5.1f FXret %5.1f MONout %5.1f",
                            b.main.peakDb, b.mon.peakDb, b.sub.peakDb, b.fx.peakDb, b.fxReturn.peakDb, b.monitor.peakDb)
-        return (strips.isEmpty ? "không kênh hoạt động" : strips.joined(separator: " | ")) + " || " + buses
+        return (strips.isEmpty ? "no active channel" : strips.joined(separator: " | ")) + " || " + buses
             + (engine.monitorStatus.map { " (monitor: \($0))" } ?? "")
     }
 

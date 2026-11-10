@@ -62,7 +62,7 @@ final class RemoteControl {
         UserDefaults.standard.set(pin, forKey: Self.pinKey)
         // Open pages must log in again.
         server?.broadcast(event: "auth", data: "\"pin\"")
-        model?.engine.record("Remote: đổi PIN")
+        model?.engine.record("Remote: PIN changed")
     }
 
     private func start() async {
@@ -84,7 +84,7 @@ final class RemoteControl {
             timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 15, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.push() }
             }
-            model?.engine.record("Remote: bật, \(urls.first ?? "port \(p)")")
+            model?.engine.record("Remote: on, \(urls.first ?? "port \(p)")")
         } catch {
             isEnabled = false
             lastError = "Không mở được cổng mạng: \(error.localizedDescription)"
@@ -102,7 +102,7 @@ final class RemoteControl {
         clients = 0
         urls = []
         qrImage = nil
-        model?.engine.record("Remote: tắt")
+        model?.engine.record("Remote: off")
     }
 
     /// LAN addresses can change (Wi-Fi joins later); the Setup page calls this when shown.

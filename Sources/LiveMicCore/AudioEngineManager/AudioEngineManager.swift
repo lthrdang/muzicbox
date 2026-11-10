@@ -188,8 +188,8 @@ public final class AudioEngineManager {
         didSet {
             for i in learning.indices where i < oldValue.count && learning[i] != oldValue[i] {
                 analysis[i]?.suppressor.setLearning(learning[i])
-                record(learning[i] ? "CH \(i + 1) ring out: BẮT ĐẦU học"
-                                   : "CH \(i + 1) ring out: dừng học (\(mixer.channels[i].notches.count) notch cố định)")
+                record(learning[i] ? "CH \(i + 1) ring out: learning STARTED"
+                                   : "CH \(i + 1) ring out: learning stopped (\(mixer.channels[i].notches.count) fixed notches)")
             }
         }
     }
@@ -314,7 +314,7 @@ public final class AudioEngineManager {
     public var fastMeters = true {
         didSet {
             guard fastMeters != oldValue else { return }
-            record(fastMeters ? "Meter: 30 Hz (đang có giao diện hiển thị)" : "Meter: 2 Hz (không có giao diện nào hiển thị)")
+            record(fastMeters ? "Meters: 30 Hz (a UI is showing them)" : "Meters: 2 Hz (no UI is showing them)")
             startMeterTimer()
         }
     }
@@ -362,7 +362,7 @@ public final class AudioEngineManager {
 
     /// Emergency mute (Esc). The output stage fades to silence within 5 ms (monitor and sub too).
     public func panicMute() {
-        if !isMuted { record("MUTE khẩn cấp") }
+        if !isMuted { record("Emergency MUTE") }
         isMuted = true
     }
 
@@ -379,13 +379,13 @@ public final class AudioEngineManager {
         generation += 1
         teardown()
         runState = .stopped
-        record("Đã dừng")
+        record("Stopped")
     }
 
     /// Call after the user changes device or buffer size: restarts only if currently running.
     public func applyRouting() async {
         guard runState == .running else { return }
-        record("Đổi cấu hình → khởi động lại")
+        record("Configuration changed → restarting")
         teardown(keepTaps: true)
         await startEngine()
     }
@@ -403,7 +403,7 @@ public final class AudioEngineManager {
         }
         overloads = 0
         stats = EngineStats()
-        record("Reset bộ đếm")
+        record("Counters reset")
     }
 
     // MARK: - Sources
@@ -416,7 +416,7 @@ public final class AudioEngineManager {
         suppressRoutingRestart = true
         channelRouting[channel].source = source
         suppressRoutingRestart = false
-        record("CH \(channel + 1) nguồn: \(source.label)")
+        record("CH \(channel + 1) source: \(source.label)")
         if runState == .running || runState == .starting {
             restartTask?.cancel()
             teardown(keepTaps: true)
@@ -430,7 +430,7 @@ public final class AudioEngineManager {
     public func setMicEnabled(_ on: Bool) async {
         guard on != micEnabled else { return }
         micEnabled = on
-        record(on ? "MIC ON — mở lại thiết bị micro" : "MIC OFF — không mở thiết bị micro (chỉ app/sub/loa)")
+        record(on ? "MIC ON — opening the mic device again" : "MIC OFF — the mic device is not opened (apps/sub/speakers only)")
         if runState == .running || runState == .starting {
             restartTask?.cancel()
             teardown(keepTaps: true)
@@ -464,9 +464,9 @@ public final class AudioEngineManager {
             _ = StageUnits.register
             channelStatus = [String?](repeating: nil, count: Self.channelCount)
 
-            let inName = input?.name ?? (micEnabled ? "không kênh nào dùng interface (mic không mở)" : "MIC OFF")
+            let inName = input?.name ?? (micEnabled ? "no channel uses the interface (mic not opened)" : "MIC OFF")
             record("Start: \(inName) → \(output.name), buffer \(bufferSize)")
-            record("Nguồn kênh: " + routing.enumerated().filter { !$0.element.source.isOff }
+            record("Channel sources: " + routing.enumerated().filter { !$0.element.source.isOff }
                 .map { "CH \($0.offset + 1) \($0.element.source.label)" }.joined(separator: ", "))
 
             // 1. Unify the sample rate at 48 kHz when every device in use supports it.
@@ -487,7 +487,7 @@ public final class AudioEngineManager {
                     let tap = keptTaps.remove(at: k)
                     taps.append(tap)
                     tapUIDByKey[src.key] = tap.uid
-                    record("\(users): giữ tap [\(tap.id)] cho \(src.label)")
+                    record("\(users): keeping tap [\(tap.id)] for \(src.label)")
                     continue
                 }
                 // Right after an aggregate is torn down (restart), the HAL can refuse a new tap for a
@@ -497,8 +497,8 @@ public final class AudioEngineManager {
                         let tap = try ProcessTap.create(src, excludingBundleIDs: excluded)
                         taps.append(tap)
                         tapUIDByKey[src.key] = tap.uid
-                        record("\(users): tap [\(tap.id)] cho \(src.label)" + (excluded.isEmpty ? "" : " (trừ \(excluded.sorted().joined(separator: ", ")))")
-                               + (attempt > 0 ? " (lần thử \(attempt + 1))" : ""))
+                        record("\(users): tap [\(tap.id)] for \(src.label)" + (excluded.isEmpty ? "" : " (except \(excluded.sorted().joined(separator: ", ")))")
+                               + (attempt > 0 ? " (attempt \(attempt + 1))" : ""))
                         lastError = nil
                         break
                     } catch {
@@ -560,8 +560,8 @@ public final class AudioEngineManager {
             let needsAggregate = !taps.isEmpty || subDevice != nil || monitorDevice != nil || (input != nil && input?.id != output.id)
             if !needsAggregate {
                 ioDevice = output.id
-                record(input == nil ? "Không mở input, không tap/sub/monitor → dùng trực tiếp loa (chỉ output)"
-                                    : "Input và output cùng thiết bị → dùng trực tiếp")
+                record(input == nil ? "No input, no tap/sub/monitor → using the speakers directly (output only)"
+                                    : "Input and output are the same device → using it directly")
             } else {
                 let agg = try AggregateDevice.create(inputUID: input?.uid, outputUID: output.uid, tapUIDs: taps.map(\.uid),
                                                      subUID: subDevice?.uid, monitorUID: monitorDevice?.uid)
@@ -572,7 +572,7 @@ public final class AudioEngineManager {
                 record("Aggregate [\(agg.id)] sub-devices: \(agg.subDeviceUIDs.joined(separator: ", "))")
                 for (label, d) in [("mic", input), ("sub", subDevice), ("monitor", monitorDevice)] {
                     guard let d, d.uid != output.uid else { continue }
-                    record("Drift compensation cho \(label): \(agg.driftCompensationEnabled(uid: d.uid).map { $0 ? "BẬT" : "TẮT" } ?? "không đọc được")")
+                    record("Drift compensation for \(label): \(agg.driftCompensationEnabled(uid: d.uid).map { $0 ? "ON" : "OFF" } ?? "unreadable")")
                 }
             }
             guard myGeneration == generation else { return }
@@ -583,7 +583,7 @@ public final class AudioEngineManager {
 
             // 3. IO buffer size (set on the device; the AUHAL follows it).
             let bufStatus = CA.set(ioDevice, CA.address(kAudioDevicePropertyBufferFrameSize), bufferSize)
-            if bufStatus != noErr { record("Không đặt được buffer \(bufferSize) (OSStatus \(bufStatus))") }
+            if bufStatus != noErr { record("Could not set buffer \(bufferSize) (OSStatus \(bufStatus))") }
 
             // 4. Where every strip reads and where sub/monitor write, from the real layout.
             let layout = AggregateLayout.read(device: ioDevice, uid: aggregate?.uid ?? output.uid, expectedTaps: taps)
@@ -591,7 +591,7 @@ public final class AudioEngineManager {
             record("Layout: \(layout.summary)")
             let halIn = CA.channelCount(ioDevice, scope: kAudioObjectPropertyScopeInput)
             if captureInput && halIn != layout.totalInputs {
-                record("Cảnh báo layout: HAL báo \(halIn) kênh vào, các thành phần cộng lại \(layout.totalInputs)")
+                record("Layout warning: the HAL reports \(halIn) inputs, the members add up to \(layout.totalInputs)")
             }
             var plans = ChannelPlanner.strips(sources: routing.map(\.source), micEnabled: micEnabled, interfaceUID: input?.uid,
                                               tapUIDs: tapUIDByKey, layout: layout)
@@ -612,7 +612,7 @@ public final class AudioEngineManager {
             channelStatus = plans.map(\.status)
             for (i, p) in plans.enumerated() where !routing[i].source.isOff {
                 record("CH \(i + 1) [\(mixer.channels[i].name)] \(routing[i].source.label): "
-                       + (p.channels > 0 ? "kênh vào \(AggregateLayout.range(p.offset, p.channels))" : (p.status ?? "tắt")))
+                       + (p.channels > 0 ? "inputs \(AggregateLayout.range(p.offset, p.channels))" : (p.status ?? "off")))
             }
             let hardware = try HardwareIO(device: ioDevice, enableInput: captureInput, mixer: mixerKernel)
             if hardware.sampleRate != rate {
@@ -626,7 +626,7 @@ public final class AudioEngineManager {
                 if let o = ChannelPlanner.outputs(of: subDevice.uid, layout: layout), o.offset + o.channels <= Int(hardware.deviceOutputChannels) {
                     lm_io_set_sub(hardware.io, subKernel, UInt32(o.offset), UInt32(o.channels))
                     subActive = true
-                    record("SUB: \(subDevice.name) = kênh ra \(AggregateLayout.range(o.offset, o.channels))")
+                    record("SUB: \(subDevice.name) = outputs \(AggregateLayout.range(o.offset, o.channels))")
                 } else {
                     subStatus = "Thiết bị sub chưa xuất hiện trong aggregate (\(hardware.deviceOutputChannels) kênh ra)."
                     record("SUB: \(subStatus!)")
@@ -638,7 +638,7 @@ public final class AudioEngineManager {
                 if let o = ChannelPlanner.outputs(of: monitorDevice.uid, layout: layout), o.offset + o.channels <= Int(hardware.deviceOutputChannels) {
                     lm_io_set_monitor(hardware.io, monitorKernel, UInt32(o.offset), UInt32(o.channels))
                     monitorActive = true
-                    record("MONITOR: \(monitorDevice.name) = kênh ra \(AggregateLayout.range(o.offset, o.channels))")
+                    record("MONITOR: \(monitorDevice.name) = outputs \(AggregateLayout.range(o.offset, o.channels))")
                 } else {
                     monitorStatus = "Thiết bị monitor chưa xuất hiện trong aggregate (\(hardware.deviceOutputChannels) kênh ra)."
                     record("MONITOR: \(monitorStatus!)")
@@ -647,7 +647,7 @@ public final class AudioEngineManager {
             self.hardware = hardware
             let stereo = AVAudioFormat(standardFormatWithSampleRate: hardware.sampleRate, channels: 2)!
             record("I/O: device \(ioDevice), \(hardware.deviceInputChannels) in / \(hardware.deviceOutputChannels) out @ \(Int(hardware.sampleRate)) Hz, "
-                   + "\(channelActive.filter { $0 }.count) kênh hoạt động" + (micEnabled ? "" : ", MIC OFF"))
+                   + "\(channelActive.filter { $0 }.count) active channels" + (micEnabled ? "" : ", MIC OFF"))
 
             // 6. AVAudioEngine in manual-rendering realtime mode, driven by the AUHAL callback.
             let engine = AVAudioEngine()
@@ -702,9 +702,9 @@ public final class AudioEngineManager {
             installObservers()
             session = readSession(input: input, output: output, inChannels: hardware.deviceInputChannels,
                                   outChannels: hardware.deviceOutputChannels)
-            record("Độ trễ DSP: \(fx.latencyBreakdown); strip chậm nhất (autotune) \(String(format: "%.2f", maxStripLatency() * 1000)) ms")
+            record("DSP latency: \(fx.latencyBreakdown); slowest strip (autotune) \(String(format: "%.2f", maxStripLatency() * 1000)) ms")
             if let s = session {
-                record(String(format: "Đang chạy: %.0f Hz, buffer %u, độ trễ ước tính %.2f ms",
+                record(String(format: "Running: %.0f Hz, buffer %u, estimated latency %.2f ms",
                               s.sampleRate, s.bufferFrames, s.estimatedLatencyMs))
             }
             runningSince = Date()
@@ -717,7 +717,7 @@ public final class AudioEngineManager {
             }
         } catch {
             let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-            record("LỖI: \(message)")
+            record("ERROR: \(message)")
             teardown(keepTaps: true)   // tapped apps stay muted until START works or the user presses STOP
             if myGeneration == generation { runState = .failed(message) }
         }
@@ -845,7 +845,7 @@ public final class AudioEngineManager {
         onRoutingChange?(channelRouting)
         let sourcesChanged = channelRouting.map(\.source) != old.map(\.source)
         guard sourcesChanged, !suppressRoutingRestart, runState == .running || runState == .starting else { return }
-        record("Đổi nguồn kênh → khởi động lại")
+        record("Channel source changed → restarting")
         restartTask?.cancel()
         restartTask = Task { [weak self] in
             guard let self else { return }
@@ -910,17 +910,17 @@ public final class AudioEngineManager {
     /// Verification of MIC OFF: whether the selected mic device is running in any process
     /// (kAudioDevicePropertyDeviceIsRunningSomewhere; expected 0 with MIC OFF unless another app uses it).
     public func micUsageLine() -> String {
-        guard let mic = devices.selectedInput else { return "Kiểm tra mic: chưa chọn thiết bị mic" }
+        guard let mic = devices.selectedInput else { return "Mic check: no mic device selected" }
         let running = AudioDevice.isRunningSomewhere(mic.id).map { $0 ? "1" : "0" } ?? "?"
-        var line = "Kiểm tra mic: \(mic.name) IsRunningSomewhere = \(running)"
-            + " — MIC \(micEnabled ? "ON" : "OFF")" + (micEnabled ? "" : " (mong đợi 0 nếu không app nào khác dùng mic)")
-        if mic.uid == devices.selectedOutputUID { line += " (cùng thiết bị với loa: = 1 khi đang phát)" }
+        var line = "Mic check: \(mic.name) IsRunningSomewhere = \(running)"
+            + " — MIC \(micEnabled ? "ON" : "OFF")" + (micEnabled ? "" : " (expected 0 unless another app uses the mic)")
+        if mic.uid == devices.selectedOutputUID { line += " (same device as the speakers: 1 while playing)" }
         // IsRunningSomewhere counts every app; these say whether MuzicBox itself captures (a tap counts
         // as input too) and who else does.
         let own = ProcessTap.ownProcessIsRunningInput().map { $0 ? "1" : "0" } ?? "?"
         let others = ProcessTap.processesRunningInput()
-        line += "; MuzicBox IsRunningInput = \(own)" + (taps.isEmpty ? "" : " (gồm tap app)")
-            + "; tiến trình đang thu: \(others.isEmpty ? "không" : others.joined(separator: ", "))"
+        line += "; MuzicBox IsRunningInput = \(own)" + (taps.isEmpty ? "" : " (includes app taps)")
+            + "; processes capturing: \(others.isEmpty ? "none" : others.joined(separator: ", "))"
         return line
     }
 
@@ -930,7 +930,7 @@ public final class AudioEngineManager {
     private func unifySampleRate(_ devices: [AudioDevice]) async {
         let rate = Self.preferredSampleRate
         guard devices.allSatisfy({ $0.supports(sampleRate: rate) }) else {
-            record("Không phải mọi thiết bị hỗ trợ 48 kHz — để nguyên (\(devices.map { "\($0.nominalSampleRate)" }.joined(separator: " / ")))")
+            record("Not every device supports 48 kHz — left as is (\(devices.map { "\($0.nominalSampleRate)" }.joined(separator: " / ")))")
             return
         }
         for device in devices where device.nominalSampleRate != rate {
@@ -941,7 +941,7 @@ public final class AudioEngineManager {
             if devices.allSatisfy({ CA.get($0.id, CA.address(kAudioDevicePropertyNominalSampleRate), as: Float64.self) == rate }) { return }
             try? await Task.sleep(for: .milliseconds(20))
         }
-        record("Cảnh báo: sample rate chưa về 48 kHz sau 1 s")
+        record("Warning: sample rate not at 48 kHz after 1 s")
     }
 
     private func setRateIfSupported(_ d: AudioDevice) {
@@ -952,7 +952,7 @@ public final class AudioEngineManager {
 
     private func setNominalRate(_ device: AudioDeviceID, _ rate: Double) {
         let status = CA.set(device, CA.address(kAudioDevicePropertyNominalSampleRate), Float64(rate))
-        if status != noErr { record("Không đặt được sample rate cho device \(device) (OSStatus \(status))") }
+        if status != noErr { record("Could not set the sample rate of device \(device) (OSStatus \(status))") }
     }
 
     nonisolated static func shortUID(_ uid: String) -> String { uid.split(separator: ":").dropFirst().first.map(String.init) ?? "?" }
@@ -967,7 +967,7 @@ public final class AudioEngineManager {
         let freshOut = AudioDevice.load(output.id) ?? output
         var outHW = freshOut.outputHardwareLatency
         if aggregate != nil, let agg = AudioDevice.load(ioDevice) {
-            record("HW latency (frames) — mic: \(inHW), loa: \(outHW), aggregate báo in/out: \(agg.inputHardwareLatency)/\(agg.outputHardwareLatency)")
+            record("HW latency (frames) — mic: \(inHW), speakers: \(outHW), aggregate reports in/out: \(agg.inputHardwareLatency)/\(agg.outputHardwareLatency)")
             if input != nil { inHW = max(inHW, agg.inputHardwareLatency) }
             outHW = max(outHW, agg.outputHardwareLatency)
         }
@@ -1002,8 +1002,8 @@ public final class AudioEngineManager {
         // The device changed underneath us (rate, channel layout, died) → rebuild.
         let watched: [(AudioObjectPropertySelector, String)] = [
             (kAudioDevicePropertyNominalSampleRate, "sample rate"),
-            (kAudioDevicePropertyStreamConfiguration, "cấu hình kênh"),
-            (kAudioDevicePropertyDeviceIsAlive, "thiết bị không còn hoạt động"),
+            (kAudioDevicePropertyStreamConfiguration, "channel layout"),
+            (kAudioDevicePropertyDeviceIsAlive, "device no longer alive"),
         ]
         for (selector, label) in watched {
             var a = CA.address(selector, kAudioObjectPropertyScopeWildcard)
@@ -1054,11 +1054,11 @@ public final class AudioEngineManager {
         // Core Audio can deliver a change that was queued before STOP removed the listeners
         // (stopping the hardware itself triggers some). Never restart an engine the user stopped.
         guard runState == .running || runState == .starting else {
-            record("Bỏ qua đổi cấu hình (\(what)) — đang dừng")
+            record("Ignoring configuration change (\(what)) — stopped")
             return
         }
         carried.configChanges += 1
-        record("Thiết bị đổi cấu hình: \(what) → khởi động lại")
+        record("Device configuration changed: \(what) → restarting")
         scheduleRestart()
     }
 
@@ -1094,7 +1094,7 @@ public final class AudioEngineManager {
                 self.generation += 1
                 self.teardown(keepTaps: true)
                 self.runState = .failed("Thiết bị liên tục đổi cấu hình — đã dừng. Bấm START để thử lại.")
-                self.record("Quá nhiều lần khởi động lại trong 10 s — dừng")
+                self.record("Too many restarts within 10 s — stopping")
                 return
             }
             self.carried.restarts += 1
@@ -1153,7 +1153,7 @@ public final class AudioEngineManager {
         guard mixer.channels.indices.contains(i) else { return }
         analysis[i]?.suppressor.reset(includeFixed: includeFixed)
         if includeFixed { mixer.channels[i].notches = [] }
-        record("CH \(i + 1): " + (includeFixed ? "reset tất cả notch" : "reset notch động"))
+        record("CH \(i + 1): " + (includeFixed ? "reset all notches" : "reset live notches"))
     }
 
     /// Broad EQ cut over a notch cluster, using the channel EQ's mid band. Clicking again on the same
@@ -1173,7 +1173,7 @@ public final class AudioEngineManager {
         b.gainDb = sameRegion ? max(-12, b.gainDb - 3) : -3
         eq[keyPath: key] = b
         mixer.channels[i].eq = eq.clamped()
-        record(String(format: "CH %d: EQ cắt rộng %.0f Hz, Q %.2f, %.0f dB (cụm %d notch %.0f–%.0f Hz)",
+        record(String(format: "CH %d: broad EQ cut %.0f Hz, Q %.2f, %.0f dB (cluster of %d notches %.0f–%.0f Hz)",
                       i + 1, center, b.q, b.gainDb, cluster.count, cluster.lowHz, cluster.highHz))
     }
 

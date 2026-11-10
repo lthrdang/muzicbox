@@ -1,99 +1,133 @@
-# Prompt cho Claude Code — App "MuzicBox" (macOS)
+# Claude Code prompt — the "MuzicBox" app (macOS)
 
-Cách dùng: tạo thư mục dự án trống, lưu file này thành `SPEC.md` trong đó, mở Claude Code tại thư mục đó và gõ: "Đọc SPEC.md và làm theo, bắt đầu từ Phase 0. Dừng sau mỗi phase để tôi test."
+How to use: create an empty project folder, save this file in it as `SPEC.md`, open Claude Code in
+that folder and type: "Read SPEC.md and follow it, starting with Phase 0. Stop after each phase so I
+can test."
 
-## Bối cảnh
+This is the original specification. What was actually built (and how it evolved, e.g. the 8-channel
+mixer) is described in [README.md](README.md) and [docs/design/](docs/design/).
 
-Tôi cần một app macOS native để đưa giọng từ mic ra loa theo thời gian thực (độ trễ thấp), có hiệu ứng giọng (reverb, echo, EQ…) và chống hú (feedback suppression), dùng để hát karaoke nhẹ hoặc nói trong phòng làm việc.
+## Context
 
-Phần cứng:
+I need a native macOS app that sends my voice from a mic to the speakers in real time (low latency),
+with voice effects (reverb, echo, EQ…) and feedback suppression, for light karaoke or speaking in my
+office.
 
-* Mac mini M4 (Apple Silicon, macOS mới nhất).
-* Mic Maono DGM20: mic condenser USB-C, cardioid, 48 kHz/24-bit, có nút chống ồn ENC trên thân mic (tôi sẽ tắt ENC khi hát).
-* Loa kiểm âm Edifier MR4 (+ sub Edifier T5), nối với Mac qua cổng ra analog/thiết bị output tôi chọn trong app.
+Hardware:
 
-Vì mic và loa là hai thiết bị âm thanh khác nhau, mỗi cái có đồng hồ riêng, app phải xử lý được việc lệch đồng hồ (clock drift) để không bị lách tách hay tăng độ trễ khi chạy lâu.
+* Mac mini M4 (Apple Silicon, latest macOS).
+* Maono DGM20 mic: USB-C condenser, cardioid, 48 kHz/24-bit, with an ENC noise-cancelling button on its
+  body (I turn ENC off when singing).
+* Edifier MR4 studio monitors (+ Edifier T5 sub), connected to the Mac through the analog output /
+  the output device I pick in the app.
 
-## Yêu cầu kỹ thuật
+Because the mic and the speakers are two different audio devices, each with its own clock, the app
+must handle clock drift so there are no clicks and no growing latency on long runs.
 
-* Ngôn ngữ: Swift 5.9+, UI bằng SwiftUI, audio bằng AVAudioEngine + Core Audio (AudioToolbox) khi cần.
-* Target: macOS 14+. Build được bằng dòng lệnh (`xcodebuild` hoặc Swift Package + app bundle). Sau mỗi thay đổi phải tự build cho tới khi hết lỗi compile.
-* Có quyền dùng mic: `NSMicrophoneUsageDescription` trong Info.plist; nếu bật sandbox thì thêm entitlement `com.apple.security.device.audio-input`.
-* Không dùng thư viện bên thứ ba trừ khi thật cần thiết và hỏi tôi trước.
-* Code chia module rõ ràng: `AudioEngineManager`, `DeviceManager`, `DSP/` (từng hiệu ứng), `FeedbackSuppressor/`, `UI/`, `Presets/`.
-* Không cấp phát bộ nhớ, không khoá (lock), không gọi Swift runtime nặng trong audio render thread. Tham số từ UI truyền sang audio thread bằng atomic hoặc AUParameter.
+## Technical requirements
 
-## Chuỗi xử lý tín hiệu (thứ tự)
+* Language: Swift 5.9+, SwiftUI for the UI, AVAudioEngine + Core Audio (AudioToolbox) where needed.
+* Target: macOS 14+. Buildable from the command line (`xcodebuild` or a Swift package + app bundle).
+  After every change, build until there are no compile errors.
+* Microphone permission: `NSMicrophoneUsageDescription` in Info.plist; with the sandbox on, add the
+  `com.apple.security.device.audio-input` entitlement.
+* No third-party libraries unless truly necessary, and ask me first.
+* Clearly separated modules: `AudioEngineManager`, `DeviceManager`, `DSP/` (one per effect),
+  `FeedbackSuppressor/`, `UI/`, `Presets/`.
+* No memory allocation, no locks and no heavy Swift runtime calls on the audio render thread.
+  Parameters go from the UI to the audio thread through atomics or AUParameters.
+
+## Signal chain (in order)
 
 ```
 Mic input
  → Input gain + meter
- → High-pass filter (mặc định 100 Hz, chỉnh 60–200 Hz)
- → Noise gate (tắt/bật, ngưỡng chỉnh được)
- → Feedback Suppressor (tự viết, xem bên dưới)
- → EQ 3 band (Low shelf / Mid peak có chỉnh tần số / High shelf)
- → Compressor (AU DynamicsProcessor của Apple)
- → [Slot plugin AU bên thứ ba — tuỳ chọn, ví dụ Waves X-FDBK]
+ → High-pass filter (default 100 Hz, adjustable 60–200 Hz)
+ → Noise gate (on/off, adjustable threshold)
+ → Feedback Suppressor (custom, see below)
+ → 3-band EQ (low shelf / mid peak with adjustable frequency / high shelf)
+ → Compressor (Apple's DynamicsProcessor AU)
+ → [Third-party AU plugin slot — optional, e.g. Waves X-FDBK]
  → Delay/Echo (AVAudioUnitDelay: time, feedback, mix)
  → Reverb (AVAudioUnitReverb: preset + wet/dry)
- → Limiter cuối (AU PeakLimiter) — luôn bật, để bảo vệ loa
+ → Final limiter (PeakLimiter AU) — always on, to protect the speakers
  → Master volume + meter
  → Output device
 ```
 
-Mỗi khối có nút bypass.
+Every block has a bypass button.
 
-## Chống hú — yêu cầu thuật toán
+## Feedback suppression — algorithm requirements
 
-Viết dưới dạng một node DSP riêng (ví dụ một subclass của `AUAudioUnit` đăng ký in-process, hoặc cách tương đương có độ trễ thấp), gồm 2 phần:
+Write it as its own DSP node (for example an in-process `AUAudioUnit` subclass, or an equivalent
+low-latency approach), in two parts:
 
-1. Bộ phát hiện (chạy ngoài render thread hoặc nhẹ trong thread):
-   * FFT trên tín hiệu sau high-pass (ví dụ cửa sổ 4096 mẫu, hop 512 ở 48 kHz, cửa sổ Hann). Dùng `Accelerate/vDSP`.
-   * Một đỉnh phổ bị coi là "nghi hú" khi thoả tất cả các điều kiện sau:
-      * Nổi cao hơn mức trung bình xung quanh ≥ ngưỡng PAPR (mặc định ~ 15 dB, chỉnh được);
-      * Tồn tại liên tục ≥ N khung (mặc định ~ 300 ms);
-      * Tần số ổn định (lệch ≤ vài Hz giữa các khung; giọng người có vibrato nên sẽ dao động nhiều hơn);
-      * Không có chuỗi hài (harmonics) rõ rệt kiểu giọng hát (hú thường là một tần số đơn lẻ);
-      * Biên độ đang tăng hoặc giữ ở mức cao.
-2. Bộ lọc:
-   * Tối đa 12 bộ lọc notch (biquad, Q cao ~ 20–40), độ cắt tăng theo bậc (−3 dB mỗi lần, tối đa −18 dB).
-   * Có chế độ notch cố định (fixed) — giữ lại sau khi "ring out" — và notch động (live), tự nhả dần sau một thời gian nếu không còn hú.
-   * Nút "Ring out / Learn": tôi tăng âm lượng dần, app tự đặt notch cố định cho các tần số gây hú rồi lưu lại vào preset.
-   * Nút Reset notch.
-3. UI hiển thị đồ thị phổ và vị trí, độ sâu của các notch đang hoạt động.
-4. Unit test bằng tín hiệu tổng hợp:
-   * Sóng sine ổn định, tăng dần → PHẢI phát hiện và cắt.
-   * Tín hiệu giả giọng (có hài + vibrato ±5 Hz) ngân 2 giây → KHÔNG được cắt.
-   * Tiếng ồn trắng → không đặt notch.
+1. Detector (off the render thread, or very light on it):
+   * FFT of the post-high-pass signal (e.g. 4096-sample window, hop 512 at 48 kHz, Hann window). Use
+     `Accelerate/vDSP`.
+   * A spectral peak is "suspected feedback" only when all of these hold:
+      * It stands above the surrounding average by ≥ a PAPR threshold (default ~15 dB, adjustable);
+      * It persists for ≥ N frames (default ~300 ms);
+      * Its frequency is stable (a few Hz at most between frames; a human voice has vibrato and moves
+        more);
+      * It has no clear voice-like harmonic series (feedback is usually a single frequency);
+      * Its level is rising or staying high.
+2. Filters:
+   * Up to 12 notch filters (biquad, high Q ~20–40), cut deepening in steps (−3 dB each time, at most
+     −18 dB).
+   * A fixed-notch mode — kept after "ring out" — and live notches that release gradually after a while
+     without feedback.
+   * A "Ring out / Learn" button: I raise the volume slowly, the app places fixed notches at the
+     frequencies that ring and saves them in the preset.
+   * A notch reset button.
+3. The UI shows a spectrum graph and the position and depth of the active notches.
+4. Unit tests with synthetic signals:
+   * A steady, rising sine → MUST be detected and cut.
+   * A fake voice (harmonics + ±5 Hz vibrato) held for 2 seconds → must NOT be cut.
+   * White noise → no notches.
 
-## Giao diện
+## User interface
 
-* Chọn input device và output device (liệt kê qua Core Audio, cập nhật khi cắm/rút thiết bị).
-* Hiển thị: sample rate, buffer size, độ trễ ước tính (ms) cả vòng.
-* Chọn buffer size: 64 / 128 / 256 / 512 (mặc định 128).
-* Thanh trượt cho từng tham số; meter vào/ra; spectrum analyzer.
-* Nút START/STOP lớn và nút MUTE khẩn cấp (phím tắt: Space hoặc Esc) — mute ngay lập tức khi hú.
-* Khi khởi động, app luôn ở trạng thái mute, master volume ở mức thấp.
-* Preset: lưu/tải dạng JSON (ví dụ "Nói", "Karaoke", "Ballad nhiều reverb"), kèm notch cố định đã học.
+* Choose the input and output devices (listed through Core Audio, updated when devices are plugged in
+  or removed).
+* Show: sample rate, buffer size, estimated round-trip latency (ms).
+* Buffer size choice: 64 / 128 / 256 / 512 (default 128).
+* A slider for each parameter; input/output meters; spectrum analyzer.
+* A big START/STOP button and an emergency MUTE button (shortcut: Space or Esc) — mutes at once when
+  it rings.
+* At launch the app is always muted, with the master volume low.
+* Presets: save/load as JSON (e.g. "Nói" (speech), "Karaoke", "Ballad nhiều reverb" (ballad, lots of
+  reverb)), including the learned fixed notches.
 
-## Xử lý thiết bị và lệch đồng hồ
+## Devices and clock drift
 
-* Mic và loa là hai thiết bị khác nhau. Hãy kiểm tra xem AVAudioEngine có chạy ổn định khi input và output là hai device riêng hay không. Nếu không ổn định (drift, lách tách, lỗi format), tạo Aggregate Device riêng tư bằng code (`AudioHardwareCreateAggregateDevice`) với output làm clock chính và bật drift compensation cho mic; xoá aggregate device khi thoát app.
-* Thống nhất sample rate 48 kHz nếu cả hai thiết bị hỗ trợ.
-* Xử lý thông báo `AVAudioEngineConfigurationChange` (cắm/rút thiết bị) mà app không bị crash.
+* The mic and the speakers are different devices. Check whether AVAudioEngine runs stably with input
+  and output on two separate devices. If not (drift, clicks, format errors), create a private Aggregate
+  Device in code (`AudioHardwareCreateAggregateDevice`) with the output as the main clock and drift
+  compensation enabled for the mic; destroy the aggregate device when the app quits.
+* Use 48 kHz for both devices when both support it.
+* Handle `AVAudioEngineConfigurationChange` (devices plugged in or removed) without crashing.
 
-## Lộ trình — DỪNG sau mỗi phase để tôi test bằng tai
+## Roadmap — STOP after each phase so I can test by ear
 
-* Phase 0: Dựng project, xin quyền mic, liệt kê thiết bị, build chạy được. Viết README ngắn hướng dẫn build và chạy.
-* Phase 1: Đưa mic ra loa thẳng (không hiệu ứng) + chọn thiết bị + buffer size + meter + mute + hiển thị độ trễ. Tiêu chí: nghe được giọng, không lách tách sau 10 phút chạy, độ trễ hiển thị < 15 ms ở buffer 128.
-* Phase 2: High-pass, gate, EQ, compressor, delay, reverb, limiter + bypass + preset.
-* Phase 3: Spectrum analyzer + Feedback Suppressor + unit test + chế độ Ring out.
-* Phase 4: Slot plugin AU bên thứ ba (dùng `AVAudioUnitComponentManager` để liệt kê effect AU đã cài, nạp vào chuỗi và mở giao diện riêng của plugin).
-* Phase 5: Hoàn thiện: phím tắt, lưu cấu hình lần cuối, xử lý lỗi, tối ưu CPU.
+* Phase 0: set up the project, request mic permission, list devices, build and run. Write a short
+  README on how to build and run.
+* Phase 1: mic straight to the speakers (no effects) + device choice + buffer size + meters + mute +
+  latency display. Criteria: the voice is audible, no clicks after 10 minutes, displayed latency
+  < 15 ms at buffer 128.
+* Phase 2: high-pass, gate, EQ, compressor, delay, reverb, limiter + bypass + presets.
+* Phase 3: spectrum analyzer + Feedback Suppressor + unit tests + Ring out mode.
+* Phase 4: third-party AU plugin slot (list installed effect AUs with `AVAudioUnitComponentManager`,
+  load one into the chain and open the plugin's own UI).
+* Phase 5: polish: shortcuts, remembering the last configuration, error handling, CPU optimisation.
 
-## Cách làm việc với tôi
+## Working with me
 
-* Bạn không nghe được âm thanh. Sau mỗi phase, hãy liệt kê chính xác các bước để tôi test và những gì tôi cần báo lại (ví dụ: chụp màn hình spectrum, độ trễ hiển thị, có lách tách không, hú ở khoảng tần số nào).
-* Thêm log/debug overlay (CPU của audio thread, số lần buffer underrun hoặc overrun) để tôi gửi lại khi có lỗi.
-* Khi có lựa chọn kiến trúc quan trọng, nói ngắn gọn các phương án rồi chọn phương án đơn giản, ổn định nhất.
-* Mỗi phase xong thì commit git với message rõ ràng.
+* You can't hear audio. After each phase, list exactly how I should test and what I should report
+  back (e.g. a screenshot of the spectrum, the displayed latency, whether there are clicks, which
+  frequency range rings).
+* Add a log/debug overlay (audio-thread CPU, buffer underrun/overrun counts) that I can send back when
+  something goes wrong.
+* For important architecture choices, briefly list the options, then pick the simplest, most stable
+  one.
+* Commit to git with a clear message after each phase.

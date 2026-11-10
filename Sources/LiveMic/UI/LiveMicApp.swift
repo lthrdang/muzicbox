@@ -169,7 +169,7 @@ final class AppModel {
         guard uid != devices.selectedSubOutputUID else { return }
         devices.selectedSubOutputUID = uid
         UserDefaults.standard.set(uid, forKey: Self.subDeviceKey)
-        engine.record("SUB: thiết bị → \(uid.flatMap { devices.device(uid: $0)?.name } ?? "không dùng")")
+        engine.record("SUB: device → \(uid.flatMap { devices.device(uid: $0)?.name } ?? "none")")
         // MixerView's onChange(selectedSubOutputUID) restarts a running engine.
     }
 
@@ -192,7 +192,7 @@ final class AppModel {
         }
         let routing = ChannelRouting.defaults(appSource: app)
         if let d = try? JSONEncoder().encode(routing) { ud.set(d, forKey: Self.routingKey) }
-        engine.record("Routing: chuyển từ bản 1 kênh — CH 1 = In 1, CH 2 = \(app.label)")
+        engine.record("Routing: migrated from the single-channel version — CH 1 = In 1, CH 2 = \(app.label)")
         return routing
     }
 
@@ -218,7 +218,7 @@ final class AppModel {
         guard uid != devices.selectedMonitorOutputUID else { return }
         devices.selectedMonitorOutputUID = uid
         UserDefaults.standard.set(uid, forKey: Self.monitorDeviceKey)
-        engine.record("MONITOR: thiết bị → \(uid.flatMap { devices.device(uid: $0)?.name } ?? "không dùng")")
+        engine.record("MONITOR: device → \(uid.flatMap { devices.device(uid: $0)?.name } ?? "none")")
         Task { await engine.applyRouting() }
     }
 
@@ -237,7 +237,7 @@ final class AppModel {
         currentPresetName = name
         engine.mixer = p.mixer
         presetMessage = nil
-        engine.record("Nạp preset “\(name)”")
+        engine.record("Loaded preset “\(name)”")
     }
 
     func savePreset(as name: String) {
@@ -246,7 +246,7 @@ final class AppModel {
             currentPresetName = p.name
             newPresetName = ""
             presetMessage = "Đã lưu “\(p.name)”"
-            engine.record("Lưu preset “\(p.name)”")
+            engine.record("Saved preset “\(p.name)”")
         } catch {
             presetMessage = error.localizedDescription
         }
@@ -288,7 +288,7 @@ final class AppModel {
         if !shown.isEmpty { MeterTicker.shared.wake() }
         if engine.fastMeters != demand {
             engine.fastMeters = demand
-            engine.record("Hiển thị: " + (shown.isEmpty ? "không có cửa sổ" : shown.map { String(describing: type(of: $0)) }.joined(separator: ", "))
+            engine.record("Showing: " + (shown.isEmpty ? "no window" : shown.map { String(describing: type(of: $0)) }.joined(separator: ", "))
                           + ", web \(remote.clients) máy")
         }
     }
