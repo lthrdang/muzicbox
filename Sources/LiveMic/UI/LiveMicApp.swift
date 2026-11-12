@@ -22,6 +22,8 @@ struct LiveMicApp: App {
         }
         .defaultSize(width: 1440, height: 860)
         .windowResizability(.contentMinSize)
+        // The top bar is the title bar: traffic lights sit inside it (see `TitleAreaView`).
+        .windowStyle(.hiddenTitleBar)
 
         // Menu-bar icon with a quick mixer. Closing the main window keeps LiveMic running here.
         MenuBarExtra {
@@ -58,6 +60,8 @@ final class AppModel {
     var consoleFraction = MixerLayout.defaultConsoleFraction
     /// Screen hidden: the console row takes the whole window (double-click the divider).
     var screenCollapsed = false
+    /// The mixer window is in full screen: no traffic lights to leave room for in the top bar.
+    var fullScreen = false
 
     // Presets
     var currentPresetName = PresetStore.defaultPresetName
@@ -342,6 +346,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         installKeyMonitor()
         watchWindowClose()
         watchVisibility()
+        watchFullScreen()
         model.remote.startIfEnabled()
     }
 
@@ -385,6 +390,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // Re-check once the window has finished appearing/closing.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
                     MainActor.assumeIsolated { self?.model.updateMeterDemand() }
+                }
+            }
+        }
+    }
+
+    /// Full screen has no title bar: the top bar drops the traffic-light gap, and the (empty) toolbar
+    /// that makes the title bar 52 pt tall is hidden so it does not cover the top bar.
+    private func watchFullScreen() {
+        let nc = NotificationCenter.default
+        for (name, entering) in [(NSWindow.willEnterFullScreenNotification, true), (NSWindow.willExitFullScreenNotification, false)] {
+            nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                MainActor.assumeIsolated {
+                    guard let w = note.object as? NSWindow, w.identifier?.rawValue.hasPrefix(AppModel.mixerWindowID) == true else { return }
+                    w.toolbar?.isVisible = !entering
+                    self?.model.fullScreen = entering
                 }
             }
         }

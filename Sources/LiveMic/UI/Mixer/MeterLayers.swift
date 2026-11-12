@@ -341,3 +341,74 @@ struct FastHBar: NSViewRepresentable {
         CGSize(width: proposal.width ?? 60, height: height)
     }
 }
+
+// MARK: - Live status tag (CLIP)
+
+/// A status tag that shows only while `read` is true, polled on the shared meter ticker: live meter
+/// flags (`engine.live`) are not observed, so SwiftUI never re-renders for them.
+final class LiveTagView: NSView, MeterTicking {
+    var read: () -> Bool = { false }
+    private let box = NSView()
+    private let label: NSTextField
+    private var shown: Bool?
+
+    init(text: String, color: NSColor) {
+        label = NSTextField(labelWithString: text)
+        super.init(frame: .zero)
+        box.wantsLayer = true
+        box.layer?.backgroundColor = color.cgColor
+        box.layer?.cornerRadius = 2
+        box.layer?.borderWidth = 1
+        box.layer?.borderColor = MeterPaint.edge
+        label.font = NSFont.systemFont(ofSize: 10, weight: .bold, width: .condensed)
+        label.textColor = NSColor(Console.keyText)
+        label.alignment = .center
+        box.addSubview(label)
+        // Hide the inner box, never the view itself: the ticker skips hidden views.
+        box.isHidden = true
+        addSubview(box)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    /// Clicks go to the scribble strip underneath.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { MeterTicker.shared.add(self); refresh() } else { MeterTicker.shared.remove(self) }
+    }
+
+    override func layout() {
+        super.layout()
+        box.frame = bounds
+        let h = label.intrinsicContentSize.height
+        label.frame = NSRect(x: 0, y: ((bounds.height - h) / 2).rounded(), width: bounds.width, height: h)
+    }
+
+    func refresh() {
+        let on = read()
+        guard on != shown else { return }
+        shown = on
+        box.isHidden = !on
+    }
+}
+
+/// `CLIP`-style tag driven by an unobserved live flag.
+struct FastTag: NSViewRepresentable {
+    let text: String
+    var color: Color = Console.mute
+    let read: () -> Bool
+
+    func makeNSView(context: Context) -> LiveTagView {
+        let v = LiveTagView(text: text, color: NSColor(color))
+        v.read = read
+        return v
+    }
+
+    func updateNSView(_ v: LiveTagView, context: Context) { v.read = read }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: LiveTagView, context: Context) -> CGSize? {
+        CGSize(width: 30, height: 14)
+    }
+}

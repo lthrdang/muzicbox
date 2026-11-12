@@ -679,23 +679,70 @@ struct StripPanel<Content: View>: View {
     }
 }
 
-/// Scribble strip: solid colour block with the channel / bus name in dark text.
+/// Scribble strip: solid colour block with the bus name in dark text, and an optional status tag
+/// (e.g. `MUTED`) at the right.
 struct Scribble: View {
     let title: String
     let subtitle: String
     let color: Color
+    var tag: String?
+    var tagColor: Color = Console.mute
 
     var body: some View {
-        VStack(spacing: 0) {
-            Text(title).font(Console.labelFont(16, weight: .bold)).tracking(1).foregroundStyle(Console.keyText).lineLimit(1)
-            Text(subtitle).font(Console.labelFont(10)).tracking(0.5).foregroundStyle(Console.keyText.opacity(0.75)).lineLimit(1)
+        HStack(alignment: .top, spacing: 3) {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(title).font(Console.labelFont(16, weight: .bold)).tracking(1).foregroundStyle(Console.keyText).lineLimit(1)
+                Text(subtitle).font(Console.labelFont(10)).tracking(0.3).foregroundStyle(Console.keyText.opacity(0.75))
+                    .lineLimit(1).minimumScaleFactor(0.85)
+            }
+            .textCase(.uppercase)
+            Spacer(minLength: 0)
+            if let tag { ConsoleTag(text: tag, color: tagColor).padding(.top, 3) }
         }
-        .textCase(.uppercase)
-        .padding(.horizontal, 4)
+        .padding(.horizontal, 5)
         .frame(maxWidth: .infinity, minHeight: 34)
-        .background(RoundedRectangle(cornerRadius: 2).fill(color))
-        .overlay(alignment: .top) { Rectangle().fill(Color.white.opacity(0.35)).frame(height: 1).padding(1) }
-        .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(Console.edge, lineWidth: 1))
+        .background(ScribbleFace(color: color))
+        .contentShape(Rectangle())
+    }
+}
+
+/// Background of a scribble strip: the solid colour, a top highlight and the 1 px black edge.
+struct ScribbleFace: View {
+    let color: Color
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 2).fill(color)
+            .overlay(alignment: .top) { Rectangle().fill(Color.white.opacity(0.35)).frame(height: 1).padding(1) }
+            .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(Console.edge, lineWidth: 1))
+    }
+}
+
+/// Small status tag (`PFL`, `CLIP`, `MUTED`, `LỖI`): dark text on the solid status colour.
+struct ConsoleTag: View {
+    let text: String
+    var color: Color = Console.mute
+
+    var body: some View {
+        Text(text).font(Console.labelFont(10, weight: .bold)).tracking(0.8).textCase(.uppercase)
+            .foregroundStyle(Console.keyText).lineLimit(1).fixedSize()
+            .padding(.horizontal, 4).frame(height: 14)
+            .background(RoundedRectangle(cornerRadius: 2).fill(color))
+            .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(Console.edge, lineWidth: 1))
+    }
+}
+
+/// Keyboard key-cap printed on a key (`Space`, `Esc`).
+struct KeyCap: View {
+    let text: String
+    /// On a lit key: dark ink on the key's colour.
+    var lit = false
+
+    var body: some View {
+        Text(text).font(Console.labelFont(10, weight: .bold)).tracking(0.8).textCase(.uppercase)
+            .foregroundStyle(lit ? Console.keyText : Console.label).lineLimit(1).fixedSize()
+            .padding(.horizontal, 4).frame(height: 15)
+            .background(RoundedRectangle(cornerRadius: 2).fill(lit ? Color.black.opacity(0.18) : Console.well))
+            .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(lit ? Color.black.opacity(0.45) : Console.edge, lineWidth: 1))
     }
 }
 
@@ -717,12 +764,15 @@ struct LCDReadout: View {
     let text: String
     var muted = false
     var size: CGFloat = 11
+    /// Take the whole width offered (master strips) instead of hugging the text.
+    var fill = false
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 2)
         Text(text)
-            .font(Console.monoFont(size)).lineLimit(1)
+            .font(Console.monoFont(size)).lineLimit(1).minimumScaleFactor(0.7)
             .foregroundStyle(muted ? Console.mute : Console.lcd)
+            .frame(maxWidth: fill ? .infinity : nil)
             .padding(.horizontal, size >= 16 ? 6 : 5).padding(.vertical, size >= 16 ? 4 : 2)
             .background(shape.fill(muted ? Console.lcdMutedBackground : Console.lcdBackground))
             .overlay(alignment: .top) {
@@ -739,14 +789,17 @@ struct StateLight: View {
     let text: String
     let color: Color
     var solid = false
+    /// Tighter text and padding, for the narrow top bar.
+    var compact = false
 
     var body: some View {
         let ink = solid ? Console.keyText : color
-        HStack(spacing: 7) {
+        HStack(spacing: compact ? 5 : 7) {
             Circle().fill(ink).frame(width: 7, height: 7).shadow(color: solid ? .clear : color, radius: 3)
-            Text(text).font(Console.labelFont(13, weight: .bold)).tracking(1.5).textCase(.uppercase).foregroundStyle(ink).lineLimit(1)
+            Text(text).font(Console.labelFont(compact ? 12 : 13, weight: .bold)).tracking(compact ? 0.6 : 1.5).textCase(.uppercase)
+                .foregroundStyle(ink).lineLimit(1).fixedSize()
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, compact ? 7 : 10)
         .frame(height: 26)
         .background(RoundedRectangle(cornerRadius: 2).fill(solid ? color : Console.well))
         .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(Console.edge, lineWidth: 1))
@@ -810,8 +863,24 @@ struct SegmentedKeys<Value: Hashable>: View {
     }
 }
 
-/// Label of a console `Menu`: recessed black window, mono text, chevron. Use it as the menu's label
-/// with `.menuStyle(.borderlessButton)`, `.menuIndicator(.hidden)` and `.buttonStyle(.plain)`.
+/// A `Menu` whose label is drawn by SwiftUI (plain button style, no system chrome or indicator).
+/// While a snapshot renders, only the label is laid out: ImageRenderer cannot draw the AppKit menu.
+struct ConsoleMenu<Items: View, Label: View>: View {
+    @ViewBuilder var items: () -> Items
+    @ViewBuilder var label: () -> Label
+
+    var body: some View {
+        if Snapshot.isRendering {
+            label()
+        } else {
+            Menu(content: items, label: label)
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+                .focusable(false)
+        }
+    }
+}
+
+/// Label of a `ConsoleMenu`: recessed black window, mono text, chevron.
 struct ConsoleMenuLabel: View {
     let text: String
     /// 28 pt / 12 pt text instead of 22 pt / 10 pt.
