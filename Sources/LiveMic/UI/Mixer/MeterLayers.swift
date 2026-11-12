@@ -59,51 +59,97 @@ protocol MeterTicking: NSView {
 
 private func cg(_ c: Color) -> CGColor { NSColor(c).cgColor }
 
-private let meterStops: [(Color, CGFloat)] = [(.green, 0), (.green, 0.70), (.yellow, 0.85), (.red, 0.97)]
+// LED-segment look shared by both meters. Colours are resolved once; a tick only moves frames and
+// swaps these cached references.
+private enum MeterPaint {
+    /// −12 and −3 dBFS on the −60…0 scale of `Fmt.meterFraction`.
+    static let midStart = 0.8, hotStart = 0.95
+    static let locations: [NSNumber] = [0, NSNumber(value: midStart), NSNumber(value: midStart),
+                                        NSNumber(value: hotStart), NSNumber(value: hotStart), 1]
+    static let ok = cg(Console.ok), mid = cg(Console.meterMid), hot = cg(Console.mute)
+    /// Green to −12 dBFS, amber to −3, red above (hard steps).
+    static let level: [CGColor] = [ok, ok, mid, mid, hot, hot]
+    /// "Signal present but muted": the same scale without colour.
+    static let ghost: [CGColor] = [0.42, 0.42, 0.52, 0.52, 0.62, 0.62].map { CGColor(gray: $0, alpha: 1) }
+    static let ghostFlat = CGColor(gray: 0.45, alpha: 1)
+    static let unlit = CGColor(gray: 0.067, alpha: 1)
+    static let edge = CGColor(gray: 0, alpha: 1)
+    static let holdLine = cg(Console.value)
+    /// Opacity of the scale behind the bar, so unlit segments stay faintly visible.
+    static let dimOpacity: Float = 0.14
+    static let segment: CGFloat = 4, gap: CGFloat = 1
 
-// MARK: - Vertical level meter (RMS bar, peak bar, hold line, clip LED)
+    /// 1 pt gaps every 5 pt along the meter, from its zero end.
+    static func gaps(size: CGSize, vertical: Bool) -> CGPath {
+        let path = CGMutablePath()
+        let length = vertical ? size.height : size.width
+        var at = segment
+        while at < length {
+            path.addRect(vertical ? CGRect(x: 0, y: at, width: size.width, height: gap)
+                                  : CGRect(x: at, y: 0, width: gap, height: size.height))
+            at += segment + gap
+        }
+        return path
+    }
+}
+
+// MARK: - Vertical level meter (RMS bar, peak bar, hold line, clip outline)
 
 final class VMeterLayerView: NSView, MeterTicking {
     var read: () -> MeterReading = { .silent }
+    /// Desaturated grey fill ("signal present but muted").
+    var ghost = false { didSet { if ghost != oldValue { applyColors() } } }
     private let minDb: Float = -60
-    private let led = CALayer(), track = CALayer(), dim = CAGradientLayer()
-    private let rms = CAGradientLayer(), peak = CAGradientLayer(), hold = CALayer(), segments = CAReplicatorLayer()
+    private let track = CALayer(), dim = CAGradientLayer(), outline = CALayer()
+    private let rms = CAGradientLayer(), peak = CAGradientLayer(), hold = CALayer(), segments = CAShapeLayer()
     private let rmsMask = CALayer(), peakMask = CALayer()
     private var last: MeterReading?
+    private var gapsSize = CGSize.zero
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        layer?.addSublayer(led)
-        led.cornerRadius = 3.5
-        track.backgroundColor = NSColor.black.withAlphaComponent(0.75).cgColor
-        track.cornerRadius = 1.5
+        track.backgroundColor = MeterPaint.unlit
+        track.cornerRadius = 1
         track.masksToBounds = true
         layer?.addSublayer(track)
         for g in [dim, rms, peak] {
-            g.colors = meterStops.map { cg($0.0) }
-            g.locations = meterStops.map { NSNumber(value: Double($0.1)) }
+            g.locations = MeterPaint.locations
             g.startPoint = CGPoint(x: 0.5, y: 0)   // layer y grows up (non-flipped view)
             g.endPoint = CGPoint(x: 0.5, y: 1)
             track.addSublayer(g)
         }
-        dim.opacity = 0.25
+        dim.opacity = MeterPaint.dimOpacity
         peak.opacity = 0.55
         rmsMask.backgroundColor = NSColor.black.cgColor
         peakMask.backgroundColor = NSColor.black.cgColor
         rms.mask = rmsMask
         peak.mask = peakMask
-        hold.backgroundColor = NSColor.white.cgColor
+        hold.backgroundColor = MeterPaint.holdLine
         track.addSublayer(hold)
-        // Segment gaps every 2 dB.
-        let gap = CALayer()
-        gap.backgroundColor = NSColor.black.withAlphaComponent(0.55).cgColor
-        segments.addSublayer(gap)
-        segments.instanceCount = 30
+        segments.fillColor = MeterPaint.edge
         track.addSublayer(segments)
+        // 1 px edge; a clip turns it red with a glow (the engine holds `clipped` for ~2 s).
+        outline.cornerRadius = 1
+        outline.borderWidth = 1
+        outline.borderColor = MeterPaint.edge
+        outline.shadowColor = MeterPaint.hot
+        outline.shadowRadius = 3
+        outline.shadowOffset = .zero
+        outline.shadowOpacity = 0
+        layer?.addSublayer(outline)
+        applyColors()
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    private func applyColors() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for g in [dim, rms, peak] { g.colors = ghost ? MeterPaint.ghost : MeterPaint.level }
+        CATransaction.commit()
+        last = nil
+    }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -119,14 +165,14 @@ final class VMeterLayerView: NSView, MeterTicking {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         let b = bounds
-        led.frame = CGRect(x: (b.width - 7) / 2, y: b.height - 7, width: 7, height: 7)
-        let t = CGRect(x: 0, y: 0, width: b.width, height: max(0, b.height - 10))
-        track.frame = t
-        for g in [dim, rms, peak] { g.frame = CGRect(origin: .zero, size: t.size) }
-        let step = t.height / 30
-        segments.frame = CGRect(origin: .zero, size: t.size)
-        segments.instanceTransform = CATransform3DMakeTranslation(0, step, 0)
-        segments.sublayers?.first?.frame = CGRect(x: 0, y: step - 1, width: t.width, height: 1)
+        track.frame = b
+        outline.frame = b
+        for g in [dim, rms, peak] { g.frame = b }
+        segments.frame = b
+        if b.size != gapsSize {
+            gapsSize = b.size
+            segments.path = MeterPaint.gaps(size: b.size, vertical: true)
+        }
         CATransaction.commit()
         last = nil   // force a redraw at the new size
     }
@@ -142,12 +188,9 @@ final class VMeterLayerView: NSView, MeterTicking {
         peakMask.frame = CGRect(x: 0, y: 0, width: w, height: h * f(r.peakDb))
         hold.frame = CGRect(x: 0, y: h * f(r.holdDb) - 1, width: w, height: 2)
         hold.opacity = r.holdDb > minDb ? 1 : 0
-        hold.backgroundColor = (r.holdDb > -3 ? NSColor.systemRed : NSColor.white).cgColor
-        led.backgroundColor = NSColor.systemRed.withAlphaComponent(r.clipped ? 1 : 0.15).cgColor
-        led.shadowColor = NSColor.systemRed.cgColor
-        led.shadowOpacity = r.clipped ? 0.9 : 0
-        led.shadowRadius = 3
-        led.shadowOffset = .zero
+        hold.backgroundColor = r.holdDb > -3 ? MeterPaint.hot : MeterPaint.holdLine
+        outline.borderColor = r.clipped ? MeterPaint.hot : MeterPaint.edge
+        outline.shadowOpacity = r.clipped ? 0.9 : 0
     }
 }
 
@@ -155,46 +198,65 @@ final class VMeterLayerView: NSView, MeterTicking {
 struct FastVMeter: NSViewRepresentable {
     let read: () -> MeterReading
     var width: CGFloat = 8
+    /// Desaturated grey fill: signal present on a muted strip.
+    var ghost = false
 
     func makeNSView(context: Context) -> VMeterLayerView {
         let v = VMeterLayerView()
         v.read = read
+        v.ghost = ghost
         return v
     }
 
-    func updateNSView(_ v: VMeterLayerView, context: Context) { v.read = read }
+    func updateNSView(_ v: VMeterLayerView, context: Context) {
+        v.read = read
+        v.ghost = ghost
+    }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: VMeterLayerView, context: Context) -> CGSize? {
         CGSize(width: width, height: proposal.height ?? 100)
     }
 }
 
-// MARK: - Horizontal bar (gain reduction from the right, CPU from the left with a peak line)
+// MARK: - Horizontal bar (gain reduction from the right, level / CPU from the left with a peak line)
 
 final class HBarLayerView: NSView, MeterTicking {
     /// Fraction 0…1 to fill, and an optional peak marker fraction.
     var read: () -> (CGFloat, CGFloat?) = { (0, nil) }
     var fromRight = false
-    var fill: [CGColor] = [NSColor.systemOrange.cgColor]
-    private let track = CALayer(), bar = CAGradientLayer(), barMask = CALayer(), mark = CALayer()
+    /// One colour = a plain bar in that colour (GR, gate level). Several = a level scale, drawn with
+    /// the console's green / amber / red steps at −12 / −3 dBFS whatever the colours are.
+    var fill: [CGColor] = [cg(Console.preamp)]
+    /// Desaturated grey fill ("signal present but muted").
+    var ghost = false
+    private let track = CALayer(), dim = CAGradientLayer(), bar = CAGradientLayer(), barMask = CALayer(), mark = CALayer()
+    private let segments = CAShapeLayer(), outline = CALayer()
     private var last: (CGFloat, CGFloat?) = (-1, nil)
+    private var gapsSize = CGSize.zero
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        track.backgroundColor = NSColor.black.withAlphaComponent(0.8).cgColor
-        track.cornerRadius = 2
+        track.backgroundColor = MeterPaint.unlit
+        track.cornerRadius = 1
         track.masksToBounds = true
-        track.borderColor = NSColor.white.withAlphaComponent(0.1).cgColor
-        track.borderWidth = 0.5
         layer?.addSublayer(track)
-        bar.startPoint = CGPoint(x: 0, y: 0.5)
-        bar.endPoint = CGPoint(x: 1, y: 0.5)
+        for g in [dim, bar] {
+            g.startPoint = CGPoint(x: 0, y: 0.5)
+            g.endPoint = CGPoint(x: 1, y: 0.5)
+            track.addSublayer(g)
+        }
+        dim.opacity = MeterPaint.dimOpacity
         barMask.backgroundColor = NSColor.black.cgColor
         bar.mask = barMask
-        track.addSublayer(bar)
-        mark.backgroundColor = NSColor.white.cgColor
+        mark.backgroundColor = MeterPaint.holdLine
+        segments.fillColor = MeterPaint.edge
+        track.addSublayer(segments)
         track.addSublayer(mark)
+        outline.cornerRadius = 1
+        outline.borderWidth = 1
+        outline.borderColor = MeterPaint.edge
+        layer?.addSublayer(outline)
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -208,9 +270,28 @@ final class HBarLayerView: NSView, MeterTicking {
         super.layout()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        track.frame = bounds
-        bar.frame = bounds
-        bar.colors = fill.count > 1 ? fill : [fill[0], fill[0]]
+        let b = bounds
+        track.frame = b
+        outline.frame = b
+        dim.frame = b
+        bar.frame = b
+        segments.frame = b
+        if b.size != gapsSize {
+            gapsSize = b.size
+            segments.path = MeterPaint.gaps(size: b.size, vertical: false)
+        }
+        if fill.count > 1 {
+            bar.colors = ghost ? MeterPaint.ghost : MeterPaint.level
+            bar.locations = MeterPaint.locations
+            dim.isHidden = false
+        } else {
+            let c = ghost ? MeterPaint.ghostFlat : fill[0]
+            bar.colors = [c, c]
+            bar.locations = nil
+            dim.isHidden = true
+        }
+        dim.colors = bar.colors
+        dim.locations = bar.locations
         CATransaction.commit()
         last = (-1, nil)
     }
@@ -234,8 +315,11 @@ final class HBarLayerView: NSView, MeterTicking {
 struct FastHBar: NSViewRepresentable {
     let read: () -> (CGFloat, CGFloat?)
     var fromRight = false
+    /// One colour = plain bar; several = the level scale (see `HBarLayerView.fill`).
     var colors: [Color]
     var height: CGFloat = 5
+    /// Desaturated grey fill: signal present on a muted strip.
+    var ghost = false
 
     func makeNSView(context: Context) -> HBarLayerView {
         let v = HBarLayerView()
@@ -249,6 +333,7 @@ struct FastHBar: NSViewRepresentable {
         v.read = read
         v.fromRight = fromRight
         v.fill = colors.map { NSColor($0).cgColor }
+        v.ghost = ghost
         v.needsLayout = true
     }
 
