@@ -21,7 +21,7 @@ enum RemotePage {
  --lcd:#F5A623;--lcdbg:#150E03;
  --in:#E8C547;--app:#D77BBE;--flt:#4FB7C4;--dyn:#E8893A;--fb:#D9D5CC;--tune:#A98BE8;--eq:#5FBF6A;
  --mon:#5B9BE6;--sub:#A9C24F;--fx:#3FC1A8;--main:#E6E3DC;
- --mute:#E8382C;--solo:#F2C230;--warn:#F28C28;--ok:#39C25A;
+ --mute:#E8382C;--solo:#F2C230;--warn:#F28C28;--ok:#39C25A;--amb:#F0B429;
  /* Names used by the page script, mapped onto the tokens. */
  --panel:var(--s1);--panel2:var(--s2);--screen:var(--well);--lab:var(--t3);--val:var(--t1);
  --input:var(--in);--hpf:var(--flt);--gate:var(--flt);--pre:var(--dyn);--comp:var(--dyn);--dly:var(--fx);--rev:var(--fx);
@@ -47,7 +47,7 @@ button{font:inherit;color:inherit;border:0;cursor:pointer;touch-action:manipulat
 .cpuvu b{font:600 9px var(--cond);color:var(--lab);letter-spacing:1px}
 .cpuvu span{font:500 9px var(--mono);line-height:1}
 .cbar{position:relative;height:6px;border-radius:1px;background:var(--well);border:1px solid var(--edge);overflow:hidden}
-.cbar i{position:absolute;left:0;top:0;bottom:0;width:0;background:linear-gradient(90deg,var(--ok) 0,var(--ok) 50%,#F0B429 70%,var(--mute) 90%);background-size:52px 100%;transition:width .12s linear;
+.cbar i{position:absolute;left:0;top:0;bottom:0;width:0;background:linear-gradient(90deg,var(--ok) 0,var(--ok) 50%,var(--amb) 70%,var(--mute) 90%);background-size:52px 100%;transition:width .12s linear;
  -webkit-mask:repeating-linear-gradient(90deg,#000 0 4px,transparent 4px 5px);mask:repeating-linear-gradient(90deg,#000 0 4px,transparent 4px 5px)}
 .cbar em{position:absolute;top:0;bottom:0;width:2px;left:0;background:var(--t1)}
 .sdot{width:9px;height:9px;border-radius:50%;background:var(--s4);flex:none;border:1px solid var(--edge)}
@@ -228,7 +228,7 @@ button{font:inherit;color:inherit;border:0;cursor:pointer;touch-action:manipulat
 
 <div id="login"><div class="box">
   <div style="font-weight:800;letter-spacing:1px;margin-bottom:6px">NHẬP PIN</div>
-  <div class="small" style="margin-bottom:10px">PIN hiện trên máy Mac: trang SETUP → Điều khiển từ xa</div>
+  <div class="small" style="margin-bottom:10px">PIN hiện trên máy Mac: THIẾT LẬP → Điều khiển từ xa</div>
   <input id="pin" inputmode="numeric" maxlength="4" autocomplete="off">
   <div id="loginMsg"></div>
   <button class="btn" id="pinOk" style="width:100%;padding:12px;--c:var(--main)">VÀO</button>
@@ -348,6 +348,15 @@ function knob(parent, o) {
 }
 
 // ---------- meter (segmented LED, canvas) ----------
+// Theme colours are read once from the CSS custom properties so CSS stays the single source.
+const ROOT_CSS = getComputedStyle(document.documentElement);
+const cssVar = (name, fb) => ROOT_CSS.getPropertyValue(name).trim() || fb;
+const MC_OK = cssVar("--ok", "#39C25A"), MC_AMB = cssVar("--amb", "#F0B429"), MC_RED = cssVar("--mute", "#E8382C");
+const MC_OFF = "#111";
+// dB → 0..1 meter position (−60 dBFS at the bottom, 0 dBFS at the top); colour zones use the same mapping.
+const meterPos = db => clamp((db + 60) / 60, 0, 1);
+const MP_AMB = meterPos(-12), MP_RED = meterPos(-3);
+const meterCol = f => f >= MP_RED ? MC_RED : f >= MP_AMB ? MC_AMB : MC_OK;
 function meter(parent, getDb) {
   const m = h("div", "meter"); const cv = h("canvas"); m.appendChild(cv); parent.appendChild(m);
   let hold = -90, holdT = 0;
@@ -359,18 +368,18 @@ function meter(parent, getDb) {
     const [pk, rms] = getDb();
     const now = Date.now();
     if (pk >= hold || now - holdT > 1500) { hold = pk; holdT = now; }
-    const n = Math.max(12, Math.floor(H / 4)), seg = H / n;
-    const toSeg = db => Math.round(clamp((db + 60) / 60, 0, 1) * n);
+    // LED segments: ~4 px lit + 1 px gap along the height.
+    const n = Math.max(12, Math.floor(H / 5)), seg = H / n;
+    const toSeg = db => Math.round(meterPos(db) * n);
     const lit = toSeg(rms), pkS = toSeg(pk), hs = toSeg(hold);
     for (let i = 0; i < n; i++) {
-      const f = i / n, col = f > .95 ? "#f33" : f > .8 ? "#fc3" : "#3d4";
       const on = i < lit || (i < pkS);
-      g.fillStyle = on ? col : "#ffffff10";
+      g.fillStyle = on ? meterCol(i / n) : MC_OFF;
       g.globalAlpha = i < lit ? 1 : (i < pkS ? .55 : 1);
-      g.fillRect(1, H - (i + 1) * seg + 0.5, W - 2, seg - 1.2);
+      g.fillRect(1, H - (i + 1) * seg + 1, W - 2, seg - 1);
     }
     g.globalAlpha = 1;
-    if (hs > 0) { g.fillStyle = hs / n > .95 ? "#f33" : "#fff"; g.fillRect(1, H - hs * seg + 0.5, W - 2, Math.max(1.5, seg - 1.2)); }
+    if (hs > 0) { g.fillStyle = (hs - 1) / n >= MP_RED ? MC_RED : "#fff"; g.fillRect(1, H - hs * seg + 1, W - 2, Math.max(1.5, seg - 1)); }
   });
   return m;
 }
