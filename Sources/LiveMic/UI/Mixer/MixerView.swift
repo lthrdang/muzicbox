@@ -41,10 +41,43 @@ enum MixerPage: String, CaseIterable, Identifiable {
         case .fx: return Console.fx
         case .monitor: return Console.mon
         case .sub: return Console.sub
-        case .mainEQ: return Console.main
-        case .main: return Console.main
-        case .presets: return Color.white
-        case .debug: return Color.gray
+        case .mainEQ: return Console.eq
+        case .main: return Console.comp
+        case .presets: return Console.lcd
+        case .debug: return Console.label
+        }
+    }
+
+    /// The editor context this page belongs to.
+    var context: MixerContext {
+        switch self {
+        case .input, .preamp, .feedback, .tune, .eq, .comp: return .channel
+        case .fx: return .fx
+        case .monitor: return .monitor
+        case .sub: return .sub
+        case .mainEQ, .main: return .main
+        case .setup, .presets, .debug: return .system
+        }
+    }
+}
+
+/// What the editor is editing, derived from `MixerPage`: the selected channel, one of the buses, or
+/// a system page (THIẾT LẬP, SCENE). The mixer contexts have a signal-chain bar.
+enum MixerContext: String, CaseIterable, Identifiable {
+    case channel, fx, monitor, sub, main, system
+    var id: String { rawValue }
+
+    /// The contexts of the selector, in console order.
+    static let mixer: [MixerContext] = [.channel, .fx, .monitor, .sub, .main]
+
+    var title: String {
+        switch self {
+        case .channel: return "KÊNH"
+        case .fx: return "FX"
+        case .monitor: return "MON"
+        case .sub: return "SUB"
+        case .main: return "MAIN"
+        case .system: return "THIẾT LẬP"
         }
     }
 }
@@ -98,7 +131,7 @@ private struct MixerBody: View {
                                  collapsedChannels: engine.channelRouting.filter { $0.source.isOff }.count)
         VStack(spacing: 0) {
             if !layout.screenCollapsed {
-                ScreenView(roomy: layout.screenHeight >= MixerLayout.screenRoomy)
+                ScreenView()
                     .frame(height: layout.screenHeight, alignment: .top)
                     .clipped()
             }

@@ -10,7 +10,7 @@ import SwiftUI
 /// - `mixer-live*.png`: six sources with a soloed and a muted channel, and the same with MIC OFF;
 /// - `window.png` (only with `LIVEMIC_WINDOW_SHOT=1`; briefly opens a real window): the mixer in an
 ///   NSWindow with its title bar, drawn by AppKit, so menus, meters and the traffic lights show;
-/// - `page-<name>.png`: every screen page for CH 1;
+/// - `page-<name>.png`: every editor page for CH 1 (`page-<name>-900x600.png`: at the minimum window size);
 /// - `eq-ch2.png`: the EQ page of CH 2;
 /// - `feedback-limit.png`: the FEEDBACK page of CH 2 while CH 1 and CH 3 use the suppressor (2-channel limit);
 /// - `menubar.png`, `meters.png`.
@@ -61,6 +61,7 @@ enum Snapshot {
         for page in MixerPage.allCases {
             model.page = page
             render(model, directory, "page-\(page.rawValue)")
+            render(model, directory, "page-\(page.rawValue)-900x600", size: CGSize(width: 900, height: 600))
         }
         model.select(1, page: .eq)
         render(model, directory, "eq-ch2")

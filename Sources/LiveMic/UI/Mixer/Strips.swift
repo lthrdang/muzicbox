@@ -563,9 +563,11 @@ struct SourceMenuItems: View {
 }
 
 /// Device menu of the MON / SUB strips: "Không dùng" or an output device other than the main one.
-private struct OutputDeviceMenu: View {
+struct OutputDeviceMenu: View {
     let selected: String?
     let name: String?
+    /// 28 pt label (editor pages) instead of the strips' 22 pt.
+    var large = false
     let set: (String?) -> Void
     @Environment(DeviceManager.self) private var devices
 
@@ -576,7 +578,7 @@ private struct OutputDeviceMenu: View {
                 Button((selected == d.uid ? "✓ " : "") + d.name) { set(d.uid) }
             }
         } label: {
-            ConsoleMenuLabel(text: name ?? "Không dùng")
+            ConsoleMenuLabel(text: name ?? "Không dùng", large: large)
         }
         .frame(maxWidth: .infinity)
     }
@@ -684,38 +686,6 @@ struct MonitorStrip: View {
             }
         }
         .opacity(engine.monitorActive || devices.selectedMonitorOutputUID == nil ? 1 : 0.8)
-    }
-}
-
-struct MonitorDevicePicker: View {
-    @Environment(AppModel.self) private var model
-    @Environment(DeviceManager.self) private var devices
-
-    var body: some View {
-        Picker("Monitor", selection: Binding(get: { devices.selectedMonitorOutputUID ?? "" },
-                                             set: { model.setMonitorDevice($0.isEmpty ? nil : $0) })) {
-            Text("Không dùng").tag("")
-            ForEach(devices.outputDevices.filter { $0.uid != devices.selectedOutputUID && !$0.uid.hasPrefix(AggregateDevice.uidPrefix) }) {
-                Text($0.name).tag($0.uid)
-            }
-        }
-        .help("Thiết bị monitor (tai nghe / loa kiểm âm) — khác loa chính và sub. Đổi khi đang chạy sẽ khởi động lại (~1 s).")
-    }
-}
-
-struct SubDevicePicker: View {
-    @Environment(AppModel.self) private var model
-    @Environment(DeviceManager.self) private var devices
-
-    var body: some View {
-        Picker("Sub", selection: Binding(get: { devices.selectedSubOutputUID ?? "" },
-                                         set: { model.setSubDevice($0.isEmpty ? nil : $0) })) {
-            Text("Không dùng").tag("")
-            ForEach(devices.outputDevices.filter { $0.uid != devices.selectedOutputUID && !$0.uid.hasPrefix(AggregateDevice.uidPrefix) }) {
-                Text($0.name).tag($0.uid)
-            }
-        }
-        .help("Thiết bị sub — khác loa chính. Đổi khi đang chạy sẽ khởi động lại (~1 s).")
     }
 }
 

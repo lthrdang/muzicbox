@@ -9,7 +9,7 @@ import SwiftUI
 enum StripDensity: Int, Comparable {
     /// Short row: no processing lights, the three sends on one row, short faders, masters trimmed.
     case compact
-    /// No processing lights (they are also on the screen's page tabs).
+    /// No processing lights (they are also on the editor's signal-chain bar).
     case medium
     /// Everything.
     case full
@@ -87,9 +87,6 @@ struct MixerLayout: Equatable {
     let mainWidth: CGFloat
     /// Visible width of the (horizontally scrolling) channel strips.
     let channelsViewport: CGFloat
-
-    /// Below this the screen's non-scrolling pages (EQ, MAIN EQ) scroll vertically.
-    static let screenRoomy: CGFloat = 320
 
     /// Height of the strips themselves.
     var rowHeight: CGFloat { consoleHeight - Self.scrollerInset }

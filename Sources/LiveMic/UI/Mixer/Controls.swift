@@ -118,19 +118,34 @@ struct Knob: View {
 
     private var id: String { "knob.\(label).\(unit).\(range)" }
 
+    /// Knob and value side by side, no caption (table rows).
+    var inline = false
+
     var body: some View {
-        VStack(spacing: 2) {
-            Text(label).font(Console.labelFont(10)).tracking(0.6).textCase(.uppercase)
-                .foregroundStyle(Console.label).lineLimit(1)
-            KnobFace(position: fraction, origin: originFraction, color: color, size: size)
+        if inline {
+            HStack(spacing: 6) {
+                face
+                Text(text).font(Console.monoFont(10)).foregroundStyle(Console.value).lineLimit(1)
+                    .frame(minWidth: 44, alignment: .leading)
+            }
+        } else {
+            VStack(spacing: 2) {
+                Text(label).font(Console.labelFont(10)).tracking(0.6).textCase(.uppercase)
+                    .foregroundStyle(Console.label).lineLimit(1)
+                face
+                Text(text).font(Console.monoFont(10)).foregroundStyle(Console.value).lineLimit(1)
+            }
+            .frame(minWidth: size + 14)
+        }
+    }
+
+    private var face: some View {
+        KnobFace(position: fraction, origin: originFraction, color: color, size: size)
             .frame(width: size, height: size)
             .contentShape(Rectangle())
             .gesture(drag)
             .onTapGesture(count: 2) { if let d = defaultValue { value = d } }
             .help("Kéo lên/xuống để chỉnh (giữ ⌥ để chỉnh tinh). Nhấp đúp = mặc định.")
-            Text(text).font(Console.monoFont(10)).foregroundStyle(Console.value).lineLimit(1)
-        }
-        .frame(minWidth: size + 14)
     }
 
     private var drag: some Gesture {
@@ -558,6 +573,7 @@ struct GRMeter: View {
     let db: Float
     var maxDb: Float = 20
     var color: Color = Console.preamp
+    var height: CGFloat = 5
 
     var body: some View {
         GeometryReader { geo in
@@ -569,7 +585,7 @@ struct GRMeter: View {
             .clipShape(RoundedRectangle(cornerRadius: 1))
             .overlay(RoundedRectangle(cornerRadius: 1).strokeBorder(Console.edge, lineWidth: 1))
         }
-        .frame(height: 5)
+        .frame(height: height)
     }
 }
 
@@ -914,5 +930,196 @@ struct ChevronDown: Shape {
         p.addLine(to: CGPoint(x: rect.midX, y: rect.maxY))
         p.closeSubpath()
         return p
+    }
+}
+
+// MARK: - Editor pages (cards, keys, sliders)
+
+/// Silk-screen caption of the editor pages: condensed, upper case, `t3`.
+struct Silk: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text).font(Console.labelFont(10)).tracking(0.9).textCase(.uppercase)
+            .foregroundStyle(Console.label).lineLimit(1).fixedSize()
+    }
+}
+
+/// Help text under the controls of a page.
+struct Hint: View {
+    let text: String
+    var color: Color = Console.label
+    init(_ text: String, color: Color = Console.label) {
+        self.text = text
+        self.color = color
+    }
+
+    var body: some View {
+        Text(text).font(.system(size: 11)).foregroundStyle(color)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// Section title of a page or a card (15 pt condensed).
+struct SectionTitle: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text).font(Console.labelFont(15, weight: .bold)).tracking(1.5).textCase(.uppercase)
+            .foregroundStyle(Console.value).lineLimit(1).fixedSize()
+    }
+}
+
+/// Flat panel of the editor pages: `s2`, radius 3, 1 px black edge. Optional title row with the
+/// block's on/off slide switch (or any accessory) at the right; `dim` greys a bypassed block.
+struct Card<Content: View>: View {
+    var title: String?
+    var color: Color = Console.lcd
+    var enabled: Binding<Bool>?
+    var accessory: AnyView?
+    var dim = false
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 3)
+        VStack(alignment: .leading, spacing: 10) {
+            if title != nil || enabled != nil || accessory != nil {
+                HStack(spacing: 8) {
+                    if let title { SectionTitle(title) }
+                    Spacer(minLength: 0)
+                    if let accessory { accessory }
+                    if let enabled { SlideSwitch(isOn: enabled, color: color) }
+                }
+            }
+            VStack(alignment: .leading, spacing: 10, content: content)
+                .opacity(dim ? 0.55 : 1)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(shape.fill(Console.stripSelected))
+        .overlay(alignment: .top) { Rectangle().fill(Color.white.opacity(0.04)).frame(height: 1).padding(1) }
+        .overlay(shape.strokeBorder(Console.edge, lineWidth: 1))
+    }
+}
+
+/// Recessed black well for graphs and logs.
+struct Well: ViewModifier {
+    var radius: CGFloat = 2
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius)
+        content
+            .background(shape.fill(Console.well))
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(Console.edge, lineWidth: 1))
+    }
+}
+
+extension View {
+    func well(radius: CGFloat = 2) -> some View { modifier(Well(radius: radius)) }
+}
+
+/// Moulded key that hugs its title (page actions: Flat, Reset, Lưu…). Lit = solid colour, dark text.
+struct ConsoleKey: View {
+    let title: String
+    var lit = false
+    var color: Color = Console.lcd
+    var height: CGFloat = 24
+    let action: () -> Void
+    @Environment(\.isEnabled) private var isEnabled
+
+    init(_ title: String, lit: Bool = false, color: Color = Console.lcd, height: CGFloat = 24, action: @escaping () -> Void) {
+        self.title = title
+        self.lit = lit
+        self.color = color
+        self.height = height
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(Console.labelFont(height >= 24 ? 12 : 11, weight: .bold)).tracking(0.9).textCase(.uppercase)
+                .lineLimit(1).fixedSize()
+                .foregroundStyle(!isEnabled ? Console.disabled : lit ? Console.keyText : Console.value)
+                .padding(.horizontal, 10)
+                .frame(height: height)
+                .background(KeyFace(lit: lit && isEnabled, color: color))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+    }
+}
+
+/// Horizontal slider: recessed 4 pt slot, light fill, moulded thumb. Click or drag sets the value.
+struct ConsoleSlider: View {
+    /// Position 0…1.
+    @Binding var position: Float
+    var color: Color = Console.value
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let thumb: CGFloat = 8
+            let p = CGFloat(min(1, max(0, position)))
+            ZStack(alignment: .leading) {
+                RoundedRectangle(cornerRadius: 1).fill(Console.well).frame(height: 4)
+                    .overlay(RoundedRectangle(cornerRadius: 1).strokeBorder(Console.edge, lineWidth: 1))
+                RoundedRectangle(cornerRadius: 1).fill(color.opacity(0.85))
+                    .frame(width: max(0, p * (w - thumb) + thumb / 2), height: 2).padding(.leading, 1)
+                RoundedRectangle(cornerRadius: 1)
+                    .fill(LinearGradient(colors: [Color(white: 0.92), Color(white: 0.62)], startPoint: .top, endPoint: .bottom))
+                    .overlay(RoundedRectangle(cornerRadius: 1).strokeBorder(Console.edge, lineWidth: 1))
+                    .frame(width: thumb, height: 14)
+                    .offset(x: p * (w - thumb))
+            }
+            .frame(height: 16)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onChanged { g in
+                guard w > thumb else { return }
+                position = Float(min(1, max(0, (g.location.x - thumb / 2) / (w - thumb))))
+            })
+        }
+        .frame(height: 16)
+    }
+}
+
+/// Single-line text field in a recessed window. While a snapshot renders, the text (or placeholder)
+/// is drawn as plain text: ImageRenderer cannot draw the AppKit field.
+struct ConsoleTextField: View {
+    let placeholder: String
+    @Binding var text: String
+    var onSubmit: () -> Void = {}
+
+    var body: some View {
+        Group {
+            if Snapshot.isRendering {
+                Text(text.isEmpty ? placeholder : text)
+                    .foregroundStyle(text.isEmpty ? Console.disabled : Console.value)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                TextField(placeholder, text: $text).textFieldStyle(.plain).foregroundStyle(Console.value).onSubmit(onSubmit)
+            }
+        }
+        .font(Console.monoFont(11))
+        .lineLimit(1)
+        .padding(.horizontal, 8)
+        .frame(height: 24)
+        .well()
+    }
+}
+
+/// Width of the editor's page area, for pages that re-flow their cards.
+private struct EditorWidthKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 1400
+}
+
+extension EnvironmentValues {
+    var editorWidth: CGFloat {
+        get { self[EditorWidthKey.self] }
+        set { self[EditorWidthKey.self] = newValue }
     }
 }

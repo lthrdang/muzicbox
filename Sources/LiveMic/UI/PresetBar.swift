@@ -5,52 +5,42 @@ import UniformTypeIdentifiers
 
 // MARK: - Preset bar
 
+/// The current scene with its actions (undo, save, delete, save as new, import), on the SCENE page.
 struct PresetBar: View {
     @Environment(AppModel.self) private var model
     @Environment(PresetStore.self) private var store
 
     var body: some View {
         @Bindable var model = model
-        HStack(spacing: 8) {
-            Text("Preset").font(.headline)
-            Picker("Preset", selection: Binding(get: { model.currentPresetName }, set: { model.loadPreset($0) })) {
-                Section("Có sẵn") {
-                    ForEach(PresetStore.builtIns) { Text($0.name).tag($0.name) }
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Text(model.currentPresetName).font(Console.labelFont(15, weight: .bold)).tracking(1.5).textCase(.uppercase)
+                    .foregroundStyle(Console.value).lineLimit(1).layoutPriority(1)
+                if model.presetModified {
+                    Text("đã sửa").font(Console.labelFont(10, weight: .bold)).tracking(0.8).textCase(.uppercase)
+                        .foregroundStyle(Console.warn).fixedSize()
+                        .padding(.horizontal, 4).frame(height: 15)
+                        .background(RoundedRectangle(cornerRadius: 2).fill(Console.warn.opacity(0.14)))
+                        .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(Console.warn.opacity(0.5), lineWidth: 1))
+                    ConsoleKey("Hoàn tác") { model.loadPreset(model.currentPresetName) }
                 }
-                if !store.userPresets.isEmpty {
-                    Section("Của tôi") {
-                        ForEach(store.userPresets) { Text($0.name).tag($0.name) }
-                    }
+                if let p = model.currentPreset, !p.isBuiltIn {
+                    ConsoleKey("Lưu") { model.savePreset(as: p.name) }.disabled(!model.presetModified)
+                    ConsoleKey("Xoá") { model.deleteCurrentPreset() }
                 }
+                Rectangle().fill(Console.edge).frame(width: 1, height: 20)
+                ConsoleTextField(placeholder: "Tên preset mới", text: $model.newPresetName) { model.savePreset(as: model.newPresetName) }
+                    .frame(minWidth: 110, idealWidth: 200, maxWidth: 200)
+                ConsoleKey("Lưu thành mới") { model.savePreset(as: model.newPresetName) }
+                    .disabled(model.newPresetName.trimmingCharacters(in: .whitespaces).isEmpty)
+                Spacer(minLength: 0)
+                ConsoleKey("Nhập…") { importPreset() }
+                ConsoleKey("Mở thư mục") { NSWorkspace.shared.open(store.directory) }
             }
-            .labelsHidden()
-            .frame(width: 190)
-            if model.presetModified {
-                Text("đã sửa").font(.caption).foregroundStyle(.orange)
-                Button("Hoàn tác") { model.loadPreset(model.currentPresetName) }
-            }
-            if let p = model.currentPreset, !p.isBuiltIn {
-                Button("Lưu") { model.savePreset(as: p.name) }.disabled(!model.presetModified)
-                Button("Xoá", role: .destructive) { model.deleteCurrentPreset() }
-            }
-            Divider().frame(height: 18)
-            TextField("Tên preset mới", text: $model.newPresetName)
-                .textFieldStyle(.roundedBorder)
-                .frame(width: 160)
-                .onSubmit { model.savePreset(as: model.newPresetName) }
-            Button("Lưu thành mới") { model.savePreset(as: model.newPresetName) }
-                .disabled(model.newPresetName.trimmingCharacters(in: .whitespaces).isEmpty)
-            Spacer()
-            Button("Nhập…") { importPreset() }
-            Button("Mở thư mục") { NSWorkspace.shared.open(store.directory) }
-        }
-        .controlSize(.small)
-        .overlay(alignment: .bottomLeading) {
             if let msg = model.presetMessage ?? store.lastError {
-                Text(msg).font(.caption).foregroundStyle(.secondary).offset(y: 16)
+                Hint(msg)
             }
         }
-        .padding(.bottom, 6)
     }
 
     private func importPreset() {
@@ -61,7 +51,7 @@ struct PresetBar: View {
     }
 }
 
-/// Labelled slider for a Float parameter, optionally logarithmic (for frequencies).
+/// Labelled console slider for a Float parameter, optionally logarithmic (for frequencies).
 struct ParamSlider: View {
     let label: String
     @Binding var value: Float
@@ -83,25 +73,30 @@ struct ParamSlider: View {
     }
 
     var body: some View {
-        HStack(spacing: 6) {
-            Text(label).font(.callout).foregroundStyle(.secondary).frame(width: 112, alignment: .leading)
-            if log {
-                Slider(value: logBinding, in: 0...1)
-            } else {
-                Slider(value: $value, in: range, step: step)
-            }
-            Text(formatted).font(.callout.monospacedDigit()).frame(width: 72, alignment: .trailing)
+        HStack(spacing: 8) {
+            Text(label).font(.system(size: 11)).foregroundStyle(Console.label).lineLimit(1)
+                .frame(width: 124, alignment: .leading)
+            ConsoleSlider(position: position)
+            Text(formatted).font(Console.monoFont(10)).foregroundStyle(Console.value).lineLimit(1)
+                .frame(width: 60, alignment: .trailing)
         }
+        .frame(height: 18)
     }
 
-    /// 0…1 slider position ↔ value on a log scale.
-    private var logBinding: Binding<Float> {
-        let lo = log2(range.lowerBound), hi = log2(range.upperBound)
+    /// 0…1 slider position ↔ value (linear or log scale), quantized to `step`.
+    private var position: Binding<Float> {
+        let lo = log ? log2(range.lowerBound) : range.lowerBound
+        let hi = log ? log2(range.upperBound) : range.upperBound
         return Binding(
-            get: { (log2(max(range.lowerBound, value)) - lo) / (hi - lo) },
+            get: {
+                let v = min(range.upperBound, max(range.lowerBound, value))
+                return ((log ? log2(v) : v) - lo) / (hi - lo)
+            },
             set: { t in
-                let v = exp2(lo + t * (hi - lo))
-                value = min(range.upperBound, max(range.lowerBound, (v / step).rounded() * step))
+                let raw = lo + t * (hi - lo)
+                let v = log ? exp2(raw) : raw
+                let stepped = step > 0 ? (v / step).rounded() * step : v
+                value = min(range.upperBound, max(range.lowerBound, stepped))
             }
         )
     }
@@ -110,6 +105,6 @@ struct ParamSlider: View {
         let decimals = step < 0.1 ? 2 : (step < 1 ? 1 : 0)
         if unit == "Hz", value >= 1000 { return String(format: "%.1f kHz", value / 1000) }
         let number = String(format: "%\(signed ? "+" : "").\(decimals)f", value)
-        return "\(number) \(unit)"
+        return unit.isEmpty ? number : "\(number) \(unit)"
     }
 }

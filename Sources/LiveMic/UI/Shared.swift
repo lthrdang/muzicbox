@@ -4,55 +4,89 @@ import SwiftUI
 
 // MARK: - Routing
 
+/// Devices of the THIẾT LẬP page: interface, main output + buffer, monitor, sub (+ its source).
 struct RoutingView: View {
+    @Environment(AppModel.self) private var model
     @Environment(DeviceManager.self) private var devices
     @Environment(AudioEngineManager.self) private var engine
 
     var body: some View {
-        @Bindable var devices = devices
         @Bindable var engine = engine
-        Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
-            GridRow {
-                Label("Interface", systemImage: "mic").frame(width: 90, alignment: .leading)
-                Picker("Interface", selection: $devices.selectedInputUID) {
-                    ForEach(devices.inputDevices) { Text($0.name).tag(Optional($0.uid)) }
-                }
-                .labelsHidden()
-                .help("Một interface (ngõ vào) cho cả 8 kênh: mỗi kênh chọn kênh vào mono hoặc cặp stereo trên strip")
-                Text(engine.micEnabled ? "MIC ON" : "MIC OFF — interface không được mở")
-                    .font(.caption.weight(.semibold)).foregroundStyle(engine.micEnabled ? Color.secondary : .orange)
-                Text(summary(devices.selectedInput, input: true)).font(.caption).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 6) {
+            row("Interface") {
+                deviceMenu(devices.inputDevices, selected: devices.selectedInputUID) { devices.selectedInputUID = $0 }
+                    .help("Một interface (ngõ vào) cho cả 8 kênh: mỗi kênh chọn kênh vào mono hoặc cặp stereo trên strip")
+            } trailing: {
+                note(summary(devices.selectedInput, input: true)
+                     + (engine.micEnabled ? "" : " • MIC OFF — interface không được mở"),
+                     color: engine.micEnabled ? Console.label : Console.warn)
             }
-            GridRow {
-                Label("Loa (MAIN)", systemImage: "hifispeaker").frame(width: 90, alignment: .leading)
-                Picker("Output", selection: $devices.selectedOutputUID) {
-                    ForEach(devices.outputDevices) { Text($0.name).tag(Optional($0.uid)) }
-                }
-                .labelsHidden()
-                Picker("Buffer", selection: $engine.bufferSize) {
-                    ForEach(AudioEngineManager.bufferSizes, id: \.self) { Text("\($0)").tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 200)
-                .help("Buffer (frames). Nhỏ hơn = trễ thấp hơn nhưng dễ lách tách hơn.")
-                Text(summary(devices.selectedOutput, input: false)).font(.caption).foregroundStyle(.secondary)
+            row("Loa (MAIN)") {
+                deviceMenu(devices.outputDevices, selected: devices.selectedOutputUID) { devices.selectedOutputUID = $0 }
+            } trailing: {
+                note(summary(devices.selectedOutput, input: false))
             }
-            GridRow {
-                Label("Monitor", systemImage: "headphones").frame(width: 90, alignment: .leading)
-                MonitorDevicePicker().labelsHidden()
-                Text(engine.monitorStatus ?? "bus MON").font(.caption).foregroundStyle(engine.monitorStatus == nil ? Color.secondary : .orange)
-                Text(summary(devices.selectedMonitorOutput, input: false)).font(.caption).foregroundStyle(.secondary)
-            }
-            GridRow {
-                Label("Sub", systemImage: "speaker.wave.3").frame(width: 90, alignment: .leading)
-                SubDevicePicker().labelsHidden()
-                Picker("Nguồn sub", selection: $engine.sub.source) {
-                    ForEach(SubOutSettings.SubSource.allCases, id: \.self) { Text($0.label).tag($0) }
+            row("Monitor") {
+                OutputDeviceMenu(selected: devices.selectedMonitorOutputUID, name: devices.selectedMonitorOutput?.name, large: true) {
+                    model.setMonitorDevice($0)
                 }
-                .labelsHidden().frame(width: 200)
-                Text(engine.subStatus ?? summary(devices.selectedSubOutput, input: false)).font(.caption)
-                    .foregroundStyle(engine.subStatus == nil ? Color.secondary : .orange)
+                .help("Thiết bị monitor (tai nghe / loa kiểm âm) — khác loa chính và sub. Đổi khi đang chạy sẽ khởi động lại (~1 s).")
+            } trailing: {
+                note(engine.monitorStatus ?? (devices.selectedMonitorOutput == nil ? "bus MON" : summary(devices.selectedMonitorOutput, input: false)),
+                     color: engine.monitorStatus == nil ? Console.label : Console.warn)
             }
+            row("Sub") {
+                HStack(spacing: 6) {
+                    OutputDeviceMenu(selected: devices.selectedSubOutputUID, name: devices.selectedSubOutput?.name, large: true) {
+                        model.setSubDevice($0)
+                    }
+                    .help("Thiết bị sub — khác loa chính. Đổi khi đang chạy sẽ khởi động lại (~1 s).")
+                    ConsoleMenu {
+                        ForEach(SubOutSettings.SubSource.allCases, id: \.self) { src in
+                            Button((engine.sub.source == src ? "✓ " : "") + src.label) { engine.sub.source = src }
+                        }
+                    } label: {
+                        ConsoleMenuLabel(text: engine.sub.source.label, large: true)
+                    }
+                    .frame(width: 170)
+                }
+            } trailing: {
+                note(engine.subStatus ?? summary(devices.selectedSubOutput, input: false),
+                     color: engine.subStatus == nil ? Console.label : Console.warn)
+            }
+            row("Buffer") {
+                SegmentedKeys(items: AudioEngineManager.bufferSizes.map { ("\($0)", $0) }, selection: $engine.bufferSize)
+                    .fixedSize()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .help("Buffer (frames). Nhỏ hơn = trễ thấp hơn nhưng dễ lách tách hơn.")
+            } trailing: {
+                note("Nhỏ hơn = trễ thấp hơn nhưng dễ lách tách hơn.")
+            }
+        }
+    }
+
+    private func row<Control: View, Trailing: View>(_ label: String, @ViewBuilder control: () -> Control,
+                                                    @ViewBuilder trailing: () -> Trailing) -> some View {
+        HStack(spacing: 10) {
+            Text(label).font(.system(size: 11)).foregroundStyle(Console.label).lineLimit(1)
+                .frame(width: 66, alignment: .leading)
+            control().frame(minWidth: 200, maxWidth: 420)
+            trailing().frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(minHeight: 28)
+    }
+
+    private func note(_ text: String, color: Color = Console.label) -> some View {
+        Text(text).font(.system(size: 11)).foregroundStyle(color).lineLimit(2).help(text)
+    }
+
+    private func deviceMenu(_ list: [AudioDevice], selected: String?, set: @escaping (String?) -> Void) -> some View {
+        ConsoleMenu {
+            ForEach(list) { d in
+                Button((selected == d.uid ? "✓ " : "") + d.name) { set(d.uid) }
+            }
+        } label: {
+            ConsoleMenuLabel(text: list.first { $0.uid == selected }?.name ?? "Chưa chọn", large: true)
         }
     }
 
@@ -62,86 +96,52 @@ struct RoutingView: View {
     }
 }
 
-/// Horizontal level meter, −60…0 dBFS. Bar = RMS, tick = peak.
-struct MeterBar: View {
-    let reading: MeterReading
-    private let minDb: Float = -60
-
-    var body: some View {
-        GeometryReader { geo in
-            let w = geo.size.width
-            ZStack(alignment: .leading) {
-                RoundedRectangle(cornerRadius: 3).fill(Color.primary.opacity(0.08))
-                LinearGradient(stops: [
-                    .init(color: .green, location: 0),
-                    .init(color: .green, location: 0.65),
-                    .init(color: .yellow, location: 0.8),
-                    .init(color: .red, location: 0.95),
-                ], startPoint: .leading, endPoint: .trailing)
-                .mask(alignment: .leading) {
-                    Rectangle().frame(width: w * fraction(reading.rmsDb))
-                }
-                Rectangle()
-                    .fill(reading.peakDb > -1 ? Color.red : Color.primary.opacity(0.8))
-                    .frame(width: 2)
-                    .offset(x: max(0, w * fraction(reading.peakDb) - 2))
-                    .opacity(reading.peakDb > minDb ? 1 : 0)
-            }
-        }
-        .frame(height: 14)
-    }
-
-    private func fraction(_ db: Float) -> CGFloat {
-        CGFloat(min(1, max(0, (db - minDb) / -minDb)))
-    }
-}
-
 // MARK: - Session info
 
+/// What the running audio path really uses: sample rate, buffer, latency and its parts, clock.
 struct SessionInfoView: View {
     @Environment(AudioEngineManager.self) private var engine
 
     var body: some View {
-        GroupBox {
-            if let s = engine.session {
-                HStack(spacing: 24) {
-                    info("Sample rate", String(format: "%.0f Hz", s.sampleRate))
-                    info("Buffer", "\(s.bufferFrames) frames (\(String(format: "%.2f", s.ms(s.bufferFrames))) ms)")
-                    info("Độ trễ ước tính", String(format: "%.1f ms", s.estimatedLatencyMs),
-                         highlight: s.estimatedLatencyMs < 15 ? .green : .orange)
-                    info("Chi tiết", String(format: "2×buffer %.1f + mic %.1f + loa %.1f + DSP %.1f ms",
-                                            s.ms(2 * s.bufferFrames), s.ms(s.inputHardwareFrames), s.ms(s.outputHardwareFrames),
-                                            s.ms(s.dspLatencyFrames)))
-                    info("Đồng hồ", s.usesAggregate
-                         ? "Aggregate, drift comp: \(s.driftCompensation.map { $0 ? "bật" : "tắt" } ?? "?")"
-                         : "Cùng thiết bị")
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                Text("Bấm START để mở đường âm thanh. Thông số thực tế (sample rate, buffer, độ trễ) hiện ở đây.")
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+        if let s = engine.session {
+            HStack(alignment: .top, spacing: 18) {
+                info("Sample rate", String(format: "%.0f Hz", s.sampleRate))
+                info("Buffer", "\(s.bufferFrames) frames (\(String(format: "%.2f", s.ms(s.bufferFrames))) ms)")
+                info("Độ trễ ước tính", String(format: "%.1f ms", s.estimatedLatencyMs),
+                     highlight: s.estimatedLatencyMs < 15 ? Console.ok : Console.warn)
+                info("Chi tiết", String(format: "2×buffer %.1f + mic %.1f + loa %.1f + DSP %.1f ms",
+                                        s.ms(2 * s.bufferFrames), s.ms(s.inputHardwareFrames), s.ms(s.outputHardwareFrames),
+                                        s.ms(s.dspLatencyFrames)))
+                info("Đồng hồ", s.usesAggregate
+                     ? "Aggregate, drift comp: \(s.driftCompensation.map { $0 ? "bật" : "tắt" } ?? "?")"
+                     : "Cùng thiết bị")
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            Hint("Bấm START để mở đường âm thanh. Thông số thực tế (sample rate, buffer, độ trễ) hiện ở đây.")
         }
     }
 
     private func info(_ title: String, _ value: String, highlight: Color? = nil) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(.caption).foregroundStyle(.secondary)
-            Text(value).font(.callout.weight(.medium)).monospacedDigit().foregroundStyle(highlight ?? .primary)
+            Silk(title)
+            Text(value).font(Console.monoFont(11)).foregroundStyle(highlight ?? Console.value)
+                .lineLimit(2).fixedSize(horizontal: false, vertical: true)
         }
     }
 }
 
-// MARK: - Debug overlay
+// MARK: - Diagnostics
 
+/// The Chẩn đoán tab: engine counters, the engine log (English, developer diagnostics) and two keys.
 struct DebugView: View {
     @Environment(AudioEngineManager.self) private var engine
+    @Environment(\.editorWidth) private var width
 
     var body: some View {
         let s = engine.stats
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 20) {
+            HStack(alignment: .top, spacing: width >= 1100 ? 22 : 12) {
                 stat("CPU chain", String(format: "%.1f%% (đỉnh %.1f%%)", s.cpuLoad * 100, s.cpuPeak * 100))
                 stat("Dropout (timeline)", "\(s.discontinuities)", bad: s.discontinuities > 0)
                 stat("HAL overload", "\(s.overloads)", bad: s.overloads > 0)
@@ -153,37 +153,63 @@ struct DebugView: View {
                         stat("Thời gian chạy", Self.duration(ctx.date.timeIntervalSince(since)))
                     }
                 }
-                Spacer()
+                Spacer(minLength: 0)
+                if width >= 1100 { keys }
             }
+            log
+            if width < 1100 { keys }
+        }
+    }
+
+    private var keys: some View {
+        HStack(spacing: 8) {
+            ConsoleKey("Copy debug info") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(engine.debugReport(), forType: .string)
+            }
+            ConsoleKey("Reset bộ đếm") { engine.resetStats() }
+        }
+    }
+
+    /// The engine log in a recessed well, newest line at the bottom. While a snapshot renders (no
+    /// scroll views) the last lines are laid out plainly.
+    @ViewBuilder private var log: some View {
+        if Snapshot.isRendering {
+            VStack(alignment: .leading, spacing: 1) {
+                ForEach(Array(engine.log.suffix(12).enumerated()), id: \.offset) { _, line in logLine(line) }
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, minHeight: 80, maxHeight: .infinity, alignment: .topLeading)
+            .well()
+        } else {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 1) {
                         ForEach(Array(engine.log.enumerated()), id: \.offset) { i, line in
-                            Text(line).font(.system(size: 11, design: .monospaced)).textSelection(.enabled).id(i)
+                            logLine(line).textSelection(.enabled).id(i)
                         }
                     }
+                    .padding(8)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(minHeight: 120, maxHeight: .infinity)
-                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 6))
+                .frame(minHeight: 80, maxHeight: .infinity)
+                .well()
                 .onChange(of: engine.log.count) { proxy.scrollTo(engine.log.count - 1, anchor: .bottom) }
             }
-            HStack {
-                Button("Copy debug info") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(engine.debugReport(), forType: .string)
-                }
-                Button("Reset bộ đếm") { engine.resetStats() }
-            }
-            .focusable(false)
         }
+    }
+
+    private func logLine(_ line: String) -> some View {
+        Text(line).font(Console.monoFont(11, weight: .regular)).foregroundStyle(Console.text2)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func stat(_ title: String, _ value: String, bad: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(.caption).foregroundStyle(.secondary)
-            Text(value).font(.callout.monospacedDigit()).foregroundStyle(bad ? .red : .primary)
+            Text(title).font(Console.labelFont(10)).tracking(0.9).textCase(.uppercase).foregroundStyle(Console.label).lineLimit(1)
+            Text(value).font(Console.monoFont(11)).foregroundStyle(bad ? Console.mute : Console.value).lineLimit(1)
         }
+        .fixedSize(horizontal: width >= 1100, vertical: false)
     }
 
     static func duration(_ t: TimeInterval) -> String {

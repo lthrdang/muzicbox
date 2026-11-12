@@ -51,7 +51,16 @@ final class AppModel {
     /// Volume keys → MAIN (off at every launch).
     let mediaKeys = MediaKeyControl()
     var permission = MicPermission.current
-    var page: MixerPage = .eq
+    var page: MixerPage = .eq {
+        didSet {
+            if page.isChannelPage { lastChannelPage = page }
+            if page.context != .system { lastMixerPage = page }
+        }
+    }
+    /// The channel page used last: where the KÊNH context opens.
+    @ObservationIgnored private(set) var lastChannelPage: MixerPage = .eq
+    /// The mixer (non-system) page used last: where `Về mixer` returns.
+    @ObservationIgnored private(set) var lastMixerPage: MixerPage = .eq
     /// The channel the screen's channel pages (HPF/GATE … COMP) edit. Clicking a strip selects it.
     var selectedChannel = 0
     /// Strip whose name is being edited (double-click on the name), nil = none.
@@ -161,6 +170,25 @@ final class AppModel {
         guard (0..<MixerSettings.channelCount).contains(channel) else { return }
         if selectedChannel != channel { selectedChannel = channel }
         if let page, self.page != page { self.page = page }
+    }
+
+    /// Opens a context of the editor at its default page (the channel context: the channel page used last).
+    func open(_ context: MixerContext) {
+        let target: MixerPage
+        switch context {
+        case .channel: target = lastChannelPage
+        case .fx: target = .fx
+        case .monitor: target = .monitor
+        case .sub: target = .sub
+        case .main: target = .mainEQ
+        case .system: target = .setup
+        }
+        if page != target { page = target }
+    }
+
+    /// Leaves a system page (THIẾT LẬP, SCENE) for the mixer page used last.
+    func backToMixer() {
+        if page != lastMixerPage { page = lastMixerPage }
     }
 
     func refreshAudioApps() {
