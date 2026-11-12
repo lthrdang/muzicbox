@@ -33,5 +33,11 @@ let package = Package(
             dependencies: ["LiveMicCore"],
             path: "Tests/LiveMicCoreTests"
         ),
+        // UI layout rules (pure geometry in the app target, no window needed).
+        .testTarget(
+            name: "LiveMicTests",
+            dependencies: ["LiveMic", "LiveMicCore"],
+            path: "Tests/LiveMicTests"
+        ),
     ]
 )

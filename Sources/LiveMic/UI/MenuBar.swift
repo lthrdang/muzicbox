@@ -11,7 +11,8 @@ struct MenuBarIcon: View {
     }
 }
 
-/// Quick mixer in the menu bar: transport, MIC/MUTE/PANIC, MAIN and a mini row per channel with a source.
+/// Quick mixer in the menu bar: transport, MIC · MUTE ALL · PANIC (same order as the top bar), MAIN
+/// and a mini row per channel with a source, the remote and volume-key switches, scene and footer keys.
 struct QuickMixerView: View {
     @Environment(AppModel.self) private var model
     @Environment(AudioEngineManager.self) private var engine
@@ -22,35 +23,28 @@ struct QuickMixerView: View {
     var body: some View {
         @Bindable var engine = engine
         VStack(spacing: 10) {
-            // Header: name, state, CPU, START/STOP
+            // Header: wordmark, state light, CPU, START/STOP
             HStack(spacing: 8) {
-                Text("MUZICBOX").font(.system(size: 13, weight: .black)).foregroundStyle(Console.main)
-                Circle().fill(engine.isRunning ? Color.green : (engine.isBusy ? .yellow : .gray)).frame(width: 8, height: 8)
-                Text(stateText).font(.system(size: 10, weight: .semibold)).foregroundStyle(Console.label).lineLimit(1)
-                Spacer()
+                (Text("MUZIC").foregroundStyle(Console.value) + Text("BOX").foregroundStyle(Console.lcd))
+                    .font(Console.labelFont(16, weight: .bold)).tracking(1.8).fixedSize()
+                stateLight
+                Spacer(minLength: 0)
                 Live {
                     Text(String(format: "CPU %.1f%%", engine.stats.cpuLoad * 100))
-                        .font(.system(size: 9).monospacedDigit()).foregroundStyle(Console.label)
+                        .font(Console.monoFont(10)).foregroundStyle(Console.label).fixedSize()
                 }
-                Button {
-                    Task { await engine.toggleRunning() }
-                } label: {
-                    Text(engine.isRunning || engine.isBusy ? "STOP" : "START")
-                        .font(.system(size: 11, weight: .bold))
-                        .frame(width: 58, height: 22)
-                        .foregroundStyle(engine.isRunning ? Color.white : Color.black)
-                        .background(RoundedRectangle(cornerRadius: 4).fill(engine.isRunning || engine.isBusy ? Color.gray.opacity(0.5) : Color.green))
-                }
-                .buttonStyle(.plain).focusable(false)
+                startKey
             }
 
-            // MIC / MUTE ALL / PANIC
+            // MIC · MUTE ALL · PANIC
             HStack(spacing: 6) {
-                MicSwitch(height: 28)
-                LitButton(title: engine.isMuted ? "MUTED ALL" : "MUTE ALL", lit: engine.isMuted, color: .red, height: 28) {
+                MicSwitch(height: 28, width: 104)
+                LitButton(title: engine.isMuted ? "MUTED ALL" : "MUTE ALL", lit: engine.isMuted, color: Console.mute, height: 28) {
                     engine.toggleMute()
                 }
-                LitButton(title: "PANIC", lit: false, color: .red, height: 28) { engine.panicMute() }
+                .help("Tắt tất cả: loa chính, sub và monitor (Space)")
+                LitButton(title: "PANIC", lit: false, color: Console.mute, height: 28) { engine.panicMute() }
+                    .help("Mute ngay mọi đường ra (Esc)")
             }
 
             // MAIN master + one mini row per channel that has a source (+ SUB / MON when a device is set)
@@ -59,7 +53,8 @@ struct QuickMixerView: View {
                         meter: { engine.live.output }, muted: engine.mainOutMuted, muteTitle: "OUT") { engine.mainOutMuted.toggle() }
                 let active = engine.channelRouting.indices.filter { !engine.channelRouting[$0].source.isOff }
                 if active.isEmpty {
-                    Text("Chưa kênh nào có nguồn — mở mixer để chọn.").font(.system(size: 10)).foregroundStyle(Console.label)
+                    Hint("Chưa kênh nào có nguồn — mở mixer để chọn.")
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 ForEach(active, id: \.self) { i in
                     let src = engine.channelRouting[i].source
@@ -68,70 +63,113 @@ struct QuickMixerView: View {
                             meter: { engine.live.channels[i].output }, muted: engine.channelRouting[i].muted) {
                         engine.channelRouting[i].muted.toggle()
                     }
-                    .opacity(src.usesInterface && !engine.micEnabled ? 0.5 : 1)
+                    .opacity(src.usesInterface && !engine.micEnabled ? 0.45 : 1)
                 }
                 if devices.selectedSubOutputUID != nil {
                     MiniRow(title: "SUB", color: Console.sub, value: $engine.sub.levelDb, taper: .channel,
                             meter: { engine.live.sub }, muted: engine.sub.muted) { engine.sub.muted.toggle() }
-                        .opacity(engine.sub.enabled && engine.subActive ? 1 : 0.5)
+                        .opacity(engine.sub.enabled && engine.subActive ? 1 : 0.45)
                 }
                 if devices.selectedMonitorOutputUID != nil {
                     MiniRow(title: "MON", color: Console.mon, value: $engine.monitorLevelDb, taper: .channel,
                             meter: { engine.live.buses.monitor }, muted: engine.monitorMuted) { engine.monitorMuted.toggle() }
-                        .opacity(engine.monitorActive ? 1 : 0.5)
+                        .opacity(engine.monitorActive ? 1 : 0.45)
                 }
             }
 
-            Divider()
+            rule
             // Browser remote on/off (LAN)
             HStack(alignment: .center, spacing: 8) {
-                Toggle(isOn: Binding(get: { remote.isEnabled }, set: { on in Task { await remote.setEnabled(on) } })) {
-                    Text("Điều khiển web").font(.system(size: 11, weight: .semibold))
-                }
-                .toggleStyle(.switch).controlSize(.small)
-                Spacer()
+                SlideSwitch(isOn: Binding(get: { remote.isEnabled }, set: { on in Task { await remote.setEnabled(on) } }))
+                switchLabel("Điều khiển web")
+                Spacer(minLength: 0)
                 if remote.isEnabled {
                     VStack(alignment: .trailing, spacing: 1) {
                         Text(remote.urls.first ?? "chưa có mạng LAN")
-                            .font(.system(size: 10, weight: .semibold, design: .monospaced)).textSelection(.enabled)
+                            .font(Console.monoFont(10)).foregroundStyle(Console.value).textSelection(.enabled)
                         Text("PIN \(remote.pin) · " + (remote.clients == 0 ? "chưa có máy" : "\(remote.clients) máy"))
-                            .font(.system(size: 9).monospacedDigit())
-                            .foregroundStyle(remote.clients > 0 ? .green : Console.label)
+                            .font(Console.monoFont(10)).foregroundStyle(remote.clients > 0 ? Console.ok : Console.label)
                     }
                 } else {
-                    Text("tắt").font(.system(size: 10)).foregroundStyle(Console.label)
+                    Text("tắt").font(.system(size: 11)).foregroundStyle(Console.label)
                 }
             }
             if let err = remote.lastError {
-                Text(err).font(.system(size: 9)).foregroundStyle(.orange)
+                Hint(err, color: Console.warn).frame(maxWidth: .infinity, alignment: .leading)
             }
             // Volume keys (F10/F11/F12) → MAIN master / MAIN OUT mute
             HStack(alignment: .center, spacing: 8) {
-                Toggle(isOn: Binding(get: { model.mediaKeys.isEnabled }, set: { model.mediaKeys.setEnabled($0) })) {
-                    Text("Phím âm lượng → MAIN").font(.system(size: 11, weight: .semibold))
-                }
-                .toggleStyle(.switch).controlSize(.small)
-                Spacer()
-                Text(mediaKeyText).font(.system(size: 9)).foregroundStyle(mediaKeyColor)
+                SlideSwitch(isOn: Binding(get: { model.mediaKeys.isEnabled }, set: { model.mediaKeys.setEnabled($0) }))
+                switchLabel("Phím âm lượng → MAIN")
+                Spacer(minLength: 0)
+                Text(mediaKeyText).font(.system(size: 11)).foregroundStyle(mediaKeyColor)
                     .multilineTextAlignment(.trailing)
             }
-            Divider()
-            HStack {
-                Button("Mở mixer") { model.showMainWindow(openWindow) }
-                Spacer()
-                Picker("Scene", selection: Binding(get: { model.currentPresetName }, set: { model.loadPreset($0) })) {
-                    ForEach(model.presets.all) { Text($0.name).tag($0.name) }
+            rule
+            HStack(spacing: 8) {
+                ConsoleKey("Mở mixer") { model.showMainWindow(openWindow) }
+                ConsoleMenu {
+                    ForEach(model.presets.all) { p in
+                        Button((p.name == model.currentPresetName ? "✓ " : "") + p.name) { model.loadPreset(p.name) }
+                    }
+                } label: {
+                    ConsoleMenuLabel(text: model.currentPresetName)
                 }
-                .labelsHidden().frame(width: 130).controlSize(.small)
-                Spacer()
-                Button("Thoát") { NSApp.terminate(nil) }
+                .frame(maxWidth: .infinity)
+                .help("Scene / preset")
+                ConsoleKey("Thoát") { NSApp.terminate(nil) }
             }
-            .controlSize(.small)
         }
         .padding(12)
         .frame(width: 360)
         .background(Console.background)
         .environment(\.colorScheme, .dark)
+    }
+
+    private var rule: some View {
+        Rectangle().fill(Console.edge).frame(height: 1)
+            .overlay(alignment: .bottom) { Rectangle().fill(Color.white.opacity(0.05)).frame(height: 1).offset(y: 1) }
+    }
+
+    private func switchLabel(_ text: String) -> some View {
+        Text(text).font(Console.labelFont(12, weight: .bold)).tracking(0.6).foregroundStyle(Console.text2).lineLimit(1).fixedSize()
+    }
+
+    /// START = solid green key; STOP (running or starting) = flat outlined key, as in the top bar.
+    private var startKey: some View {
+        let active = engine.isRunning || engine.isBusy
+        return Button {
+            Task { await engine.toggleRunning() }
+        } label: {
+            Text(active ? "STOP" : "START").font(Console.labelFont(12, weight: .bold)).tracking(1)
+                .foregroundStyle(active ? Console.text2 : Console.keyText)
+                .frame(width: 62, height: 24)
+                .background {
+                    if active {
+                        RoundedRectangle(cornerRadius: 3).fill(Console.strip)
+                            .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Console.s4, lineWidth: 1))
+                    } else {
+                        KeyFace(lit: true, color: Console.ok)
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).focusable(false)
+        .help(active ? "Dừng âm thanh" : "Bắt đầu chạy âm thanh")
+    }
+
+    @ViewBuilder private var stateLight: some View {
+        switch engine.runState {
+        case .stopped: StateLight(text: "ĐÃ DỪNG", color: Console.label, compact: true)
+        case .starting: StateLight(text: "ĐANG MỞ…", color: Console.warn, compact: true)
+        case .running:
+            if engine.isMuted {
+                StateLight(text: "MUTED", color: Console.mute, compact: true)
+            } else {
+                StateLight(text: "ON AIR", color: Console.ok, compact: true)
+            }
+        case .failed: StateLight(text: "LỖI", color: Console.mute, solid: true, compact: true)
+        }
     }
 
     private var mediaKeyText: String {
@@ -145,23 +183,15 @@ struct QuickMixerView: View {
 
     private var mediaKeyColor: Color {
         switch model.mediaKeys.status {
-        case .active: return engine.isRunning ? .green : Console.label
-        case .waitingForPermission, .failed: return .orange
+        case .active: return engine.isRunning ? Console.ok : Console.label
+        case .waitingForPermission, .failed: return Console.warn
         case .off: return Console.label
-        }
-    }
-
-    private var stateText: String {
-        switch engine.runState {
-        case .running: return engine.isMuted ? "ĐANG CHẠY · MUTED" : "ĐANG CHẠY"
-        case .starting: return "ĐANG KHỞI ĐỘNG"
-        case .stopped: return "ĐÃ DỪNG"
-        case .failed: return "LỖI"
         }
     }
 }
 
-/// One compact menu-bar row: name, horizontal level meter, fader as a slider (fader taper), dB, mute.
+/// One compact menu-bar row: scribble-style name, console slider (fader taper) over a level meter,
+/// level in an LCD window (red when muted), mute key.
 private struct MiniRow: View {
     let title: String
     let color: Color
@@ -174,21 +204,23 @@ private struct MiniRow: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Text(title).font(.system(size: 10, weight: .heavy)).foregroundStyle(.black).lineLimit(1)
-                .frame(width: 74, height: 18, alignment: .leading).padding(.leading, 4)
-                .background(RoundedRectangle(cornerRadius: 3).fill(color))
+            Text(title).font(Console.labelFont(12, weight: .bold)).tracking(0.6).textCase(.uppercase)
+                .foregroundStyle(Console.keyText).lineLimit(1)
+                .padding(.horizontal, 5)
+                .frame(width: 84, height: 20, alignment: .leading)
+                .background(ScribbleFace(color: color))
             VStack(spacing: 2) {
-                Slider(value: Binding(get: { Double(taper.position(of: value)) },
-                                      set: { value = (taper.value(at: CGFloat($0)) * 2).rounded() / 2 }), in: 0...1)
-                    .controlSize(.mini)
+                ConsoleSlider(position: Binding(get: { Float(taper.position(of: value)) },
+                                                set: { value = (taper.value(at: CGFloat($0)) * 2).rounded() / 2 }),
+                              color: color)
                 FastHBar(read: {
                     let m = meter()
                     return (Fmt.meterFraction(m.rmsDb), Fmt.meterFraction(m.peakDb))
                 }, colors: StripStyle.meterColors(), height: 3)
             }
-            Text(Fmt.db(value)).font(.system(size: 9, weight: .semibold).monospacedDigit())
-                .foregroundStyle(muted ? .red : Console.value).frame(width: 34, alignment: .trailing)
-            LitButton(title: muteTitle, lit: muted, color: .red, width: 30, height: 18, action: toggleMute)
+            LCDReadout(text: Fmt.db(value), muted: muted, size: 10, fill: true)
+                .frame(width: 48)
+            LitButton(title: muteTitle, lit: muted, color: Console.mute, width: 34, height: 20, action: toggleMute)
         }
     }
 }

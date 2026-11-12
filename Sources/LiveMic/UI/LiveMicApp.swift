@@ -22,6 +22,8 @@ struct LiveMicApp: App {
         }
         .defaultSize(width: 1440, height: 860)
         .windowResizability(.contentMinSize)
+        // The top bar is the title bar: traffic lights sit inside it (see `TitleAreaView`).
+        .windowStyle(.hiddenTitleBar)
 
         // Menu-bar icon with a quick mixer. Closing the main window keeps LiveMic running here.
         MenuBarExtra {
@@ -49,7 +51,16 @@ final class AppModel {
     /// Volume keys → MAIN (off at every launch).
     let mediaKeys = MediaKeyControl()
     var permission = MicPermission.current
-    var page: MixerPage = .eq
+    var page: MixerPage = .eq {
+        didSet {
+            if page.isChannelPage { lastChannelPage = page }
+            if page.context != .system { lastMixerPage = page }
+        }
+    }
+    /// The channel page used last: where the KÊNH context opens.
+    @ObservationIgnored private(set) var lastChannelPage: MixerPage = .eq
+    /// The mixer (non-system) page used last: where `Về mixer` returns.
+    @ObservationIgnored private(set) var lastMixerPage: MixerPage = .eq
     /// The channel the screen's channel pages (HPF/GATE … COMP) edit. Clicking a strip selects it.
     var selectedChannel = 0
     /// Strip whose name is being edited (double-click on the name), nil = none.
@@ -58,6 +69,8 @@ final class AppModel {
     var consoleFraction = MixerLayout.defaultConsoleFraction
     /// Screen hidden: the console row takes the whole window (double-click the divider).
     var screenCollapsed = false
+    /// The mixer window is in full screen: no traffic lights to leave room for in the top bar.
+    var fullScreen = false
 
     // Presets
     var currentPresetName = PresetStore.defaultPresetName
@@ -157,6 +170,25 @@ final class AppModel {
         guard (0..<MixerSettings.channelCount).contains(channel) else { return }
         if selectedChannel != channel { selectedChannel = channel }
         if let page, self.page != page { self.page = page }
+    }
+
+    /// Opens a context of the editor at its default page (the channel context: the channel page used last).
+    func open(_ context: MixerContext) {
+        let target: MixerPage
+        switch context {
+        case .channel: target = lastChannelPage
+        case .fx: target = .fx
+        case .monitor: target = .monitor
+        case .sub: target = .sub
+        case .main: target = .mainEQ
+        case .system: target = .setup
+        }
+        if page != target { page = target }
+    }
+
+    /// Leaves a system page (THIẾT LẬP, SCENE) for the mixer page used last.
+    func backToMixer() {
+        if page != lastMixerPage { page = lastMixerPage }
     }
 
     func refreshAudioApps() {
@@ -342,6 +374,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         installKeyMonitor()
         watchWindowClose()
         watchVisibility()
+        watchFullScreen()
         model.remote.startIfEnabled()
     }
 
@@ -385,6 +418,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // Re-check once the window has finished appearing/closing.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
                     MainActor.assumeIsolated { self?.model.updateMeterDemand() }
+                }
+            }
+        }
+    }
+
+    /// Full screen has no title bar: the top bar drops the traffic-light gap, and the (empty) toolbar
+    /// that makes the title bar 52 pt tall is hidden so it does not cover the top bar.
+    private func watchFullScreen() {
+        let nc = NotificationCenter.default
+        for (name, entering) in [(NSWindow.willEnterFullScreenNotification, true), (NSWindow.willExitFullScreenNotification, false)] {
+            nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                MainActor.assumeIsolated {
+                    guard let w = note.object as? NSWindow, w.identifier?.rawValue.hasPrefix(AppModel.mixerWindowID) == true else { return }
+                    w.toolbar?.isVisible = !entering
+                    self?.model.fullScreen = entering
                 }
             }
         }

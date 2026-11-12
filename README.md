@@ -106,7 +106,7 @@ scripts/test.sh
 ```
 
 The script loads the swift-testing macro plugin, which `swift test` does not load by itself when only
-the Command Line Tools are installed. There are currently **122 tests** in 26 suites.
+the Command Line Tools are installed. There are currently **123 tests** in 26 suites.
 
 ## MIC ON / OFF (releasing the mic)
 
@@ -126,12 +126,24 @@ only; nothing releases the mic automatically.
 
 ## 8-channel mixer UI
 
-The window is laid out like a digital console: 8 channel strips, then FX return, MONITOR, SUB and
-MAIN. Click a strip to select it; the screen in the middle (HPF/GATE, PRE COMP, CHỐNG HÚ (feedback),
-TUNE, EQ, COMP… pages) edits the selected channel.
+The window is laid out like a digital console in a dark "Console" theme (graphite panels, one colour
+per processing block, red only for mute/clip/error, amber LCD level readouts, LED-segment meters; see
+[docs/design/ui-redesign.md](docs/design/ui-redesign.md)). Three zones, top to bottom: the top bar,
+the editor ("màn hình") and the console. The console is always visible.
 
-- **Top bar:** START/STOP, MIC ON/OFF, status (MUTED / ON AIR), input/output/MONITOR/SUB devices,
-  latency, CPU, dropout count, preset (scene) picker.
+- **Top bar:** wordmark, START/STOP, MIC ON/OFF, the engine state light (`ĐÃ DỪNG`, `ĐANG MỞ…`,
+  `MUTED`, `ON AIR`, `LỖI`), **MUTE ALL** (Space; reads `MUTED ALL` while on) and **PANIC** (Esc),
+  the scene picker with `Lưu…`, health (latency, CPU, dropouts; click to open `Chẩn đoán`), the
+  `IN → OUT` route (click to open `THIẾT LẬP`), the remote indicator, `Thiết lập` and minimise.
+- **Editor:** a context selector `KÊNH · FX · MON · SUB · MAIN`; in the `KÊNH` context, chips `1…8`
+  pick the channel (underlined in the source colour). Under it the **signal-chain bar** shows the blocks
+  of the context in signal order, for example `NGUỒN › HPF › GATE › PRE COMP › CHỐNG HÚ › TUNE › EQ ›
+  COMP › FADER` for a channel. Each block has a bypass LED (toggles the block without leaving the page),
+  a one-line readout, and opens its page when clicked. `THIẾT LẬP` (tabs `Thiết bị & kết nối` and
+  `Chẩn đoán`) and `SCENE` open in the same place, with a `Về mixer` key back to the last mixer page.
+- **Console:** channels with a source are full strips; channels without one collapse to a narrow
+  `+ Chọn nguồn` slot. The FX, MON, SUB and MAIN masters are pinned on the right. Click a strip's
+  scribble (name) to select it in the editor.
 - **Source of each channel** (one interface at a time): off / a channel of the selected interface
   (**mono** or a **stereo pair**) / **one app** (or **Tất cả app**, all apps). Changing a source while
   running restarts the engine (~1.5 s). "All apps" leaves out MuzicBox itself and the apps other
@@ -156,16 +168,19 @@ TUNE, EQ, COMP… pages) edits the selected channel.
 - **FX bus:** one bus shared by all 8 channels: **delay → reverb** (in series) and a return level.
   Channels feed it through their FX send. With both delay and reverb off, the return is silent.
 - **MONITOR:** a separate output device (headphones / monitor speakers) with its own master, mute,
-  safety limiter and meter. Chosen in the top bar; without one the MON bus is unused.
+  safety limiter and meter. Chosen on the MON strip or the MON page; without one the MON bus is unused.
 - **SUB:** taken from the **MAIN crossover** (see SUB below) or used as an **aux** bus fed by each
   channel's SUB send.
-- **MAIN:** limiter (always on), MUTE (Space), PANIC (Esc), master fader and output meter.
+- **MAIN:** MAIN OUT mute, `MAIN EQ` and `LIMIT` keys (open their pages), limiter GR (the limiter is
+  always on), master fader, L/R meters and the large level readout. MUTE ALL and PANIC are in the top
+  bar; SUB OUT mute is only on the SUB strip.
 
 Knobs and faders: drag up/down, hold ⌥ for fine control, double-click for the default value. The MAIN
 fader has no default, so a double-click never makes the speakers louder. Faders and mutes (channel,
 master) are not stored in presets.
 
-`LiveMic --snapshot DIR` renders every page of the UI to PNG files without opening a window.
+`LiveMic --snapshot DIR` renders every editor page of the UI to PNG files without opening a window
+(also at the 900 × 600 minimum window size, as `page-<name>-900x600.png`).
 
 ## Mac apps as sources (process taps)
 
@@ -236,8 +251,11 @@ together with the mic, without a virtual audio driver. Any channel can take an a
 ## macOS menu bar — quick mixer, minimize
 
 - The MuzicBox icon in the menu bar (top right): 🔇 when MUTE ALL is on, sliders while running. Click
-  it for the **quick mixer** panel: START/STOP, CPU, fader + meter + mute for **the channels, SUB,
-  MAIN (OUT)**, **MUTE ALL**, **PANIC**, scene picker, open mixer, quit.
+  it for the **quick mixer** panel, in the same Console style as the window: state light, CPU and
+  START/STOP; **MIC · MUTE ALL · PANIC** in the same order as the top bar; a row per level (**MAIN
+  (OUT)**, the channels with a source, SUB, MON) with a coloured label, slider, meter, LCD level and
+  mute key; the `Điều khiển web` and `Phím âm lượng → MAIN` switches; `Mở mixer`, the scene picker
+  and `Thoát`.
 - **Minimize:** the ⬆︎ button at the end of the mixer window's top bar (or the red close button) hides
   the window and the Dock icon; audio **keeps running**, controlled from the menu-bar icon (and the
   web). While the window is hidden the UI does not draw, so it uses less CPU.
@@ -257,7 +275,8 @@ While it is on and the engine is running:
 - Volume up / down (F12 / F11): MASTER ±2 dB; hold ⌥⇧ for ±0.5 dB. Never above 0 dB, never below
   −60 dB.
 - Mute (F10): toggles MAIN OUT.
-- A small HUD shows the MAIN level near the bottom centre of the screen. The macOS system volume does
+- A small console-style HUD (`MUZICBOX MAIN`, LCD level or `MUTED`, LED-segment bar) shows the MAIN
+  level near the bottom centre of the screen. The macOS system volume does
   not change.
 
 With the switch off or the engine stopped, the keys go back to macOS as usual. Requires the
@@ -268,7 +287,7 @@ ad-hoc signed, so after a rebuild you may have to remove MuzicBox from that list
 
 Control the mixer from a phone or iPad in a browser, with nothing to install.
 
-1. On the Mac: **SETUP** page, remote-control section → enable. It shows the address (for example
+1. On the Mac: **THIẾT LẬP** (`Thiết bị & kết nối` tab), `Điều khiển từ xa` card → enable. It shows the address (for example
    `http://192.168.1.6:8080`), a QR code and a 4-digit **PIN**.
 2. Put the phone on the **same Wi-Fi network** as the Mac, scan the QR code (or type the address),
    enter the PIN.

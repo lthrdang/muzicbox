@@ -165,35 +165,47 @@ private final class VolumeHUD {
     }
 }
 
+/// Console-style level HUD: black panel with a 1 px edge, condensed label, LCD level (or a MUTED tag)
+/// and an LED-segment bar of the MAIN fader position.
 private struct HUDView: View {
     let db: Float
     let muted: Bool
+    private static let segments = 24
 
     var body: some View {
         let frac = FaderTaper.master.position(of: db)
-        VStack(spacing: 8) {
-            HStack(spacing: 8) {
+        let lit = Int((frac * CGFloat(Self.segments)).rounded())
+        let shape = RoundedRectangle(cornerRadius: 4)
+        VStack(alignment: .leading, spacing: 10) {
+            // The level readout always shows in full; the title is the part that yields width.
+            HStack(spacing: 6) {
                 Image(systemName: muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(muted ? Color.red : Color.white)
-                Text("MUZICBOX MAIN").font(.system(size: 12, weight: .black)).foregroundStyle(Console.main)
-                Spacer()
-                Text(muted ? "MUTED" : Fmt.db(db))
-                    .font(.system(size: 14, weight: .bold).monospacedDigit())
-                    .foregroundStyle(muted ? Color.red : Color.white)
-            }
-            GeometryReader { g in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.15))
-                    Capsule().fill(muted ? Color.red.opacity(0.6) : Console.main)
-                        .frame(width: max(6, g.size.width * frac))
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(muted ? Console.mute : Console.value)
+                Text("MUZICBOX MAIN").font(Console.labelFont(11, weight: .bold)).tracking(0.8).foregroundStyle(Console.value)
+                    .lineLimit(1).minimumScaleFactor(0.7)
+                Spacer(minLength: 0)
+                if muted {
+                    ConsoleTag(text: "MUTED", color: Console.mute).fixedSize().layoutPriority(1)
+                } else {
+                    LCDReadout(text: Fmt.db(db) + " dB", size: 13).fixedSize().layoutPriority(1)
                 }
             }
-            .frame(height: 8)
+            HStack(spacing: 2) {
+                ForEach(0..<Self.segments, id: \.self) { k in
+                    RoundedRectangle(cornerRadius: 1)
+                        .fill(k < lit ? (muted ? Console.mute.opacity(0.45) : Console.main) : Console.s3)
+                }
+            }
+            .frame(height: 10)
+            .padding(3)
+            .well()
         }
         .padding(14)
         .frame(width: 220, height: 96)
-        .background(RoundedRectangle(cornerRadius: 14).fill(Color.black.opacity(0.82)))
+        .background(shape.fill(Console.well))
+        .overlay(shape.strokeBorder(Console.edge, lineWidth: 1))
+        .overlay(shape.inset(by: 1).strokeBorder(Color.white.opacity(0.06), lineWidth: 1))
         .environment(\.colorScheme, .dark)
     }
 }

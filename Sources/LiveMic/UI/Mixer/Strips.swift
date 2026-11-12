@@ -2,7 +2,8 @@ import AppKit
 import LiveMicCore
 import SwiftUI
 
-// The console row: 8 channel strips, then FX return, MON, SUB and MAIN.
+// The console row: 8 channel strips (a collapsed slot for a channel without a source), then FX
+// return, MON, SUB and MAIN.
 // Meters are Core Animation layers that read `engine.live` (unobserved) on the shared 30 Hz ticker;
 // strip bodies only read the scene/routing, so they re-render when a control changes, never at
 // meter rate.
@@ -34,14 +35,28 @@ enum StripStyle {
     static func status(_ engine: AudioEngineManager, _ i: Int) -> (String, Color)? {
         let src = engine.channelRouting[i].source
         if src.isOff { return ("Chưa chọn nguồn", Console.label) }
-        if src.usesInterface && !engine.micEnabled { return ("MIC OFF", .orange) }
-        if let s = engine.channelStatus[i] { return (s, .orange) }
+        if src.usesInterface && !engine.micEnabled { return ("MIC OFF", Console.warn) }
+        if let s = engine.channelStatus[i] { return (s, Console.warn) }
         if engine.isRunning && !engine.channelActive[i] { return ("Đang chờ…", Console.label) }
         if !engine.isRunning && !engine.isBusy { return ("Bấm START", Console.label) }
         return nil
     }
 
-    static func meterColors() -> [Color] { [.green, .green, .yellow, .red] }
+    /// Several colours = the level scale (green / amber / red steps, see `HBarLayerView.fill`).
+    static func meterColors() -> [Color] { [Console.ok, Console.ok, Console.meterMid, Console.mute] }
+
+    /// Silk-screen caption on a strip.
+    static func caption(_ text: String) -> some View {
+        Text(text).font(Console.labelFont(9, weight: .bold)).tracking(0.5).foregroundStyle(Console.label).lineLimit(1).fixedSize()
+    }
+
+    /// Status line under a master strip.
+    static func masterStatus(_ text: String, color: Color = Console.label) -> some View {
+        Text(text).font(Console.labelFont(10, weight: .medium)).foregroundStyle(color)
+            .lineLimit(1).minimumScaleFactor(0.8)
+            .frame(maxWidth: .infinity, minHeight: 14, alignment: .top)
+            .help(text)
+    }
 }
 
 // MARK: - Console row
@@ -55,7 +70,9 @@ struct ConsoleRow: View {
         HStack(alignment: .top, spacing: s) {
             HScroll {
                 HStack(spacing: s) {
-                    ForEach(0..<MixerSettings.channelCount, id: \.self) { ChannelStripView(index: $0, width: layout.channelWidth, knob: layout.channelKnob) }
+                    ForEach(0..<MixerSettings.channelCount, id: \.self) { i in
+                        ChannelSlot(index: i, layout: layout)
+                    }
                 }
                 .frame(height: layout.rowHeight)
             }
@@ -71,6 +88,62 @@ struct ConsoleRow: View {
             .frame(height: layout.rowHeight)
         }
         .environment(\.stripDensity, layout.density)
+    }
+}
+
+/// One place in the channel bank: the full strip, or the collapsed slot while the channel has no source.
+private struct ChannelSlot: View {
+    let index: Int
+    let layout: MixerLayout
+    @Environment(AudioEngineManager.self) private var engine
+
+    var body: some View {
+        if engine.channelRouting[index].source.isOff {
+            CollapsedSlotView(index: index, width: layout.collapsedWidth)
+        } else {
+            ChannelStripView(index: index, width: layout.channelWidth, knob: layout.channelKnob)
+        }
+    }
+}
+
+// MARK: - Collapsed slot
+
+/// A channel without a source: its number and one dashed button that opens the source menu. No MUTE
+/// key and no knobs, so an unused channel adds nothing red to the console.
+struct CollapsedSlotView: View {
+    let index: Int
+    var width: CGFloat = MixerLayout.collapsedMin
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let selected = model.selectedChannel == index
+        StripPanel(width: width, spacing: 4, padding: 4, highlight: selected ? Console.off : nil) {
+            Button { model.select(index) } label: {
+                Text("\(index + 1)").font(Console.monoFont(11, weight: .semibold)).foregroundStyle(Console.text2)
+                    .padding(.horizontal, 6)
+                    .frame(maxWidth: .infinity, minHeight: 32, maxHeight: 32, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 2).fill(Console.s3))
+                    .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(Console.edge, lineWidth: 1))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).focusable(false)
+            .help("CH \(index + 1) — chưa chọn nguồn")
+            ConsoleMenu {
+                SourceMenuItems(index: index)
+            } label: {
+                VStack(spacing: 6) {
+                    Text("+").font(.system(size: 18, weight: .light))
+                    Text("Chọn nguồn").font(Console.labelFont(10)).tracking(0.8).textCase(.uppercase)
+                        .multilineTextAlignment(.center).lineLimit(2)
+                }
+                .foregroundStyle(Console.label)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(RoundedRectangle(cornerRadius: 2).strokeBorder(Console.s4, style: StrokeStyle(lineWidth: 1, dash: [3, 3])))
+                .contentShape(Rectangle())
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .help("Chọn nguồn cho CH \(index + 1). Đổi nguồn khi đang chạy sẽ khởi động lại âm thanh (~1 s).")
+        }
     }
 }
 
@@ -96,7 +169,9 @@ struct ChannelStripView: View {
         let c = $engine.mixer.channels[i]
         let panLabel = StripStyle.panLabel(route.source)
         StripPanel(width: width, spacing: 3, padding: MixerLayout.channelPadding, highlight: selected ? color : nil) {
-            ChannelName(index: i, color: color)
+            ChannelName(index: i, color: color, soloed: route.solo, desaturated: micOff)
+            // MIC OFF: everything between the scribble and the status line is dimmed.
+            Group {
             SourceMenu(index: i)
 
             // Knob grid, 3 equal columns. Row 1: GAIN · PAN/BAL · Ø over MAIN (centred on the knobs).
@@ -122,7 +197,7 @@ struct ChannelStripView: View {
             FastHBar(read: {
                 let m = engine.live.channels[i].input
                 return (Fmt.meterFraction(m.rmsDb), Fmt.meterFraction(m.peakDb))
-            }, colors: StripStyle.meterColors(), height: 4)
+            }, colors: StripStyle.meterColors(), height: 4, ghost: route.muted)
                 .help("Mức vào (sau gain). Vạch trắng = đỉnh.")
 
             if density == .full {
@@ -137,8 +212,8 @@ struct ChannelStripView: View {
             }
 
             HStack(spacing: 3) {
-                LitButton(title: "MUTE", lit: route.muted, color: .red, height: 18) { engine.channelRouting[i].muted.toggle() }
-                LitButton(title: "SOLO", lit: route.solo, color: .yellow, height: 18) { engine.channelRouting[i].solo.toggle() }
+                LitButton(title: "MUTE", lit: route.muted, color: Console.mute, height: 20) { engine.channelRouting[i].muted.toggle() }
+                LitButton(title: "SOLO", lit: route.solo, color: Console.solo, height: 20) { engine.channelRouting[i].solo.toggle() }
                     .help("Solo (PFL): MON chỉ nghe các kênh đang solo, trước fader. Loa chính không đổi.")
             }
 
@@ -152,18 +227,19 @@ struct ChannelStripView: View {
             .frame(maxHeight: .infinity)
             .frame(minHeight: StripStyle.faderMin(density))
             HStack(spacing: 3) {
-                Text(Fmt.db(route.faderDb)).font(.system(size: 10, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(route.muted ? .red : Console.value)
+                LCDReadout(text: Fmt.db(route.faderDb), muted: route.muted)
                 Spacer(minLength: 0)
-                Text("GR").font(.system(size: 7, weight: .bold)).foregroundStyle(Console.label)
+                StripStyle.caption("GR")
                 FastHBar(read: { (CGFloat(min(1, max(0, -engine.live.channels[i].compressorReductionDb / 20))), nil) },
                          fromRight: true, colors: [Console.comp], height: 4)
                     .frame(width: 30)
                     .help("Compressor gain reduction (0…20 dB)")
             }
+            .frame(height: 18)
+            }
+            .opacity(micOff ? 0.45 : 1)
             statusLine
         }
-        .opacity(route.source.isOff || micOff ? 0.55 : 1)
         .contentShape(Rectangle())
         .simultaneousGesture(TapGesture().onEnded { model.select(i) })
     }
@@ -172,10 +248,10 @@ struct ChannelStripView: View {
         let s = StripStyle.status(engine, index)
         let lines = density == .compact ? 1 : 2
         Text(s?.0 ?? " ")
-            .font(.system(size: 8, weight: .medium))
+            .font(Console.labelFont(10, weight: .medium))
             .foregroundStyle(s?.1 ?? Console.label)
             .lineLimit(lines).multilineTextAlignment(.center)
-            .frame(maxWidth: .infinity, minHeight: CGFloat(lines) * 10, maxHeight: CGFloat(lines) * 10, alignment: .top)
+            .frame(maxWidth: .infinity, minHeight: CGFloat(lines) * 12, maxHeight: CGFloat(lines) * 12, alignment: .top)
             .help(s?.0 ?? "")
     }
 
@@ -205,13 +281,13 @@ struct ChannelStripView: View {
     }
 
     private func caption(_ label: String) -> some View {
-        Text(label).font(.system(size: 8, weight: .bold)).foregroundStyle(Console.label)
+        Text(label).font(Console.labelFont(10)).tracking(0.5).foregroundStyle(Console.label)
             .lineLimit(1).minimumScaleFactor(0.8)
-            .frame(height: 9)
+            .frame(height: 10)
     }
 
     private func valueText(_ value: String) -> some View {
-        Text(value).font(.system(size: 10, weight: .semibold).monospacedDigit()).foregroundStyle(Console.value)
+        Text(value).font(Console.monoFont(10)).foregroundStyle(Console.value)
             .lineLimit(1).minimumScaleFactor(0.8)
             .frame(height: 12)
             .padding(.top, -3)
@@ -238,11 +314,11 @@ struct ChannelStripView: View {
             } else {
                 Button { pre.wrappedValue.toggle() } label: {
                     Text(Fmt.shortDb(level.wrappedValue))
-                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(isPre ? Color.black : Console.value)
+                        .font(Console.monoFont(10))
+                        .foregroundStyle(isPre ? Console.keyText : Console.value)
                         .lineLimit(1).minimumScaleFactor(0.8)
                         .frame(width: switchWidth, height: 12)
-                        .background(RoundedRectangle(cornerRadius: 3).fill(isPre ? color : Color.clear))
+                        .background(RoundedRectangle(cornerRadius: 2).fill(isPre ? color : Color.clear))
                         .contentShape(Rectangle())
                 }
                 .padding(.top, -3)
@@ -300,10 +376,11 @@ private struct StripEQColumn: View {
     @Binding var eq: PEQ
     @Environment(AppModel.self) private var model
 
-    private static let short = ["LOW", "L-MID", "H-MID", "HIGH"]
+    /// Two-letter captions; the full band names are in the tooltips.
+    private static let short = ["LO", "LM", "HM", "HI"]
     private static let header: CGFloat = 15
     /// Caption + value around each knob.
-    private static let textRows: CGFloat = 8 + 10
+    private static let textRows: CGFloat = 9 + 10
 
     var body: some View {
         GeometryReader { geo in
@@ -322,8 +399,18 @@ private struct StripEQColumn: View {
                     .frame(height: Self.header, alignment: .top)
                     Spacer(minLength: 2)
                     ForEach(0..<4, id: \.self) { b in
-                        band(b, knob: knob, caption: captions)
+                        // Tight: the caption moves to the left of the knob when the column is wide enough.
+                        if !captions && w >= knob + 30 {
+                            HStack(spacing: 2) {
+                                caption(b).frame(width: 14)
+                                band(b, knob: knob, caption: false)
+                            }
+                            .padding(.trailing, 14)
                             .frame(height: slot)
+                        } else {
+                            band(b, knob: knob, caption: captions)
+                                .frame(height: slot)
+                        }
                     }
                 }
                 .frame(width: w, height: geo.size.height, alignment: .bottom)
@@ -332,34 +419,38 @@ private struct StripEQColumn: View {
         }
     }
 
+    /// Two-letter band caption; a click opens the EQ page.
+    private func caption(_ b: Int) -> some View {
+        let band = eq[keyPath: PEQ.bandKeys[b]]
+        return Button { model.select(index, page: .eq) } label: {
+            Text(Self.short[b]).font(Console.labelFont(9, weight: .bold)).tracking(0.5).foregroundStyle(Console.label)
+                .lineLimit(1).fixedSize().frame(height: 9)
+        }
+        .buttonStyle(.plain).focusable(false)
+        .help("\(PEQ.bandNames[b]) · \(band.type.label) \(Fmt.peqHz(band.frequency)) — bấm để mở trang EQ")
+    }
+
     @ViewBuilder private func band(_ b: Int, knob: CGFloat, caption: Bool) -> some View {
         let key = PEQ.bandKeys[b]
         let band = eq[keyPath: key]
         let name = PEQ.bandNames[b]
         VStack(spacing: 0) {
-            if caption {
-                Button { model.select(index, page: .eq) } label: {
-                    Text(Self.short[b]).font(.system(size: 7, weight: .bold)).foregroundStyle(Console.label)
-                        .lineLimit(1).minimumScaleFactor(0.7).frame(height: 8)
-                }
-                .buttonStyle(.plain).focusable(false)
-                .help("\(name) · \(band.type.label) \(Fmt.peqHz(band.frequency)) — bấm để mở trang EQ")
-            }
+            if caption { self.caption(b) }
             if band.usesGain {
                 MiniKnob(id: "eq\(index).\(b)", value: $eq[dynamicMember: key].gainDb, range: PEQ.gainRange,
                          defaultValue: 0, step: 0.5, color: band.gainDb == 0 ? Console.off : Console.eq, size: knob,
                          help: "\(name) gain ±18 dB · \(band.type.label) \(Fmt.peqHz(band.frequency)). Nhấp đúp = 0 dB.")
                 Text(Fmt.shortDb(band.gainDb))
-                    .font(.system(size: 9, weight: .semibold).monospacedDigit()).foregroundStyle(Console.value)
+                    .font(Console.monoFont(9)).foregroundStyle(Console.value)
                     .lineLimit(1).minimumScaleFactor(0.7)
                     .frame(height: 10).padding(.top, -3)
             } else {
                 Text(band.type.label)
-                    .font(.system(size: 8, weight: .heavy)).foregroundStyle(Console.eq)
+                    .font(Console.labelFont(9, weight: .bold)).foregroundStyle(Console.eq)
                     .frame(width: knob, height: knob)
-                    .background(RoundedRectangle(cornerRadius: 3).stroke(Console.eq.opacity(0.5)))
+                    .background(RoundedRectangle(cornerRadius: 2).stroke(Console.eq.opacity(0.5)))
                 Text(Fmt.peqHz(band.frequency))
-                    .font(.system(size: 9, weight: .semibold).monospacedDigit()).foregroundStyle(Console.value)
+                    .font(Console.monoFont(9)).foregroundStyle(Console.value)
                     .lineLimit(1).minimumScaleFactor(0.7)
                     .frame(height: 10)
             }
@@ -367,10 +458,14 @@ private struct StripEQColumn: View {
     }
 }
 
-/// Scribble strip: channel number + name; double-click to rename (the name is part of the scene).
+/// Scribble strip: a solid block in the source-kind colour with the channel number and name in dark
+/// text, and `PFL` / `CLIP` tags at the right. Double-click to rename (the name is part of the scene).
 private struct ChannelName: View {
     let index: Int
     let color: Color
+    var soloed = false
+    /// MIC OFF: the colour block goes grey.
+    var desaturated = false
     @Environment(AppModel.self) private var model
     @Environment(AudioEngineManager.self) private var engine
     @FocusState private var focused: Bool
@@ -378,27 +473,35 @@ private struct ChannelName: View {
     var body: some View {
         @Bindable var engine = engine
         let name = engine.mixer.channels[index].name
-        VStack(spacing: 0) {
-            Text("CH \(index + 1)").font(.system(size: 9, weight: .heavy)).foregroundStyle(.black.opacity(0.6))
+        HStack(spacing: 5) {
+            Text("\(index + 1)").font(Console.monoFont(11, weight: .semibold)).foregroundStyle(Console.keyText.opacity(0.7)).fixedSize()
             if model.renamingChannel == index {
                 TextField("Tên kênh", text: Binding(get: { engine.mixer.channels[index].name },
                                                      set: { engine.mixer.channels[index].name = String($0.prefix(16)) }))
                     .textFieldStyle(.plain)
-                    .font(.system(size: 12, weight: .heavy))
-                    .multilineTextAlignment(.center)
-                    .foregroundStyle(.black)
+                    .font(Console.labelFont(15, weight: .bold))
+                    .foregroundStyle(Console.keyText)
                     .focused($focused)
                     .onSubmit { model.renamingChannel = nil }
                     .onAppear { focused = true }
                     .onChange(of: focused) { if !focused, model.renamingChannel == index { model.renamingChannel = nil } }
             } else {
-                Text(name.isEmpty ? "—" : name).font(.system(size: 12, weight: .heavy)).foregroundStyle(.black)
-                    .lineLimit(1).minimumScaleFactor(0.6)
+                Text(name.isEmpty ? "—" : name).font(Console.labelFont(16, weight: .bold)).tracking(0.8).textCase(.uppercase)
+                    .foregroundStyle(Console.keyText).lineLimit(1).minimumScaleFactor(0.7)
+            }
+            Spacer(minLength: 0)
+            if soloed { ConsoleTag(text: "PFL", color: Console.solo) }
+        }
+        .padding(.horizontal, 6)
+        .frame(maxWidth: .infinity, minHeight: 32, maxHeight: 32)
+        .background(ScribbleFace(color: color).saturation(desaturated ? 0.15 : 1))
+        .overlay(alignment: .trailing) {
+            // The clip flag is a live meter value (30 Hz, unobserved): a layer-backed tag polls it.
+            if !Snapshot.isRendering {
+                FastTag(text: "CLIP") { engine.live.channels[index].output.clipped }
+                    .padding(.trailing, soloed ? 34 : 5)
             }
         }
-        .padding(.horizontal, 3)
-        .frame(maxWidth: .infinity, minHeight: 32)
-        .background(RoundedRectangle(cornerRadius: 4).fill(color))
         .contentShape(Rectangle())
         .onTapGesture(count: 2) { model.renamingChannel = index }
         .help("CH \(index + 1) — nhấp đúp để đổi tên")
@@ -408,47 +511,76 @@ private struct ChannelName: View {
 /// Source picker: Off / interface input N (mono) / N–N+1 (stereo) / app (process tap).
 struct SourceMenu: View {
     let index: Int
+    @Environment(AudioEngineManager.self) private var engine
+
+    var body: some View {
+        let src = engine.channelRouting[index].source
+        ConsoleMenu {
+            SourceMenuItems(index: index)
+        } label: {
+            ConsoleMenuLabel(text: src.isOff ? "Chọn nguồn…" : src.label)
+        }
+        .frame(maxWidth: .infinity)
+        .help("Nguồn của CH \(index + 1): \(src.label). Đổi nguồn khi đang chạy sẽ khởi động lại âm thanh (~1 s).")
+    }
+}
+
+/// The items of a channel's source menu (shared by the strip's menu and the collapsed slot).
+struct SourceMenuItems: View {
+    let index: Int
     @Environment(AppModel.self) private var model
     @Environment(AudioEngineManager.self) private var engine
     @Environment(DeviceManager.self) private var devices
 
     var body: some View {
-        let src = engine.channelRouting[index].source
         let n = min(32, devices.selectedInput?.inputChannels ?? 0)
-        Menu {
-            item(.off, "Tắt")
-            Section(devices.selectedInput.map { "Interface: \($0.name)" + (engine.micEnabled ? "" : " (MIC OFF)") } ?? "Interface: chưa chọn (SETUP)") {
-                if n == 0 { Text("Không có kênh vào") }
-                ForEach(0..<n, id: \.self) { c in item(.interface(firstChannel: c, stereo: false), "In \(c + 1) (mono)") }
-                if n >= 2 {
-                    Menu("Stereo (cặp kênh)") {
-                        ForEach(Array(stride(from: 0, to: n - 1, by: 2)), id: \.self) { c in
-                            item(.interface(firstChannel: c, stereo: true), "In \(c + 1)–\(c + 2) (stereo)")
-                        }
+        item(.off, "Tắt")
+        Section(devices.selectedInput.map { "Interface: \($0.name)" + (engine.micEnabled ? "" : " (MIC OFF)") } ?? "Interface: chưa chọn (SETUP)") {
+            if n == 0 { Text("Không có kênh vào") }
+            ForEach(0..<n, id: \.self) { c in item(.interface(firstChannel: c, stereo: false), "In \(c + 1) (mono)") }
+            if n >= 2 {
+                Menu("Stereo (cặp kênh)") {
+                    ForEach(Array(stride(from: 0, to: n - 1, by: 2)), id: \.self) { c in
+                        item(.interface(firstChannel: c, stereo: true), "In \(c + 1)–\(c + 2) (stereo)")
                     }
                 }
             }
-            Section("Âm thanh app") {
-                item(.app(.allApps), "Tất cả app (trừ MuzicBox)")
-                if model.audioApps.isEmpty { Text("Chưa có app nào phát âm thanh") }
-                ForEach(model.audioApps) { a in
-                    item(.app(.app(bundleID: a.bundleID, name: a.name)), (a.isPlaying ? "▶︎ " : "") + a.name)
-                }
-            }
-        } label: {
-            Text(src.isOff ? "Chọn nguồn…" : src.label).font(.system(size: 10, weight: .semibold)).lineLimit(1)
         }
-        .menuStyle(.borderlessButton)
-        .controlSize(.small)
-        .frame(maxWidth: .infinity, minHeight: 18)
-        .background(RoundedRectangle(cornerRadius: 3).fill(Color.black.opacity(0.35)))
-        .help("Nguồn của CH \(index + 1): \(src.label). Đổi nguồn khi đang chạy sẽ khởi động lại âm thanh (~1 s).")
+        Section("Âm thanh app") {
+            item(.app(.allApps), "Tất cả app (trừ MuzicBox)")
+            if model.audioApps.isEmpty { Text("Chưa có app nào phát âm thanh") }
+            ForEach(model.audioApps) { a in
+                item(.app(.app(bundleID: a.bundleID, name: a.name)), (a.isPlaying ? "▶︎ " : "") + a.name)
+            }
+        }
     }
 
     private func item(_ s: ChannelSource, _ title: String) -> some View {
         let current = engine.channelRouting[index].source
         let selected = s == current || (s.isOff && current.isOff)
         return Button((selected ? "✓ " : "") + title) { model.setSource(s, channel: index) }
+    }
+}
+
+/// Device menu of the MON / SUB strips: "Không dùng" or an output device other than the main one.
+struct OutputDeviceMenu: View {
+    let selected: String?
+    let name: String?
+    /// 28 pt label (editor pages) instead of the strips' 22 pt.
+    var large = false
+    let set: (String?) -> Void
+    @Environment(DeviceManager.self) private var devices
+
+    var body: some View {
+        ConsoleMenu {
+            Button((selected == nil ? "✓ " : "") + "Không dùng") { set(nil) }
+            ForEach(devices.outputDevices.filter { $0.uid != devices.selectedOutputUID && !$0.uid.hasPrefix(AggregateDevice.uidPrefix) }) { d in
+                Button((selected == d.uid ? "✓ " : "") + d.name) { set(d.uid) }
+            }
+        } label: {
+            ConsoleMenuLabel(text: name ?? "Không dùng", large: large)
+        }
+        .frame(maxWidth: .infinity)
     }
 }
 
@@ -467,42 +599,37 @@ struct FXReturnStrip: View {
         let compact = density == .compact
         StripPanel(width: width, spacing: compact ? 4 : 6, highlight: model.page == .fx ? Console.fx : nil) {
             Scribble(title: "FX", subtitle: "DELAY → REVERB", color: Console.fx).onTapGesture { model.page = .fx }
+                .help("Bấm để mở trang FX")
             LitButton(title: "DELAY", lit: fx.delay.enabled, color: Console.delay, height: 20) { engine.mixer.fx.delay.enabled.toggle() }
                 .help(String(format: "Delay %.0f ms · feedback %.0f%%", fx.delay.timeMs, fx.delay.feedbackPercent))
             if !compact {
                 Text(String(format: "%.0f ms · fb %.0f%%", fx.delay.timeMs, fx.delay.feedbackPercent))
-                    .font(.system(size: 8).monospacedDigit()).foregroundStyle(Console.label).lineLimit(1)
+                    .font(Console.monoFont(9)).foregroundStyle(Console.label).lineLimit(1).minimumScaleFactor(0.8)
             }
             LitButton(title: "REVERB", lit: fx.reverb.enabled, color: Console.reverb, height: 20) { engine.mixer.fx.reverb.enabled.toggle() }
                 .help("Reverb: " + fx.reverb.preset.label)
             if !compact {
-                Text(fx.reverb.preset.label).font(.system(size: 8)).foregroundStyle(Console.label).lineLimit(1)
+                Text(fx.reverb.preset.label).font(Console.labelFont(10)).foregroundStyle(Console.label).lineLimit(1)
             }
             HStack(spacing: 3) {
-                Text("SEND").font(.system(size: 7, weight: .bold)).foregroundStyle(Console.label)
+                StripStyle.caption("SEND")
                 FastHBar(read: {
                     let m = engine.live.buses.fx
                     return (Fmt.meterFraction(m.rmsDb), Fmt.meterFraction(m.peakDb))
                 }, colors: StripStyle.meterColors(), height: 4)
             }
             .help("Tổng FX send từ các kênh (vào delay/reverb)")
-            if !compact {
-                LitButton(title: "EDIT", lit: model.page == .fx, color: Console.fx, height: 20) { model.page = .fx }
-            }
             Spacer(minLength: 0)
-            LitButton(title: "MUTE", lit: fx.returnMuted, color: .red, height: 20) { engine.mixer.fx.returnMuted.toggle() }
+            LitButton(title: "MUTE", lit: fx.returnMuted, color: Console.mute, height: 20) { engine.mixer.fx.returnMuted.toggle() }
             HStack(alignment: .bottom, spacing: 2) {
                 Fader(id: "fxret", value: $engine.mixer.fx.returnDb, taper: .channel, defaultValue: 0, color: Console.fx)
                 FastVMeter(read: { engine.live.buses.fxReturn }, width: 8)
             }
             .frame(maxHeight: .infinity).frame(minHeight: StripStyle.faderMin(density))
-            Text(Fmt.db(fx.returnDb) + " dB").font(.system(size: 10, weight: .semibold).monospacedDigit())
-                .foregroundStyle(fx.returnMuted ? .red : Console.value)
+            LCDReadout(text: Fmt.db(fx.returnDb) + " dB", muted: fx.returnMuted, fill: true)
             if !compact {
-                Text(fx.returnsSilence && !fx.returnMuted ? "Delay & reverb tắt" : "RETURN → MAIN")
-                    .font(.system(size: 8)).foregroundStyle(fx.returnsSilence && !fx.returnMuted ? .orange : Console.label)
-                    .lineLimit(1)
-                    .frame(minHeight: 20, alignment: .top)
+                let silent = fx.returnsSilence && !fx.returnMuted
+                StripStyle.masterStatus(silent ? "Delay & reverb tắt" : "RETURN → MAIN", color: silent ? Console.warn : Console.label)
             }
         }
     }
@@ -524,76 +651,41 @@ struct MonitorStrip: View {
         let soloed = engine.channelRouting.indices.filter { engine.channelRouting[$0].solo }
         let compact = density == .compact
         StripPanel(width: width, spacing: compact ? 4 : 6, highlight: model.page == .monitor ? Console.mon : nil) {
-            Scribble(title: "MON", subtitle: devices.selectedMonitorOutput?.name ?? "chưa chọn", color: Console.mon)
+            Scribble(title: "MON", subtitle: "MONITOR · PFL", color: Console.mon)
                 .onTapGesture { model.page = .monitor }
-            MonitorDevicePicker().labelsHidden().controlSize(.mini)
+                .help("Bấm để mở trang MON")
+            OutputDeviceMenu(selected: devices.selectedMonitorOutputUID, name: devices.selectedMonitorOutput?.name) { model.setMonitorDevice($0) }
+                .help("Thiết bị monitor (tai nghe / loa kiểm âm) — khác loa chính và sub. Đổi khi đang chạy sẽ khởi động lại (~1 s).")
             if let s = engine.monitorStatus {
-                Text(s).font(.system(size: 8)).foregroundStyle(.orange).lineLimit(compact ? 1 : 3).fixedSize(horizontal: false, vertical: true)
+                Text(s).font(Console.labelFont(10)).foregroundStyle(Console.warn).lineLimit(compact ? 1 : 3).fixedSize(horizontal: false, vertical: true)
                     .help(s)
             }
-            LitButton(title: soloed.isEmpty ? "PFL" : "PFL · \(soloed.count)", lit: !soloed.isEmpty, color: .yellow, height: 20) {
+            LitButton(title: soloed.isEmpty ? "PFL" : "PFL · \(soloed.count)", lit: !soloed.isEmpty, color: Console.solo, height: 20) {
                 for i in soloed { engine.channelRouting[i].solo = false }
             }
             .help(soloed.isEmpty ? "Bấm SOLO trên kênh để nghe riêng kênh đó ở MON (trước fader)"
                                  : "Đang solo: " + soloed.map { "CH \($0 + 1)" }.joined(separator: ", ") + " — bấm để bỏ tất cả solo")
             HStack(spacing: 3) {
-                Text("BUS").font(.system(size: 7, weight: .bold)).foregroundStyle(Console.label)
+                StripStyle.caption("BUS")
                 FastHBar(read: {
                     let m = engine.live.buses.mon
                     return (Fmt.meterFraction(m.rmsDb), Fmt.meterFraction(m.peakDb))
                 }, colors: StripStyle.meterColors(), height: 4)
             }
             .help("Bus MON trước level/mute")
-            if !compact {
-                LitButton(title: "EDIT", lit: model.page == .monitor, color: Console.mon, height: 20) { model.page = .monitor }
-            }
             Spacer(minLength: 0)
-            LitButton(title: "MUTE", lit: engine.monitorMuted, color: .red, height: 20) { engine.monitorMuted.toggle() }
+            LitButton(title: "MUTE", lit: engine.monitorMuted, color: Console.mute, height: 20) { engine.monitorMuted.toggle() }
             HStack(alignment: .bottom, spacing: 2) {
                 Fader(id: "mon", value: $engine.monitorLevelDb, taper: .channel, defaultValue: 0, color: Console.mon)
                 FastVMeter(read: { engine.live.buses.monitor }, width: 8)
             }
             .frame(maxHeight: .infinity).frame(minHeight: StripStyle.faderMin(density))
-            Text(Fmt.db(engine.monitorLevelDb) + " dB").font(.system(size: 10, weight: .semibold).monospacedDigit())
-                .foregroundStyle(engine.monitorMuted ? .red : Console.value)
+            LCDReadout(text: Fmt.db(engine.monitorLevelDb) + " dB", muted: engine.monitorMuted, fill: true)
             if !compact {
-                Text(engine.monitorActive ? "đang phát" : (devices.selectedMonitorOutputUID == nil ? "chọn thiết bị ở trên" : "chưa chạy"))
-                    .font(.system(size: 8)).foregroundStyle(Console.label).lineLimit(1).frame(minHeight: 20, alignment: .top)
+                StripStyle.masterStatus(engine.monitorActive ? "đang phát" : (devices.selectedMonitorOutputUID == nil ? "chọn thiết bị ở trên" : "chưa chạy"))
             }
         }
         .opacity(engine.monitorActive || devices.selectedMonitorOutputUID == nil ? 1 : 0.8)
-    }
-}
-
-struct MonitorDevicePicker: View {
-    @Environment(AppModel.self) private var model
-    @Environment(DeviceManager.self) private var devices
-
-    var body: some View {
-        Picker("Monitor", selection: Binding(get: { devices.selectedMonitorOutputUID ?? "" },
-                                             set: { model.setMonitorDevice($0.isEmpty ? nil : $0) })) {
-            Text("Không dùng").tag("")
-            ForEach(devices.outputDevices.filter { $0.uid != devices.selectedOutputUID && !$0.uid.hasPrefix(AggregateDevice.uidPrefix) }) {
-                Text($0.name).tag($0.uid)
-            }
-        }
-        .help("Thiết bị monitor (tai nghe / loa kiểm âm) — khác loa chính và sub. Đổi khi đang chạy sẽ khởi động lại (~1 s).")
-    }
-}
-
-struct SubDevicePicker: View {
-    @Environment(AppModel.self) private var model
-    @Environment(DeviceManager.self) private var devices
-
-    var body: some View {
-        Picker("Sub", selection: Binding(get: { devices.selectedSubOutputUID ?? "" },
-                                         set: { model.setSubDevice($0.isEmpty ? nil : $0) })) {
-            Text("Không dùng").tag("")
-            ForEach(devices.outputDevices.filter { $0.uid != devices.selectedOutputUID && !$0.uid.hasPrefix(AggregateDevice.uidPrefix) }) {
-                Text($0.name).tag($0.uid)
-            }
-        }
-        .help("Thiết bị sub — khác loa chính. Đổi khi đang chạy sẽ khởi động lại (~1 s).")
     }
 }
 
@@ -612,11 +704,14 @@ struct SubStrip: View {
         let on = engine.sub.enabled
         let compact = density == .compact
         StripPanel(width: width, spacing: compact ? 4 : 6, highlight: model.page == .sub ? Console.sub : nil) {
-            Scribble(title: "SUB", subtitle: devices.selectedSubOutput?.name ?? "chưa chọn", color: Console.sub)
+            Scribble(title: "SUB", subtitle: engine.sub.source == .crossover ? String(format: "X-OVER %.0f Hz", engine.sub.crossoverHz) : "AUX · SUB SEND",
+                     color: Console.sub)
                 .onTapGesture { model.page = .sub }
-            SubDevicePicker().labelsHidden().controlSize(.mini)
+                .help("Bấm để mở trang SUB")
+            OutputDeviceMenu(selected: devices.selectedSubOutputUID, name: devices.selectedSubOutput?.name) { model.setSubDevice($0) }
+                .help("Thiết bị sub — khác loa chính. Đổi khi đang chạy sẽ khởi động lại (~1 s).")
             if let s = engine.subStatus {
-                Text(s).font(.system(size: 8)).foregroundStyle(.orange).lineLimit(compact ? 1 : 3).fixedSize(horizontal: false, vertical: true)
+                Text(s).font(Console.labelFont(10)).foregroundStyle(Console.warn).lineLimit(compact ? 1 : 3).fixedSize(horizontal: false, vertical: true)
                     .help(s)
             }
             if compact {
@@ -635,20 +730,21 @@ struct SubStrip: View {
                     .help(SubOutSettings.SubSource.aux.label + " — sub nhận tổng SUB send của các kênh")
             }
             if !compact {
-                Text(engine.sub.source == .crossover ? String(format: "X-OVER %.0f Hz", engine.sub.crossoverHz) : "SUB send của kênh")
-                    .font(.system(size: 8, weight: .semibold).monospacedDigit()).foregroundStyle(Console.label).lineLimit(1)
                 LitButton(title: engine.sub.invert ? "Ø 180°" : "Ø 0°", lit: engine.sub.invert, color: Console.sub, height: 20) { engine.sub.invert.toggle() }
-                LitButton(title: "EDIT", lit: model.page == .sub, color: Console.sub, height: 20) { model.page = .sub }
+                    .help("Đảo pha sub")
             }
             Spacer(minLength: 0)
-            LitButton(title: "MUTE", lit: engine.sub.muted, color: .red, height: 20) { engine.sub.muted.toggle() }
+            LitButton(title: "MUTE", lit: engine.sub.muted, color: Console.mute, height: 20) { engine.sub.muted.toggle() }
+                .help("Mute riêng sub (loa chính vẫn chạy)")
             HStack(alignment: .bottom, spacing: 2) {
                 Fader(id: "sub", value: $engine.sub.levelDb, taper: .channel, defaultValue: 0, color: Console.sub)
                 FastVMeter(read: { engine.live.sub }, width: 8)
             }
             .frame(maxHeight: .infinity).frame(minHeight: StripStyle.faderMin(density))
-            Text(Fmt.db(engine.sub.levelDb) + " dB").font(.system(size: 10, weight: .semibold).monospacedDigit())
-                .foregroundStyle(engine.sub.muted ? .red : Console.value)
+            LCDReadout(text: Fmt.db(engine.sub.levelDb) + " dB", muted: engine.sub.muted, fill: true)
+            if !compact {
+                StripStyle.masterStatus(engine.subStatus == nil && engine.subActive ? "đang phát" : " ")
+            }
         }
         .opacity(on && engine.subActive ? 1 : 0.75)
     }
@@ -660,39 +756,33 @@ struct MainStrip: View {
     var width: CGFloat = MixerLayout.mainBase
     @Environment(AppModel.self) private var model
     @Environment(AudioEngineManager.self) private var engine
+    @Environment(DeviceManager.self) private var devices
     @Environment(\.stripDensity) private var density
 
     var body: some View {
         @Bindable var engine = engine
         let compact = density == .compact
         StripPanel(width: width, spacing: compact ? 4 : 6, highlight: model.page == .main || model.page == .mainEQ ? Console.main : nil) {
-            Scribble(title: "MAIN", subtitle: "LOA", color: Console.main).onTapGesture { model.page = .main }
-            LitButton(title: engine.isMuted ? "MUTED ALL (Space)" : "MUTE ALL (Space)", lit: engine.isMuted, color: .red, height: compact ? 24 : 32) {
-                engine.toggleMute()
-            }
-            .help("Tắt tất cả: loa chính, sub và monitor")
+            Scribble(title: "MAIN", subtitle: "LOA · " + (devices.selectedOutput?.name ?? "—"), color: Console.main,
+                     tag: engine.isMuted ? "MUTED" : nil)
+                .onTapGesture { model.page = .main }
+                .help("Bấm để mở trang MAIN")
+            LitButton(title: "MAIN OUT", lit: engine.mainOutMuted, color: Console.mute, height: compact ? 20 : 24) { engine.mainOutMuted.toggle() }
+                .help("Mute riêng loa chính (sub, monitor vẫn chạy)")
             HStack(spacing: 3) {
-                LitButton(title: "MAIN OUT", lit: engine.mainOutMuted, color: .red, height: 20) { engine.mainOutMuted.toggle() }
-                    .help("Mute riêng loa chính (sub, monitor vẫn chạy)")
-                LitButton(title: "SUB OUT", lit: engine.sub.muted, color: .red, height: 20) { engine.sub.muted.toggle() }
-                    .help("Mute riêng sub (loa chính vẫn chạy)")
-            }
-            LitButton(title: "PANIC (Esc)", lit: false, color: .red, height: 20) { engine.panicMute() }
-                .help("Mute ngay lập tức")
-            HStack(spacing: 3) {
-                LitButton(title: "LIMIT", lit: model.page == .main, color: Console.main, height: 20) { model.page = .main }
+                LitButton(title: "MAIN EQ", lit: model.page == .mainEQ, color: Console.eq, height: 20) { model.page = .mainEQ }
+                LitButton(title: "LIMIT", lit: model.page == .main, color: Console.comp, height: 20) { model.page = .main }
                     .help("Limiter luôn bật — chỉnh attack/release ở trang MAIN")
-                LitButton(title: "MAIN EQ", lit: model.page == .mainEQ, color: Console.main, height: 20) { model.page = .mainEQ }
             }
             Spacer(minLength: 0)
             HStack(alignment: .bottom, spacing: 3) {
-                Fader(id: "main", value: $engine.masterVolumeDb, taper: .master, color: Console.main)
+                Fader(id: "main", value: $engine.masterVolumeDb, taper: .master, color: Console.main, cap: CGSize(width: 32, height: 40))
                 FastVMeter(read: { engine.live.output }, width: 9)
                 FastVMeter(read: { engine.live.output }, width: 9)
             }
             .frame(maxHeight: .infinity).frame(minHeight: compact ? 100 : 150)
-            Text(String(format: "%.1f dB", engine.masterVolumeDb)).font(.system(size: 13, weight: .bold).monospacedDigit())
-                .foregroundStyle(engine.isMuted ? .orange : Console.value)
+            LCDReadout(text: String(format: "%.1f dB", engine.masterVolumeDb), muted: engine.isMuted, size: 19, fill: true)
+            StripStyle.masterStatus(engine.isMuted ? "Space để mở tiếng" : " ")
         }
     }
 }

@@ -7,7 +7,10 @@ import SwiftUI
 /// - `mixer.png`: the console with CH 1 = interface In 1 (mic), CH 2 = all apps, CH 3–8 off (EQ page, CH 1);
 /// - `mixer-WxH.png`: the same at each of `sizes` (responsive layout), `mixer-900x600-collapsed.png`
 ///   with the screen hidden;
-/// - `page-<name>.png`: every screen page for CH 1;
+/// - `mixer-live*.png`: six sources with a soloed and a muted channel, and the same with MIC OFF;
+/// - `window.png` (only with `LIVEMIC_WINDOW_SHOT=1`; briefly opens a real window): the mixer in an
+///   NSWindow with its title bar, drawn by AppKit, so menus, meters and the traffic lights show;
+/// - `page-<name>.png`: every editor page for CH 1 (`page-<name>-900x600.png`: at the minimum window size);
 /// - `eq-ch2.png`: the EQ page of CH 2;
 /// - `feedback-limit.png`: the FEEDBACK page of CH 2 while CH 1 and CH 3 use the suppressor (2-channel limit);
 /// - `menubar.png`, `meters.png`.
@@ -50,12 +53,15 @@ enum Snapshot {
             render(model, directory, "mixer-\(Int(w))x\(Int(h))", size: CGSize(width: w, height: h))
         }
         renderStrips(model, directory)
+        renderLive(model, directory)
+        if ProcessInfo.processInfo.environment["LIVEMIC_WINDOW_SHOT"] != nil { renderWindow(model, directory) }
         model.screenCollapsed = true
         render(model, directory, "mixer-900x600-collapsed", size: CGSize(width: 900, height: 600))
         model.screenCollapsed = false
         for page in MixerPage.allCases {
             model.page = page
             render(model, directory, "page-\(page.rawValue)")
+            render(model, directory, "page-\(page.rawValue)-900x600", size: CGSize(width: 900, height: 600))
         }
         model.select(1, page: .eq)
         render(model, directory, "eq-ch2")
@@ -75,6 +81,61 @@ enum Snapshot {
             try? png.write(to: URL(fileURLWithPath: directory).appendingPathComponent("menubar.png"))
         }
         isRendering = false
+    }
+
+    /// `mixer-live.png`: a busier console — six sources, one soloed (PFL tag), one muted, one on an
+    /// interface input with MIC OFF — then the two-source demo state is restored.
+    private static func renderLive(_ model: AppModel, _ directory: String) {
+        let engine = model.engine
+        let routing = engine.channelRouting, mixer = engine.mixer, mic = engine.micEnabled
+        var r = routing
+        let sources: [ChannelSource] = [.interface(firstChannel: 0, stereo: false), .interface(firstChannel: 1, stereo: false), .app(.allApps),
+                                        .interface(firstChannel: 2, stereo: true), .app(.allApps), .app(.allApps)]
+        let names = ["Mic 1", "Mic 2", "Nhạc", "Guitar", "YouTube", "Nhạc 2"]
+        for (i, src) in sources.enumerated() {
+            r[i].source = src
+            r[i].muted = i == 3
+            r[i].solo = i == 1
+            r[i].faderDb = [0, -2.5, -8, -3, 2, 0][i]
+            engine.mixer.channels[i].name = names[i]
+        }
+        engine.channelRouting = r
+        render(model, directory, "mixer-live")
+        render(model, directory, "mixer-live-1100x760", size: CGSize(width: 1100, height: 760))
+        engine.micEnabled = false
+        render(model, directory, "mixer-live-micoff-900x600", size: CGSize(width: 900, height: 600))
+        engine.micEnabled = mic
+        engine.channelRouting = routing
+        engine.mixer = mixer
+    }
+
+    /// The real window (hidden title bar, traffic lights in the top bar), cached from its frame view.
+    private static func renderWindow(_ model: AppModel, _ directory: String) {
+        isRendering = false
+        defer { isRendering = true }
+        let view = MixerView()
+            .environment(model).environment(model.devices).environment(model.engine).environment(model.presets)
+            .environment(model.remote)
+            .frame(minWidth: 900, minHeight: 600)
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1440, height: 860),
+                         styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+        w.contentView = NSHostingView(rootView: view)
+        w.setContentSize(NSSize(width: 1440, height: 860))
+        w.orderFrontRegardless()
+        // Let SwiftUI lay out and `TitleAreaView` configure the window.
+        for _ in 0..<10 { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
+        w.layoutIfNeeded()
+        w.displayIfNeeded()
+        defer { w.close() }
+        guard let frame = w.contentView?.superview, let rep = frame.bitmapImageRepForCachingDisplay(in: frame.bounds) else {
+            print("render failed: window"); return
+        }
+        frame.cacheDisplay(in: frame.bounds, to: rep)
+        if let png = rep.representation(using: .png, properties: [:]) {
+            let url = URL(fileURLWithPath: directory).appendingPathComponent("window.png")
+            try? png.write(to: url)
+            print(url.path)
+        }
     }
 
     /// Window sizes for the `mixer-WxH.png` snapshots (min, old min, default, 1080p, 1440p fullscreen).
