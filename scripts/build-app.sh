@@ -13,7 +13,7 @@ rm -rf "$APP" build/LiveMic.app  # also drop the stale pre-rename bundle
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/LiveMic"
 cp Support/Info.plist "$APP/Contents/Info.plist"
-# App icon. Regenerate from the Canva export with scripts/make-icon.swift → Support/AppIcon.png → iconutil.
+# App icon. Regenerate with scripts/make-icon.sh (draws Support/AppIcon.png, then builds the .icns).
 cp Support/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 
 # Ad-hoc signature (no Apple developer account needed). The explicit designated requirement
