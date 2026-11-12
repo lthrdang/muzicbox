@@ -177,17 +177,18 @@ private struct HUDView: View {
         let lit = Int((frac * CGFloat(Self.segments)).rounded())
         let shape = RoundedRectangle(cornerRadius: 4)
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
+            // The level readout always shows in full; the title is the part that yields width.
+            HStack(spacing: 6) {
                 Image(systemName: muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(muted ? Console.mute : Console.value)
-                Text("MUZICBOX MAIN").font(Console.labelFont(14, weight: .bold)).tracking(1.4).foregroundStyle(Console.value)
-                    .lineLimit(1).fixedSize()
+                Text("MUZICBOX MAIN").font(Console.labelFont(11, weight: .bold)).tracking(0.8).foregroundStyle(Console.value)
+                    .lineLimit(1).minimumScaleFactor(0.7)
                 Spacer(minLength: 0)
                 if muted {
-                    ConsoleTag(text: "MUTED", color: Console.mute)
+                    ConsoleTag(text: "MUTED", color: Console.mute).fixedSize().layoutPriority(1)
                 } else {
-                    LCDReadout(text: Fmt.db(db) + " dB", size: 13)
+                    LCDReadout(text: Fmt.db(db) + " dB", size: 13).fixedSize().layoutPriority(1)
                 }
             }
             HStack(spacing: 2) {
