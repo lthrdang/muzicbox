@@ -3,4 +3,19 @@
 /usr/bin/pkill -x MuzicBox 2>/dev/null
 /usr/bin/pkill -x LiveMic 2>/dev/null
 sleep 1
+
+# Remove a pre-rename bundle (bundle id local.livemic.LiveMic). Installer does not overwrite a bundle
+# with a different identifier: it leaves it in place and diverts the new app to
+# /Applications/MuzicBox.localized/MuzicBox.app. That decision is made before this script runs, so
+# postinstall moves the diverted copy back once the old bundle is gone.
+OLD_ID="local.livemic.LiveMic"
+for app in /Applications/MuzicBox.app /Applications/LiveMic.app; do
+  plist="$app/Contents/Info.plist"
+  [ -f "$plist" ] || continue
+  id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist" 2>/dev/null)"
+  if [ "$id" = "$OLD_ID" ]; then
+    echo "preinstall: removing pre-rename bundle $app"
+    /bin/rm -rf "$app"
+  fi
+done
 exit 0

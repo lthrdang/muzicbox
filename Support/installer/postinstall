@@ -1,0 +1,29 @@
+#!/bin/sh
+# Undo Installer's diversion of the app into /Applications/MuzicBox.localized (see preinstall): move
+# the diverted copy to /Applications/MuzicBox.app when that path is free or holds an older copy of
+# this app, then drop the now-empty folder.
+NEW_ID="local.muzicbox.MuzicBox"
+DIVERTED_DIR="/Applications/MuzicBox.localized"
+DIVERTED="$DIVERTED_DIR/MuzicBox.app"
+TARGET="/Applications/MuzicBox.app"
+
+bundle_id() {
+  /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$1/Contents/Info.plist" 2>/dev/null
+}
+
+[ -d "$DIVERTED" ] || exit 0
+[ "$(bundle_id "$DIVERTED")" = "$NEW_ID" ] || exit 0
+
+if [ -e "$TARGET" ]; then
+  if [ "$(bundle_id "$TARGET")" != "$NEW_ID" ]; then
+    echo "postinstall: $TARGET is a different app, leaving MuzicBox in $DIVERTED"
+    exit 0
+  fi
+  /bin/rm -rf "$TARGET"
+fi
+
+echo "postinstall: moving $DIVERTED to $TARGET"
+/bin/mv "$DIVERTED" "$TARGET"
+/bin/rmdir "$DIVERTED_DIR/.localized" 2>/dev/null
+/bin/rmdir "$DIVERTED_DIR" 2>/dev/null
+exit 0
