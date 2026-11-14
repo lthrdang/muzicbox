@@ -227,7 +227,9 @@ struct SignalChainBar: View {
                        enabled: ch.feedback.enabled, toggle: { engine.mixer.setFeedback(!ch.feedback.enabled, channel: i) },
                        locked: fbLocked, page: .feedback),
             ChainBlock(id: "tune", name: "TUNE",
-                       readout: ch.autotune.enabled ? TuneScale.noteNames[min(11, max(0, ch.autotune.key))] + " " + Self.short(ch.autotune.scale) : "tắt",
+                       readout: ch.autotune.enabled
+                           ? (ch.autotune.autoKey ? "AUTO " : "") + TuneScale.noteNames[min(11, max(0, ch.autotune.key))] + " " + Self.short(ch.autotune.scale)
+                           : "tắt",
                        color: Console.tune, enabled: ch.autotune.enabled,
                        toggle: { engine.mixer.setAutotune(!ch.autotune.enabled, channel: i) }, locked: tuneLocked, page: .tune),
             ChainBlock(id: "eq", name: "EQ", readout: "4 band", color: Console.eq,

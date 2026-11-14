@@ -71,16 +71,47 @@ enum Snapshot {
         render(model, directory, "feedback-limit")
 
         renderMeters(directory: directory)
+        renderMenuBar(model, directory)
+        isRendering = false
+    }
+
+    /// `menubar.png`: the menu-bar panel with the EFFECT row (CH 1 mic: TUNE + AUTO on, still listening),
+    /// and `menubar-limit.png`: CH 1 and CH 2 both mics (channel menu), CH 2 and CH 3 already use autotune
+    /// and the suppressor, so CH 1 shows the 2-channel limit hints. The demo state is restored afterwards.
+    private static func renderMenuBar(_ model: AppModel, _ directory: String) {
+        let engine = model.engine
+        let routing = engine.channelRouting, mixer = engine.mixer
+        defer { engine.channelRouting = routing; engine.mixer = mixer }
+        engine.mixer = MixerSettings()
+        _ = engine.mixer.setAutotune(true, channel: 0)
+        engine.mixer.channels[0].autotune.autoKey = true
+        engine.mixer.fx.delay.enabled = true
+        renderQuick(model, directory, "menubar")
+
+        var r = routing
+        r[1].source = .interface(firstChannel: 1, stereo: false)
+        engine.channelRouting = r
+        engine.mixer = MixerSettings()
+        _ = engine.mixer.setAutotune(true, channel: 1)
+        _ = engine.mixer.setAutotune(true, channel: 2)
+        _ = engine.mixer.setFeedback(true, channel: 1)
+        _ = engine.mixer.setFeedback(true, channel: 2)
+        renderQuick(model, directory, "menubar-limit")
+    }
+
+    private static func renderQuick(_ model: AppModel, _ directory: String, _ name: String) {
         let quick = QuickMixerView()
             .environment(model).environment(model.devices).environment(model.engine).environment(model.presets)
             .environment(model.remote)
         let r = ImageRenderer(content: quick)
         r.scale = 2
-        if let img = r.nsImage, let tiff = img.tiffRepresentation,
-           let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
-            try? png.write(to: URL(fileURLWithPath: directory).appendingPathComponent("menubar.png"))
+        guard let img = r.nsImage, let tiff = img.tiffRepresentation,
+              let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else {
+            print("render failed: \(name)"); return
         }
-        isRendering = false
+        let url = URL(fileURLWithPath: directory).appendingPathComponent("\(name).png")
+        try? png.write(to: url)
+        print(url.path)
     }
 
     /// `mixer-live.png`: a busier console — six sources, one soloed (PFL tag), one muted, one on an

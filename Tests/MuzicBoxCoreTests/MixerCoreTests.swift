@@ -505,4 +505,129 @@ private func maxDiff(_ a: [Float], _ b: [Float]) -> Float { zip(a, b).map { abs(
         #endif
         #expect(pct < limit, "mixer took \(pct) % of the buffer period")
     }
+
+    // MARK: Key tap
+
+    /// Feeds `total` frames in blocks of `block` (capture channel c, global frame g → `gen(c, g)`) and returns
+    /// the decimated samples the key tap published, read after every block. Also checks the write position
+    /// after each block equals floor(frames so far / MB_KEY_DECIMATION).
+    private func runKeyTap(_ t: TestMixer, channels: Int, total: Int, block: Int,
+                           gen: (Int, Int) -> Float) -> [Float] {
+        let cap = TestCapture(channels: channels, frames: 512)
+        var out: [Float] = []
+        var done = 0
+        while done < total {
+            let n = min(block, total - done)
+            for c in 0..<channels { for i in 0..<n { cap.data[c][i] = gen(c, done + i) } }
+            mb_mixer_process(t.m, cap.list, UInt32(n))
+            done += n
+            let wp = Int(mb_mixer_key_write_pos(t.m))
+            #expect(wp == done / Int(MB_KEY_DECIMATION), "write position after \(done) frames")
+            if wp > out.count {
+                var chunk = [Float](repeating: 0, count: wp - out.count)
+                mb_mixer_key_read(t.m, UInt64(out.count), &chunk, UInt32(chunk.count))
+                out += chunk
+            }
+        }
+        return out
+    }
+
+    private func sine(_ hz: Double, _ amp: Float, _ g: Int) -> Float {
+        amp * Float(sin(2 * Double.pi * hz * Double(g) / Self.sr))
+    }
+
+    /// Peak amplitude of a sine in `x` from its RMS, skipping the filter's start-up.
+    private func sineAmp(_ x: [Float], skip: Int = 2000) -> Float {
+        let tail = x.dropFirst(skip)
+        let ms = tail.reduce(0.0) { $0 + Double($1) * Double($1) } / Double(max(tail.count, 1))
+        return Float((2 * ms).squareRoot())
+    }
+
+    private func db(_ ratio: Float) -> Float { 20 * log10f(ratio) }
+
+    @Test func keyTapHearsSineAtDecimatedRate() {
+        let t = TestMixer { t in
+            _ = mb_mixer_set_source(t.m, 0, 0, 1)
+            mb_strip_set_key_source(t.strip(0), true)
+        }
+        #expect(mb_mixer_key_rate(t.m) == Self.sr / Double(MB_KEY_DECIMATION))
+        let ring = runKeyTap(t, channels: 1, total: 48_000, block: 128) { _, g in sine(440, 0.5, g) }
+        #expect(ring.count == 12_000)
+        let amp = sineAmp(ring)
+        #expect(abs(db(amp / 0.5)) < 1, "440 Hz amplitude \(amp) vs 0.5")
+        // The ring is a 440 Hz sine at 12 kHz: count rising zero crossings (440 Hz over 1 s).
+        var crossings = 0
+        for i in 2001..<ring.count where ring[i - 1] < 0 && ring[i] >= 0 { crossings += 1 }
+        #expect(abs(crossings - 440 * (ring.count - 2001) / 12_000) <= 2, "\(crossings) crossings")
+    }
+
+    @Test func keyTapIsPreFaderPreMuteAndOnlyFromKeySources() {
+        let on = TestMixer { t in
+            _ = mb_mixer_set_source(t.m, 0, 0, 1)
+            mb_strip_set_key_source(t.strip(0), true)
+            mb_strip_set_fader(t.strip(0), -120, true)   // fader at −∞ and muted
+        }
+        let ringOn = runKeyTap(on, channels: 1, total: 24_000, block: 128) { _, g in sine(440, 0.5, g) }
+        #expect(maxAbs(on.bus(MBBusMain, 0)) < 1e-5, "the strip itself is silent on MAIN")
+        #expect(abs(db(sineAmp(ringOn) / 0.5)) < 1, "muted strip still feeds the tap")
+
+        let off = TestMixer { t in _ = mb_mixer_set_source(t.m, 0, 0, 1) }   // keySource off
+        let ringOff = runKeyTap(off, channels: 1, total: 24_000, block: 128) { _, g in sine(440, 0.5, g) }
+        #expect(ringOff.count == 6_000 && maxAbs(ringOff) == 0, "no key source → silence, time still advances")
+    }
+
+    @Test func keyTapAntiAliasFilterAttenuatesAbove4k5() {
+        let t = TestMixer { t in
+            _ = mb_mixer_set_source(t.m, 0, 0, 1)
+            mb_strip_set_key_source(t.strip(0), true)
+        }
+        let ring = runKeyTap(t, channels: 1, total: 48_000, block: 128) { _, g in sine(10_000, 0.5, g) }
+        let att = -db(sineAmp(ring) / 0.5)
+        #expect(att >= 25, "10 kHz attenuated by \(att) dB")
+    }
+
+    @Test func keyTapWritePositionAndWrapAround() {
+        // Block sizes that are not multiples of 4; ring stays correct across the wrap (65536 samples).
+        let t = TestMixer { t in
+            _ = mb_mixer_set_source(t.m, 0, 0, 1)
+            mb_strip_set_key_source(t.strip(0), true)
+        }
+        let total = 4 * MB_KEY_RING + 80_000
+        let ring = runKeyTap(t, channels: 1, total: Int(total), block: 127) { _, g in sine(440, 0.5, g) }
+        let wp = mb_mixer_key_write_pos(t.m)
+        #expect(wp == UInt64(total / 4) && ring.count == Int(wp))
+        let from = UInt64(MB_KEY_RING) - 100   // straddles the wrap
+        #expect(from >= wp - UInt64(MB_KEY_RING))
+        var chunk = [Float](repeating: 0, count: 300)
+        mb_mixer_key_read(t.m, from, &chunk, 300)
+        #expect(chunk == Array(ring[Int(from)..<(Int(from) + 300)]), "read across the wrap returns the written samples")
+        #expect(maxAbs(chunk) > 0.4)
+
+        // Other block sizes, including 1 and 3: the position is always floor(frames / 4).
+        for block in [1, 3, 5, 130, 509] {
+            let u = TestMixer { u in _ = mb_mixer_set_source(u.m, 0, 0, 1) }
+            let r = runKeyTap(u, channels: 1, total: 4_001, block: block) { _, _ in 0 }
+            #expect(r.count == 1_000)
+        }
+    }
+
+    @Test func keyTapStereoStripContributesMidSignal() {
+        let t = TestMixer { t in
+            _ = mb_mixer_set_source(t.m, 0, 0, 2)
+            mb_strip_set_key_source(t.strip(0), true)
+        }
+        let ring = runKeyTap(t, channels: 2, total: 48_000, block: 128) { c, g in
+            c == 0 ? sine(440, 0.6, g) : sine(440, 0.2, g)
+        }
+        #expect(abs(db(sineAmp(ring) / 0.4)) < 0.2, "(L+R)/2 = 0.4, got \(sineAmp(ring))")
+
+        let anti = TestMixer { t in
+            _ = mb_mixer_set_source(t.m, 0, 0, 2)
+            mb_strip_set_key_source(t.strip(0), true)
+        }
+        let ringAnti = runKeyTap(anti, channels: 2, total: 12_000, block: 128) { c, g in
+            c == 0 ? sine(440, 0.5, g) : -sine(440, 0.5, g)
+        }
+        #expect(maxAbs(ringAnti) < 1e-6, "opposite phase cancels in the mid signal")
+    }
 }

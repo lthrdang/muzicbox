@@ -190,6 +190,7 @@ final class RemoteControl {
         st.channels = RemoteState.channels(mixer: e.mixer, routing: routing, active: e.channelActive,
                                            status: e.channelStatus, learning: e.learning)
         st.fx = e.mixer.fx
+        st.key = RemoteState.Key(e.keySnapshot)
         st.sources = RemoteState.sourceChoices(inputChannels: m.devices.selectedInput?.inputChannels ?? 0,
                                                apps: m.audioApps, assigned: routing.map(\.source))
         st.monitor.levelDb = e.monitorLevelDb

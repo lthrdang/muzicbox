@@ -6,6 +6,7 @@ import Foundation
 //          `fx`       — FXBusSettings (delay, reverb, return)
 //          `monitor`  — RemoteState.Monitor (level, mute, active, status, device)
 //          `sources`  — [key, label, "1" if playing] every source a channel can take
+//          `key`      — RemoteState.Key: detected key of the music (auto key), see `KeySnapshot`
 //   cmd    {"channels": {"3": {"faderDb": -6, "eq": {"low": {"gainDb": 3}}, "source": "in:2"}}}
 //          {"cmd": "channel", "ch": 3, "param": "faderDb", "value": -6}       (one parameter)
 //          {"fx": {…partial FXBusSettings…}}, {"monitorDb": −90…10}, {"monitorMuted": bool},
@@ -41,6 +42,8 @@ extension RemoteState {
         public var compMakeupDb: Float
         public var fbOn: Bool
         public var tuneOn: Bool
+        /// Autotune key/scale follow the detected key of the music (`ChainSettings.AutoTune.autoKey`).
+        public var tuneAuto: Bool
         public var learning: Bool
         public var balance: Float
         public var main: Bool
@@ -76,6 +79,7 @@ extension RemoteState {
             compMakeupDb = c.compressor.makeupGainDb
             fbOn = c.feedback.enabled
             tuneOn = c.autotune.enabled
+            tuneAuto = c.autotune.autoKey
             self.learning = learning
             balance = c.balance
             main = c.sends.main
@@ -196,7 +200,7 @@ public struct RemoteChannelPatch: Equatable {
         "faderDb": -90...10,
     ]
     public static let boolParams: Set<String> = ["invert", "hpfOn", "gateOn", "eqOn", "compOn", "fbOn", "tuneOn",
-                                                 "main", "monPre", "subPre", "fxPre", "muted", "solo"]
+                                                 "tuneAuto", "main", "monPre", "subPre", "fxPre", "muted", "solo"]
 
     public init() {}
 
@@ -281,6 +285,7 @@ public struct RemoteChannelPatch: Equatable {
             case "gateOn": c.gate.enabled = v
             case "eqOn": c.eq.enabled = v
             case "compOn": c.compressor.enabled = v
+            case "tuneAuto": c.autotune.autoKey = v
             case "main": c.sends.main = v
             case "monPre": c.sends.monPre = v
             case "subPre": c.sends.subPre = v

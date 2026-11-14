@@ -252,10 +252,16 @@ together with the mic, without a virtual audio driver. Any channel can take an a
 
 - The MuzicBox icon in the menu bar (top right): 🔇 when MUTE ALL is on, sliders while running. Click
   it for the **quick mixer** panel, in the same Console style as the window: state light, CPU and
-  START/STOP; **MIC · MUTE ALL · PANIC** in the same order as the top bar; a row per level (**MAIN
-  (OUT)**, the channels with a source, SUB, MON) with a coloured label, slider, meter, LCD level and
-  mute key; the `Điều khiển web` and `Phím âm lượng → MAIN` switches; `Mở mixer`, the scene picker
-  and `Thoát`.
+  START/STOP; **MIC · MUTE ALL · PANIC** in the same order as the top bar; the **EFFECT** row (see
+  below); a row per level (**MAIN (OUT)**, the channels with a source, SUB, MON) with a coloured
+  label, slider, meter, LCD level and mute key; the `Điều khiển web` and `Phím âm lượng → MAIN`
+  switches; `Mở mixer`, the scene picker and `Thoát`.
+- **EFFECT row:** five lit keys for the effects used most while singing. **TUNE**, **AUTO** (the
+  AUTO key below, with a short readout such as `AUTO Am`, or `AUTO …` while listening) and **CHỐNG HÚ**
+  act on the first channel whose source is an interface input; with several such channels a small
+  menu picks the channel (remembered between launches). **DELAY** and **REVERB** switch the FX bus.
+  Without a mic channel the first three are dimmed; when the 2-channel limit of autotune or the
+  suppressor is reached, the panel says which channels use it.
 - **Minimize:** the ⬆︎ button at the end of the mixer window's top bar (or the red close button) hides
   the window and the Dock icon; audio **keeps running**, controlled from the menu-bar icon (and the
   web). While the window is hidden the UI does not draw, so it uses less CPU.
@@ -369,6 +375,14 @@ channel) and adjust it on the TUNE page.
   AVAudioUnitTimePitch) adds 40 ms or more and is unusable for live singing.
 - With autotune on, the round trip is about **15.5 ms** at buffer 128 (about 12.8 ms at buffer 64).
 - For **monophonic voice** only (one note at a time), not chords or backing tracks.
+- **AUTO key (`TỰ ĐỘNG` on the TUNE page, the web remote and the menu-bar panel):** the autotune key
+  follows the detected key of the music instead of a hand-picked one. It listens to **app channels
+  only** (Mac apps as sources), never to the mic, so it needs a channel with an app source.
+  Locking takes about **10–20 s** of music; a key change inside a song is followed after about
+  **30 s**. `DÒ LẠI` drops the lock and listens again. Picking a key or a scale by hand turns AUTO
+  off for that channel. A relative major and minor (C major / A minor) have the same notes, so
+  either label gives the same correction. Not compensated for songs far from A = 440 Hz (detuned or
+  speed-shifted tracks), which can lock to a neighbouring key.
 - **Hard tune (rap/robot):** accepts rougher voicing (YIN dip 0.25, aperiodicity up to 0.45, level down
   to −60 dBFS), uses a half-length window (~10.7 ms) with a new estimate every ~2.7 ms, keeps the last
   correction for ~80 ms through consonants and breaths, and folds octave jumps (×2, ×½ of a pitch heard
