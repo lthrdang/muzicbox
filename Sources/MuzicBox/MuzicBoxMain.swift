@@ -12,6 +12,8 @@ enum MuzicBoxMain {
             print(DeviceManager.describe(DeviceManager.fetchDevices()))
             return
         }
+        // Before anything reads a saved setting: bring over the settings of the pre-rename bundle ID (once).
+        DefaultsMigration.migrateFromOldBundle()
         if let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count {
             MainActor.assumeIsolated { Snapshot.run(directory: args[i + 1]) }
             return
