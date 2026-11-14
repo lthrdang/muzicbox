@@ -43,7 +43,7 @@ Privacy & Security → Microphone → enable MuzicBox (the app has a button that
 
 > The app is ad-hoc signed (no Apple Developer account needed) with a designated requirement based on
 > the bundle id, so macOS keeps the microphone permission across rebuilds.
-> If the permission gets stuck: `tccutil reset Microphone local.livemic.LiveMic`.
+> If the permission gets stuck: `tccutil reset Microphone local.muzicbox.MuzicBox`.
 
 ### Keyboard shortcuts
 
@@ -96,7 +96,7 @@ cat /tmp/selftest.txt
 ### List devices from the command line (no UI)
 
 ```bash
-swift build && .build/debug/LiveMic --list-devices
+swift build && .build/debug/MuzicBox --list-devices
 ```
 
 ### Unit tests
@@ -179,7 +179,7 @@ Knobs and faders: drag up/down, hold ⌥ for fine control, double-click for the 
 fader has no default, so a double-click never makes the speakers louder. Faders and mutes (channel,
 master) are not stored in presets.
 
-`LiveMic --snapshot DIR` renders every editor page of the UI to PNG files without opening a window
+`MuzicBox --snapshot DIR` renders every editor page of the UI to PNG files without opening a window
 (also at the 900 × 600 minimum window size, as `page-<name>-900x600.png`).
 
 ## Mac apps as sources (process taps)
@@ -310,7 +310,7 @@ Control the mixer from a phone or iPad in a browser, with nothing to install.
 ```
 Package.swift
 Sources/
-  LiveMicCore/            # core, no UI
+  MuzicBoxCore/           # core, no UI
     DeviceManager/        # Core Audio device list, hot-plug tracking
     Permissions/          # microphone permission (TCC)
     AudioEngineManager/   # AudioEngineManager, AggregateDevice, HardwareIO (AUHAL), ProcessTap
@@ -319,7 +319,7 @@ Sources/
     FeedbackSuppressor/   # FeedbackDetector (vDSP FFT), NotchBank (notch logic), FeedbackSuppressor (thread)
     MediaKeys/            # Mac volume-key decoding and master stepping
     Remote/               # HTTP server, remote protocol
-  CLiveMicDSP/            # audio-thread code: C/ObjC, no allocation, no locks
+  CMuzicBoxDSP/           # audio-thread code: C/ObjC, no allocation, no locks
     mixer.c, peq.c        # 8-strip mixer + MAIN/MON/SUB/FX buses, 4-band PEQ
     stages.c              # input gain/meter, master/mute/clamp/meter, sub stage
     clean.c               # 24 dB/oct high-pass + noise gate + preamp comp
@@ -327,18 +327,18 @@ Sources/
     feedback.c            # 12 biquad notches + sample ring buffer for the detector
     autotune.c            # YIN + pitch-synchronous delay-line pitch shifter
     io.m                  # AUHAL render callback → AVAudioEngine manual rendering
-  LiveMic/                # SwiftUI app
-    LiveMicMain.swift     # entry point (+ --list-devices, --snapshot, --selftest)
+  MuzicBox/               # SwiftUI app
+    MuzicBoxMain.swift    # entry point (+ --list-devices, --snapshot, --selftest)
     UI/, Remote/
 Support/
   Info.plist              # NSMicrophoneUsageDescription, NSAudioCaptureUsageDescription
-  LiveMic.entitlements    # com.apple.security.device.audio-input
+  MuzicBox.entitlements   # com.apple.security.device.audio-input
   installer/preinstall    # quits a running MuzicBox before the package installs
 scripts/
   build-app.sh            # builds the .app and ad-hoc signs it
   make-installer.sh       # .pkg installer → /Applications
   test.sh
-Tests/LiveMicCoreTests/
+Tests/MuzicBoxCoreTests/
 ```
 
 ## Technical notes
@@ -424,7 +424,7 @@ Notches:
   the next. The "cut EQ at …" button uses an EQ mid band for a broad −3 dB cut; press again to cut
   more. Then reset all notches and ring out again.
 
-Unit tests with synthetic signals (`Tests/LiveMicCoreTests/FeedbackTests.swift`):
+Unit tests with synthetic signals (`Tests/MuzicBoxCoreTests/FeedbackTests.swift`):
 - rising sines at 315 Hz / 1.23 kHz / 4.2 kHz → a notch within ±3 Hz;
 - a fake voice (8 harmonics, ±5 Hz vibrato) at 110/220/330 Hz for 2 s → no notch;
 - a steady sung note without vibrato → no notch (thanks to the harmonic check);

@@ -7,9 +7,9 @@
     <key>CFBundleDisplayName</key>
     <string>MuzicBox</string>
     <key>CFBundleIdentifier</key>
-    <string>local.livemic.LiveMic</string>
+    <string>local.muzicbox.MuzicBox</string>
     <key>CFBundleExecutable</key>
-    <string>LiveMic</string>
+    <string>MuzicBox</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>CFBundlePackageType</key>
