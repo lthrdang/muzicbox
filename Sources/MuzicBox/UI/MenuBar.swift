@@ -47,6 +47,8 @@ struct QuickMixerView: View {
                     .help("Mute ngay mọi đường ra (Esc)")
             }
 
+            effectRow
+
             // MAIN master + one mini row per channel that has a source (+ SUB / MON when a device is set)
             VStack(spacing: 4) {
                 MiniRow(title: "MAIN", color: Console.main, value: $engine.masterVolumeDb, taper: .master,
@@ -124,6 +126,97 @@ struct QuickMixerView: View {
         .frame(width: 360)
         .background(Console.background)
         .environment(\.colorScheme, .dark)
+    }
+
+    /// Channels on an interface input (mics): the candidates of the EFFECT row.
+    private var micChannels: [Int] {
+        engine.channelRouting.indices.filter { engine.channelRouting[$0].source.usesInterface }
+    }
+
+    /// The stored choice when it still qualifies, else the first mic channel.
+    private var effectTarget: Int? {
+        let mics = micChannels
+        return mics.contains(model.quickEffectChannel) ? model.quickEffectChannel : mics.first
+    }
+
+    /// EFFECT: TUNE · AUTO · CHỐNG HÚ act on the mic channel, DELAY · REVERB on the FX bus.
+    @ViewBuilder private var effectRow: some View {
+        let target = effectTarget
+        let t = target.map { engine.mixer.channels[$0].autotune }
+        let tuneOn = t?.enabled ?? false
+        let fbOn = target.map { engine.mixer.channels[$0].feedback.enabled } ?? false
+        let tuneLimit = target.flatMap {
+            limitReason(engine, channel: $0, users: engine.mixer.tuneChannels, max: MixerSettings.maxTuneChannels, what: "Autotune")
+        }
+        let fbLimit = target.flatMap {
+            limitReason(engine, channel: $0, users: engine.mixer.feedbackChannels, max: MixerSettings.maxFeedbackChannels, what: "Chống hú")
+        }
+        VStack(spacing: 6) {
+            HStack(spacing: 8) {
+                Silk("EFFECT")
+                if let target {
+                    Text("CH \(target + 1) \(engine.mixer.channels[target].name)")
+                        .font(Console.monoFont(10)).foregroundStyle(Console.label).lineLimit(1)
+                } else {
+                    Text("chưa có kênh mic").font(Console.monoFont(10)).foregroundStyle(Console.label).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                if micChannels.count > 1 {
+                    ConsoleMenu {
+                        ForEach(micChannels, id: \.self) { i in
+                            Button((i == target ? "✓ " : "") + "CH \(i + 1) · \(engine.mixer.channels[i].name)") {
+                                model.quickEffectChannel = i
+                            }
+                        }
+                    } label: {
+                        ConsoleMenuLabel(text: "Kênh " + (target.map { "\($0 + 1)" } ?? "—"))
+                    }
+                    .frame(width: 96)
+                    .help("Chọn kênh mic cho TUNE / AUTO / CHỐNG HÚ")
+                }
+            }
+            HStack(spacing: 6) {
+                LitButton(title: "TUNE", lit: tuneOn, color: Console.tune, height: 28) {
+                    if let target { _ = engine.mixer.setAutotune(!tuneOn, channel: target) }
+                }
+                .opacity(target == nil || tuneLimit != nil ? 0.45 : 1).disabled(target == nil || tuneLimit != nil)
+                .help("Bật/tắt autotune cho kênh mic đang chọn")
+                LitButton(title: autoTitle(t), lit: t?.autoKey ?? false, color: Console.tune, height: 28) {
+                    if let target { engine.mixer.channels[target].autotune.autoKey.toggle() }
+                }
+                .opacity(target == nil || !tuneOn ? 0.45 : 1).disabled(target == nil || !tuneOn)
+                .help("Giọng autotune tự theo bài nhạc đang phát trên các kênh app (cần khoảng 10–20 giây nhạc). Cần bật TUNE.")
+                LitButton(title: "CHỐNG HÚ", lit: fbOn, color: Console.feedback, height: 28) {
+                    if let target { _ = engine.mixer.setFeedback(!fbOn, channel: target) }
+                }
+                .opacity(target == nil || fbLimit != nil ? 0.45 : 1).disabled(target == nil || fbLimit != nil)
+                .help("Bật/tắt chống hú (tự cắt tần số hú) cho kênh mic đang chọn")
+            }
+            HStack(spacing: 6) {
+                LitButton(title: "DELAY", lit: engine.mixer.fx.delay.enabled, color: Console.delay, height: 28) {
+                    engine.mixer.fx.delay.enabled.toggle()
+                }
+                .help("Bật/tắt hiệu ứng delay (vọng lặp) trên FX bus")
+                LitButton(title: "REVERB", lit: engine.mixer.fx.reverb.enabled, color: Console.reverb, height: 28) {
+                    engine.mixer.fx.reverb.enabled.toggle()
+                }
+                .help("Bật/tắt hiệu ứng reverb (vang) trên FX bus")
+            }
+            if let tuneLimit { Hint(tuneLimit, color: Console.warn).frame(maxWidth: .infinity, alignment: .leading) }
+            if let fbLimit { Hint(fbLimit, color: Console.warn).frame(maxWidth: .infinity, alignment: .leading) }
+        }
+    }
+
+    /// "AUTO" plus the detected key: "AUTO Am" (locked), "AUTO …" (listening), "AUTO ?" (no music source).
+    private func autoTitle(_ t: ChainSettings.AutoTune?) -> String {
+        guard let t, t.autoKey else { return "AUTO" }
+        let k = engine.keySnapshot
+        switch k.status {
+        case .locked: return "AUTO " + (k.lockedLabel.map { $0.note + ($0.minor ? "m" : "") } ?? "…")
+        case .listening: return "AUTO …"
+        case .noSource: return "AUTO ?"
+        case .off: return "AUTO"
+        }
     }
 
     private var rule: some View {

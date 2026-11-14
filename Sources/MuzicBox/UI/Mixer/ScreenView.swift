@@ -358,11 +358,33 @@ private struct TunePage: View {
                 Group {
                     row("GIỌNG (KEY)", wide: wide) {
                         SegmentedKeys(items: (0..<12).map { (TuneScale.noteNames[$0], $0) },
-                                      selection: c.autotune.key, color: Console.tune, small: !wide)
+                                      selection: Binding(get: { engine.mixer.channels[i].autotune.key },
+                                                         set: { engine.mixer.channels[i].autotune.key = $0
+                                                                engine.mixer.channels[i].autotune.autoKey = false }),
+                                      color: Console.tune, small: !wide)
                     }
                     row("THANG ÂM", wide: wide) {
                         SegmentedKeys(items: TuneScale.allCases.map { ($0.label, $0) },
-                                      selection: c.autotune.scale, color: Console.tune, small: !wide)
+                                      selection: Binding(get: { engine.mixer.channels[i].autotune.scale },
+                                                         set: { engine.mixer.channels[i].autotune.scale = $0
+                                                                engine.mixer.channels[i].autotune.autoKey = false }),
+                                      color: Console.tune, small: !wide)
+                    }
+                    HStack(spacing: 8) {
+                        LitButton(title: "TỰ ĐỘNG", lit: t.autoKey, color: Console.tune, width: 190, height: 26) {
+                            engine.mixer.channels[i].autotune.autoKey.toggle()
+                        }
+                        .help("Tự chọn giọng theo bài nhạc đang phát trên các kênh app (cần khoảng 10–20 giây nhạc để nhận ra). Chọn tay giọng hoặc thang âm sẽ tắt chế độ này.")
+                        Text(Self.keyReadout(engine.keySnapshot, on: t.autoKey))
+                            .font(Console.monoFont(11)).foregroundStyle(Self.keyReadoutColor(engine.keySnapshot))
+                            .lineLimit(1).truncationMode(.tail)
+                        if t.autoKey {
+                            LitButton(title: "DÒ LẠI", lit: false, color: Console.tune, width: 70, height: 22) {
+                                engine.resetKeyDetection()
+                            }
+                            .help("Bỏ giọng đã nhận ra và nghe lại từ đầu")
+                        }
+                        Spacer(minLength: 0)
                     }
                     HStack(alignment: .top, spacing: 14) {
                         Knob(label: "TỐC ĐỘ CHỈNH", value: c.autotune.retuneMs, range: 0...400, defaultValue: 40,
@@ -392,6 +414,28 @@ private struct TunePage: View {
         }
         .fixedSize(horizontal: false, vertical: true)
         .padding(12)
+    }
+
+    /// One-line state of the key detector next to the AUTO key.
+    static func keyReadout(_ k: KeySnapshot, on: Bool) -> String {
+        guard on else { return "—" }
+        switch k.status {
+        case .off: return "—"
+        case .noSource: return "Chưa có nguồn nhạc (cần một kênh app)"
+        case .listening: return k.estimateLabel.map { "Đang nghe… (\($0.text)?)" } ?? "Đang nghe…"
+        case .locked:
+            guard let l = k.lockedLabel else { return "Đang nghe…" }
+            return "Bài hát: \(l.text) • \(Int((k.confidence * 100).rounded()))%"
+        }
+    }
+
+    static func keyReadoutColor(_ k: KeySnapshot) -> Color {
+        switch k.status {
+        case .locked: return Console.tune
+        case .noSource: return Console.warn
+        case .listening: return Console.text2
+        case .off: return Console.label
+        }
     }
 
     /// Caption left of the keys when the editor is wide, above them otherwise.
