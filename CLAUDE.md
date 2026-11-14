@@ -1,4 +1,4 @@
-# MuzicBox (LiveMic) — project rules
+# MuzicBox — project rules
 
 ## Language
 
