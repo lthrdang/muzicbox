@@ -12,7 +12,7 @@ import Testing
     static func midiHz(_ m: Double) -> Double { 440 * pow(2, (m - 69) / 12) }
 
     final class Rig {
-        let s = UnsafeMutablePointer<LMTuneStage>.allocate(capacity: 1)
+        let s = UnsafeMutablePointer<MBTuneStage>.allocate(capacity: 1)
         let block = 256
         let input: AVAudioPCMBuffer
         let output: AVAudioPCMBuffer
@@ -22,23 +22,23 @@ import Testing
         var inputTail: [Float] = []
         /// `dryDelay` after each block of the last second of the most recent `run`.
         var dryDelayTail: [Float] = []
-        /// `mix: nil` leaves the kernel's default (set by `lm_tune_init`) untouched.
+        /// `mix: nil` leaves the kernel's default (set by `mb_tune_init`) untouched.
         init(key: Int32 = 0, mask: Int32 = 0xFFF, retuneMs: Float = 0, amount: Float = 1, enabled: Bool = true,
              hard: Bool = false, mix: Float? = nil) {
-            lm_tune_init(s)
+            mb_tune_init(s)
             params = (enabled, key, mask, retuneMs, amount, hard)
-            lm_tune_set(s, enabled, key, mask, retuneMs, amount, mix ?? s.pointee.mix, hard)
-            _ = lm_tune_allocate(s, 2, 2, 4096, AutotuneTests.rate)
+            mb_tune_set(s, enabled, key, mask, retuneMs, amount, mix ?? s.pointee.mix, hard)
+            _ = mb_tune_allocate(s, 2, 2, 4096, AutotuneTests.rate)
             let f = AVAudioFormat(standardFormatWithSampleRate: AutotuneTests.rate, channels: 2)!
             input = AVAudioPCMBuffer(pcmFormat: f, frameCapacity: AVAudioFrameCount(block))!
             output = AVAudioPCMBuffer(pcmFormat: f, frameCapacity: AVAudioFrameCount(block))!
             input.frameLength = AVAudioFrameCount(block)
             output.frameLength = AVAudioFrameCount(block)
         }
-        deinit { lm_tune_deallocate(s); s.deallocate() }
+        deinit { mb_tune_deallocate(s); s.deallocate() }
 
         func setMix(_ mix: Float) {
-            lm_tune_set(s, params.enabled, params.key, params.mask, params.retuneMs, params.amount, mix, params.hard)
+            mb_tune_set(s, params.enabled, params.key, params.mask, params.retuneMs, params.amount, mix, params.hard)
         }
 
         var noiseState: UInt64 = 99
@@ -66,7 +66,7 @@ import Testing
                     input.floatChannelData![1][i] = x
                     t += 1 / AutotuneTests.rate
                 }
-                lm_tune_process(s, input.audioBufferList, output.mutableAudioBufferList, UInt32(block))
+                mb_tune_process(s, input.audioBufferList, output.mutableAudioBufferList, UInt32(block))
                 if b >= blocks - Int(AutotuneTests.rate) / block {
                     tail += UnsafeBufferPointer(start: output.floatChannelData![0], count: block)
                     inputTail += UnsafeBufferPointer(start: input.floatChannelData![0], count: block)
@@ -79,12 +79,12 @@ import Testing
 
     /// Median YIN pitch over the signal (full rate, 130–1000 Hz).
     static func pitch(of x: [Float]) -> Double {
-        var d = [Float](repeating: 0, count: Int(LM_TUNE_TAU_MAX) + 2)
+        var d = [Float](repeating: 0, count: Int(MB_TUNE_TAU_MAX) + 2)
         var found: [Double] = []
         var i = 0
-        let need = Int(LM_TUNE_WIN) + Int(LM_TUNE_TAU_MAX) + 1
+        let need = Int(MB_TUNE_WIN) + Int(MB_TUNE_TAU_MAX) + 1
         while i + need <= x.count {
-            let hz = x.withUnsafeBufferPointer { lm_yin($0.baseAddress! + i, rate, 140, 1000, &d) }
+            let hz = x.withUnsafeBufferPointer { mb_yin($0.baseAddress! + i, rate, 140, 1000, &d) }
             if hz > 0 { found.append(Double(hz)) }
             i += 480
         }
@@ -95,12 +95,12 @@ import Testing
 
     /// Like `pitch(of:)` but tolerant of noise (for measuring breathy signals).
     static func roughPitch(of x: [Float]) -> Double {
-        var d = [Float](repeating: 0, count: Int(LM_TUNE_TAU_MAX) + 2)
+        var d = [Float](repeating: 0, count: Int(MB_TUNE_TAU_MAX) + 2)
         var found: [Double] = []
         var i = 0
-        let need = Int(LM_TUNE_WIN) + Int(LM_TUNE_TAU_MAX) + 1
+        let need = Int(MB_TUNE_WIN) + Int(MB_TUNE_TAU_MAX) + 1
         while i + need <= x.count {
-            let hz = x.withUnsafeBufferPointer { lm_yin_ex($0.baseAddress! + i, rate, 140, 1000, 0.3, 0.6, 1e-7, &d) }
+            let hz = x.withUnsafeBufferPointer { mb_yin_ex($0.baseAddress! + i, rate, 140, 1000, 0.3, 0.6, 1e-7, &d) }
             if hz > 0 { found.append(Double(hz)) }
             i += 480
         }
@@ -128,7 +128,7 @@ import Testing
             let rig = Rig(mask: Self.chromatic, retuneMs: 0, hard: hard)
             _ = rig.run(hz: sung, seconds: 1)
             _ = rig.run(hz: sung, seconds: 0.05, level: 0)   // 50 ms consonant/silence
-            let cents = lm_tune_correction_cents(rig.s)
+            let cents = mb_tune_correction_cents(rig.s)
             if expectHeld {
                 // The last window straddles tone + silence, so the held value is ~35–40¢ rather than exactly 40.
                 #expect(cents > 25, "hard tune should hold the correction through the gap, got \(cents)")
@@ -142,7 +142,7 @@ import Testing
         // Even with a slow retune setting, hard tune corrects immediately.
         let rig = Rig(mask: Self.chromatic, retuneMs: 400, hard: true)
         _ = rig.run(hz: Self.midiHz(57 - 0.4), seconds: 0.3)
-        #expect(abs(lm_tune_correction_cents(rig.s) - 40) < 3)
+        #expect(abs(mb_tune_correction_cents(rig.s) - 40) < 3)
     }
 
     @Test func yinFindsVoicePitch() {
@@ -160,8 +160,8 @@ import Testing
         let out = rig.run(hz: sung, seconds: 2)
         let c = Self.cents(Self.pitch(of: out), 220)
         #expect(abs(c) < 8, "output off by \(c) cents")
-        #expect(abs(lm_tune_target_midi(rig.s) - 57) < 0.01)
-        #expect(abs(lm_tune_correction_cents(rig.s) - 40) < 3)
+        #expect(abs(mb_tune_target_midi(rig.s) - 57) < 0.01)
+        #expect(abs(mb_tune_correction_cents(rig.s) - 40) < 3)
     }
 
     @Test func sharpNoteIsPulledDown() {
@@ -187,13 +187,13 @@ import Testing
         let rig = Rig(enabled: false)
         let off = rig.run(hz: sung, seconds: 1.5)
         #expect(abs(Self.cents(Self.pitch(of: off), sung)) < 5)
-        #expect(lm_tune_latency(rig.s) == 0, "disabled adds no latency")
+        #expect(mb_tune_latency(rig.s) == 0, "disabled adds no latency")
     }
 
     @Test func latencyStaysLow() {
         let rig = Rig(mask: Self.chromatic, retuneMs: 0)
         _ = rig.run(hz: 196, seconds: 1)
-        let ms = Double(lm_tune_latency(rig.s)) * 1000
+        let ms = Double(mb_tune_latency(rig.s)) * 1000
         #expect(ms > 1 && ms < 6, "average shifter delay \(ms) ms")
     }
 
@@ -237,7 +237,7 @@ import Testing
         // A little noise makes the cross-correlation peak unique (a pure periodic tone repeats every period).
         let out = rig.run(hz: sung, seconds: 2, noise: 0.03)
         let inp = rig.inputTail
-        #expect(abs(lm_tune_correction_cents(rig.s)) > 20, "the tuner itself is still correcting")
+        #expect(abs(mb_tune_correction_cents(rig.s)) > 20, "the tuner itself is still correcting")
         let c = Self.cents(Self.roughPitch(of: out), Self.roughPitch(of: inp))
         #expect(abs(c) < 5, "mix 0 must keep the input pitch, off by \(c)¢")
 
@@ -245,7 +245,7 @@ import Testing
         // sawtooth across [dMin, dMin + L] and dry wanders slowly inside it, so the lag is compared
         // with the mean dryDelay over the correlated output window.
         let n = 24_000, start = 1000
-        let reported = Double(lm_tune_latency(rig.s)) * Self.rate
+        let reported = Double(mb_tune_latency(rig.s)) * Self.rate
         let b0 = (start + Int(reported)) / rig.block, b1 = (start + n + Int(reported)) / rig.block
         let meanDry = rig.dryDelayTail[b0..<b1].reduce(0.0) { $0 + Double($1) } / Double(b1 - b0)
         let expectedLag = Int(meanDry.rounded())
@@ -300,9 +300,9 @@ import Testing
 
     @Test func snapHysteresis() {
         // Sitting at 60.45 while the current target is C4 (60): stay; at 60.7 switch to C♯4.
-        #expect(lm_tune_snap(60.45, 0, 0xFFF, 60) == 60)
-        #expect(lm_tune_snap(60.70, 0, 0xFFF, 60) == 61)
-        #expect(lm_tune_snap(60.9, 0, Self.major, -1) == 60, "C major: no C♯, C is closer than D")
-        #expect(lm_tune_snap(61.4, 0, Self.major, -1) == 62, "C major: D is closer")
+        #expect(mb_tune_snap(60.45, 0, 0xFFF, 60) == 60)
+        #expect(mb_tune_snap(60.70, 0, 0xFFF, 60) == 61)
+        #expect(mb_tune_snap(60.9, 0, Self.major, -1) == 60, "C major: no C♯, C is closer than D")
+        #expect(mb_tune_snap(61.4, 0, Self.major, -1) == 62, "C major: D is closer")
     }
 }

@@ -4,7 +4,7 @@ import CMuzicBoxDSP
 import CoreAudio
 
 /// One AUHAL on a single device (our aggregate, or a device that does both). Output is always enabled;
-/// input only when something is captured (mic and/or app tap). Its render callback (`lm_io_render`,
+/// input only when something is captured (mic and/or app tap). Its render callback (`mb_io_render`,
 /// C/ObjC) reads the inputs, runs the AVAudioEngine graph in manual-rendering realtime mode and writes
 /// the speakers — one IO cycle, one clock.
 ///
@@ -16,7 +16,7 @@ import CoreAudio
 /// device afterwards leaves the input node with a stale 0-channel format. Driving the AUHAL ourselves
 /// gives full control over the device, clock and drift compensation.
 final class HardwareIO {
-    let io: UnsafeMutablePointer<LMIO>
+    let io: UnsafeMutablePointer<MBIO>
     let device: AudioDeviceID
     /// Input channels captured (0 = input element disabled).
     let deviceInputChannels: UInt32
@@ -31,16 +31,16 @@ final class HardwareIO {
     /// output-only AUHAL (nothing to capture); then no channel of the device is read.
     /// Mixer form: the whole capture goes to `mixer` (already allocated); the engine's input node serves
     /// the MAIN bus (bind with a stereo format).
-    convenience init(device: AudioDeviceID, enableInput: Bool, mixer: UnsafeMutablePointer<LMMixer>) throws {
+    convenience init(device: AudioDeviceID, enableInput: Bool, mixer: UnsafeMutablePointer<MBMixer>) throws {
         try self.init(device: device, enableInput: enableInput, micFromDevice: false, micOffset: 0, micChannels: 1)
-        guard lm_io_set_mixer(io, mixer) else { throw AudioEngineManager.Failure("Không cấp phát được buffer mixer I/O.") }
+        guard mb_io_set_mixer(io, mixer) else { throw AudioEngineManager.Failure("Không cấp phát được buffer mixer I/O.") }
     }
 
     init(device: AudioDeviceID, enableInput: Bool = true, micFromDevice: Bool = true, micOffset: UInt32, micChannels: UInt32,
          appOffset: UInt32 = 0, appChannels: UInt32 = 0) throws {
         self.device = device
         io = .allocate(capacity: 1)
-        lm_io_init(io)
+        mb_io_init(io)
 
         deviceInputChannels = enableInput ? UInt32(CA.channelCount(device, scope: kAudioObjectPropertyScopeInput)) : 0
         deviceOutputChannels = UInt32(CA.channelCount(device, scope: kAudioObjectPropertyScopeOutput))
@@ -51,9 +51,9 @@ final class HardwareIO {
         guard !enableInput || deviceInputChannels > 0, deviceOutputChannels > 0 else {
             throw AudioEngineManager.Failure("Thiết bị I/O thiếu kênh (in \(deviceInputChannels), out \(deviceOutputChannels)).")
         }
-        guard lm_io_allocate(io, deviceInputChannels, micFromDevice, micOffset, micChannels, appOffset, appChannels,
+        guard mb_io_allocate(io, deviceInputChannels, micFromDevice, micOffset, micChannels, appOffset, appChannels,
                              Self.maxFrames, sampleRate) else {
-            throw AudioEngineManager.Failure("Không cấp phát được buffer I/O (in \(deviceInputChannels) — tối đa \(LM_MAX_CAPTURE_CHANNELS), mic offset \(micOffset)).")
+            throw AudioEngineManager.Failure("Không cấp phát được buffer I/O (in \(deviceInputChannels) — tối đa \(MB_MAX_CAPTURE_CHANNELS), mic offset \(micOffset)).")
         }
         try makeUnit()
     }
@@ -104,7 +104,7 @@ final class HardwareIO {
         }
         try check(AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &outFormat, asbdSize), "output format")
 
-        var callback = AURenderCallbackStruct(inputProc: lm_io_render_callback(), inputProcRefCon: UnsafeMutableRawPointer(io))
+        var callback = AURenderCallbackStruct(inputProc: mb_io_render_callback(), inputProcRefCon: UnsafeMutableRawPointer(io))
         try check(AudioUnitSetProperty(unit, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0,
                                        &callback, UInt32(MemoryLayout<AURenderCallbackStruct>.size)), "render callback")
 
@@ -124,15 +124,15 @@ final class HardwareIO {
 
     /// Hooks the engine (already in manual-rendering realtime mode) to the callback.
     func bind(engine: AVAudioEngine, micFormat: AVAudioFormat) throws {
-        guard lm_io_bind_engine(io, engine, micFormat) else {
+        guard mb_io_bind_engine(io, engine, micFormat) else {
             throw AudioEngineManager.Failure("Không nối được AVAudioEngine (manual rendering) với I/O.")
         }
     }
 
     /// The app-audio channels of the capture (for the app-channel stage). Stable while allocated.
-    var appView: UnsafePointer<AudioBufferList>? { lm_io_app_view(io) }
+    var appView: UnsafePointer<AudioBufferList>? { mb_io_app_view(io) }
     /// The mixer FX bus (for the FX source stage). Stable while the mixer is attached.
-    var fxView: UnsafePointer<AudioBufferList>? { lm_io_fx_view(io) }
+    var fxView: UnsafePointer<AudioBufferList>? { mb_io_fx_view(io) }
 
     func start() throws {
         guard let unit else { return }
@@ -150,8 +150,8 @@ final class HardwareIO {
         running = false
         unit = nil
         io.pointee.unit = nil
-        lm_io_unbind_engine(io)
-        lm_io_deallocate(io)
+        mb_io_unbind_engine(io)
+        mb_io_deallocate(io)
     }
 
     private func check(_ status: OSStatus, _ what: String) throws {

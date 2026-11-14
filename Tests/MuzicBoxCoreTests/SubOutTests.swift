@@ -6,7 +6,7 @@ import Testing
 @Suite struct SubOutTests {
     /// Feeds a sine of `hz` (amplitude 0.5) to both main channels for 1 s; returns steady-state
     /// RMS (dB) of the sub output and of main L (after the optional main high-pass).
-    private func measure(_ s: UnsafeMutablePointer<LMSubStage>, hz: Double, invertCheck: Bool = false) -> (sub: Double, main: Double) {
+    private func measure(_ s: UnsafeMutablePointer<MBSubStage>, hz: Double, invertCheck: Bool = false) -> (sub: Double, main: Double) {
         let sr = 48_000.0, n = 48_000, block = 256
         var l = [Float](repeating: 0, count: block), r = l, a = l, b = l
         var subSq = 0.0, mainSq = 0.0, count = 0
@@ -18,7 +18,7 @@ import Testing
             }
             l.withUnsafeMutableBufferPointer { lp in r.withUnsafeMutableBufferPointer { rp in
                 a.withUnsafeMutableBufferPointer { ap in b.withUnsafeMutableBufferPointer { bp in
-                    lm_sub_process(s, lp.baseAddress, rp.baseAddress, ap.baseAddress, bp.baseAddress, UInt32(block))
+                    mb_sub_process(s, lp.baseAddress, rp.baseAddress, ap.baseAddress, bp.baseAddress, UInt32(block))
                 }}
             }}
             if t > n / 2 {
@@ -30,21 +30,21 @@ import Testing
         return (10 * log10(max(1e-20, subSq / Double(count)) / ref), 10 * log10(max(1e-20, mainSq / Double(count)) / ref))
     }
 
-    private func make(_ configure: (UnsafeMutablePointer<LMSubStage>) -> Void) -> UnsafeMutablePointer<LMSubStage> {
-        let s = UnsafeMutablePointer<LMSubStage>.allocate(capacity: 1)
-        lm_sub_init(s)
+    private func make(_ configure: (UnsafeMutablePointer<MBSubStage>) -> Void) -> UnsafeMutablePointer<MBSubStage> {
+        let s = UnsafeMutablePointer<MBSubStage>.allocate(capacity: 1)
+        mb_sub_init(s)
         configure(s)
-        lm_sub_reset(s, 48_000)
+        mb_sub_reset(s, 48_000)
         return s
     }
 
     @Test func crossoverSplitsBands() {
-        let s = make { lm_sub_set($0, true, 100, true, false, 30, false, 0, 0, false) }
+        let s = make { mb_sub_set($0, true, 100, true, false, 30, false, 0, 0, false) }
         defer { s.deallocate() }
         let low = measure(s, hz: 40)
-        lm_sub_reset(s, 48_000)
+        mb_sub_reset(s, 48_000)
         let high = measure(s, hz: 1000)
-        lm_sub_reset(s, 48_000)
+        mb_sub_reset(s, 48_000)
         let at = measure(s, hz: 100)
         #expect(abs(low.sub) < 1, "sub passes 40 Hz: \(low.sub)")
         #expect(high.sub < -40, "sub rejects 1 kHz: \(high.sub)")
@@ -54,34 +54,34 @@ import Testing
     }
 
     @Test func mainUntouchedWithoutHighPassOrWhenDisabled() {
-        let s = make { lm_sub_set($0, true, 100, false, false, 30, false, 0, 0, false) }
+        let s = make { mb_sub_set($0, true, 100, false, false, 30, false, 0, 0, false) }
         defer { s.deallocate() }
         #expect(abs(measure(s, hz: 40).main) < 0.1)
-        lm_sub_set(s, false, 100, true, false, 30, false, 0, 0, false)
-        lm_sub_reset(s, 48_000)
+        mb_sub_set(s, false, 100, true, false, 30, false, 0, 0, false)
+        mb_sub_reset(s, 48_000)
         let off = measure(s, hz: 40)
         #expect(abs(off.main) < 0.1 && off.sub < -100, "disabled: main dry, sub silent")
     }
 
     @Test func subsonicLevelEqPolarityDelay() {
-        let s = make { lm_sub_set($0, true, 120, false, true, 40, false, 0, -6, false) }
+        let s = make { mb_sub_set($0, true, 120, false, true, 40, false, 0, -6, false) }
         defer { s.deallocate() }
         #expect(measure(s, hz: 15).sub < -20, "subsonic cuts 15 Hz")
-        lm_sub_reset(s, 48_000)
+        mb_sub_reset(s, 48_000)
         let lv = measure(s, hz: 70).sub
         #expect(lv < -6 && lv > -7.5, "level −6 dB (plus ~1 dB of filter slope at 70 Hz): \(lv)")
-        lm_sub_set_eq(s, 0, 70, 6, 1.4)
-        lm_sub_reset(s, 48_000)
+        mb_sub_set_eq(s, 0, 70, 6, 1.4)
+        mb_sub_reset(s, 48_000)
         let eqv = measure(s, hz: 70).sub
         #expect(abs(eqv - lv - 6) < 0.5, "EQ +6 dB at 70 Hz: \(eqv) vs \(lv)")
 
         // Polarity + delay on an impulse.
-        let p = make { lm_sub_set($0, true, 200, false, false, 30, true, 1, 0, false) }
+        let p = make { mb_sub_set($0, true, 200, false, false, 30, true, 1, 0, false) }
         defer { p.deallocate() }
         var l = [Float](repeating: 0, count: 256), r = l, a = l
         l[0] = 1; r[0] = 1
         l.withUnsafeMutableBufferPointer { lp in r.withUnsafeMutableBufferPointer { rp in a.withUnsafeMutableBufferPointer { ap in
-            lm_sub_process(p, lp.baseAddress, rp.baseAddress, ap.baseAddress, nil, 256)
+            mb_sub_process(p, lp.baseAddress, rp.baseAddress, ap.baseAddress, nil, 256)
         }}}
         let firstNonZero = a.firstIndex { abs($0) > 1e-12 } ?? -1
         #expect(firstNonZero == 48, "1 ms delay = 48 samples, got \(firstNonZero), \(Array(a.prefix(4)))")

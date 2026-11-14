@@ -125,7 +125,7 @@ public struct SessionInfo: Equatable, Sendable {
 /// graph that finishes MAIN (FX bus delay/reverb, main PEQ, limiter, master). Main-thread only; the
 /// audio thread only ever sees the C kernels.
 ///
-///   capture → lm_mixer_process ─ MAIN ──→ inputNode ───────────────────────────┐
+///   capture → mb_mixer_process ─ MAIN ──→ inputNode ───────────────────────────┐
 ///                              ─ FX ───→ FX source → delay → reverb → FX return ┤→ bus → main PEQ → limiter → master
 ///                              ─ SUB ──→ sub (aux mode)          (crossover mode: from MAIN after master)
 ///                              ─ MON ──→ monitor stage → monitor device
@@ -150,13 +150,13 @@ public final class AudioEngineManager {
     /// The app always launches muted. MUTE also silences the monitor and the sub (panic).
     public var isMuted = true {
         didSet {
-            if let k = outputUnit?.kernel { lm_output_set_muted(k, isMuted) }
-            lm_monitor_set_panic(monitorKernel, isMuted)
+            if let k = outputUnit?.kernel { mb_output_set_muted(k, isMuted) }
+            mb_monitor_set_panic(monitorKernel, isMuted)
             pushSub()
         }
     }
     public var masterVolumeDb: Float = -30 {
-        didSet { if let k = outputUnit?.kernel { lm_output_set_volume_db(k, masterVolumeDb) } }
+        didSet { if let k = outputUnit?.kernel { mb_output_set_volume_db(k, masterVolumeDb) } }
     }
     public static let faderRange: ClosedRange<Float> = -90...10
 
@@ -203,7 +203,7 @@ public final class AudioEngineManager {
     }
     /// Mutes only the main L/R out (the sub keeps playing). MUTE (`isMuted`) silences everything.
     public var mainOutMuted = false {
-        didSet { lm_sub_set_main_muted(subKernel, mainOutMuted) }
+        didSet { mb_sub_set_main_muted(subKernel, mainOutMuted) }
     }
     @ObservationIgnored public var onSystemChange: (() -> Void)?
     private var mainEQNode: AVAudioUnitEQ?
@@ -221,9 +221,9 @@ public final class AudioEngineManager {
     public private(set) var subActive = false
     /// Why the sub isn't playing (device missing, same as main…), nil when fine or none selected.
     public private(set) var subStatus: String?
-    private let subKernel: UnsafeMutablePointer<LMSubStage> = {
-        let k = UnsafeMutablePointer<LMSubStage>.allocate(capacity: 1)
-        lm_sub_init(k)
+    private let subKernel: UnsafeMutablePointer<MBSubStage> = {
+        let k = UnsafeMutablePointer<MBSubStage>.allocate(capacity: 1)
+        mb_sub_init(k)
         return k
     }()
     private var subHold = PeakHold()
@@ -232,20 +232,20 @@ public final class AudioEngineManager {
 
     /// Monitor master (the MON bus → `DeviceManager.selectedMonitorOutputUID`). Not in presets.
     public var monitorLevelDb: Float = 0 {
-        didSet { lm_monitor_set_level(monitorKernel, monitorLevelDb); if monitorLevelDb != oldValue { onMonitorChange?() } }
+        didSet { mb_monitor_set_level(monitorKernel, monitorLevelDb); if monitorLevelDb != oldValue { onMonitorChange?() } }
     }
     public var monitorMuted = false {
-        didSet { lm_monitor_set_muted(monitorKernel, monitorMuted); if monitorMuted != oldValue { onMonitorChange?() } }
+        didSet { mb_monitor_set_muted(monitorKernel, monitorMuted); if monitorMuted != oldValue { onMonitorChange?() } }
     }
     @ObservationIgnored public var onMonitorChange: (() -> Void)?
     public private(set) var monitorMeter = MeterReading.silent
     public private(set) var monitorActive = false
     /// Why the monitor isn't playing (device missing, same as main/sub…), nil when fine or none selected.
     public private(set) var monitorStatus: String?
-    private let monitorKernel: UnsafeMutablePointer<LMMonitorStage> = {
-        let k = UnsafeMutablePointer<LMMonitorStage>.allocate(capacity: 1)
-        lm_monitor_init(k)
-        lm_monitor_set_panic(k, true)   // follows isMuted (starts muted)
+    private let monitorKernel: UnsafeMutablePointer<MBMonitorStage> = {
+        let k = UnsafeMutablePointer<MBMonitorStage>.allocate(capacity: 1)
+        mb_monitor_init(k)
+        mb_monitor_set_panic(k, true)   // follows isMuted (starts muted)
         return k
     }()
     private var monitorHold = PeakHold()
@@ -291,9 +291,9 @@ public final class AudioEngineManager {
     private var fxSourceUnit: AppSourceUnit?
     private var fxReturnUnit: GainStageUnit?
     /// The mixer is permanent (~1.3 MB, allocated once); its buffers/kernels are (re)allocated per run.
-    private let mixerKernel: UnsafeMutablePointer<LMMixer> = {
-        let m = UnsafeMutablePointer<LMMixer>.allocate(capacity: 1)
-        lm_mixer_init(m)
+    private let mixerKernel: UnsafeMutablePointer<MBMixer> = {
+        let m = UnsafeMutablePointer<MBMixer>.allocate(capacity: 1)
+        mb_mixer_init(m)
         return m
     }()
     private var taps: [ProcessTap] = []
@@ -346,11 +346,11 @@ public final class AudioEngineManager {
         pushMixer(old: nil)
         pushAllRouting()
         pushSub()
-        lm_monitor_set_level(monitorKernel, monitorLevelDb)
-        lm_monitor_set_muted(monitorKernel, monitorMuted)
+        mb_monitor_set_level(monitorKernel, monitorLevelDb)
+        mb_monitor_set_muted(monitorKernel, monitorMuted)
     }
 
-    func strip(_ i: Int) -> UnsafeMutablePointer<LMStrip> { lm_mixer_strip(mixerKernel, Int32(i))! }
+    func strip(_ i: Int) -> UnsafeMutablePointer<MBStrip> { mb_mixer_strip(mixerKernel, Int32(i))! }
 
     // MARK: - Transport
 
@@ -394,12 +394,12 @@ public final class AudioEngineManager {
         carried = EngineStats()
         // Live counters belong to the audio thread; subtract their current values instead of zeroing.
         carried.inputClips = 0 &- stripInputClips()
-        if let o = outputUnit?.kernel { carried.outputClips = 0 &- lm_output_clips(o) }
+        if let o = outputUnit?.kernel { carried.outputClips = 0 &- mb_output_clips(o) }
         if let io = hardware?.io {
-            carried.renderCycles = 0 &- lm_io_cycles(io)
-            carried.discontinuities = 0 &- lm_io_discontinuities(io)
-            carried.overBudget = 0 &- lm_io_over_budget(io)
-            carried.ioErrors = 0 &- (lm_io_input_errors(io) &+ lm_io_render_errors(io))
+            carried.renderCycles = 0 &- mb_io_cycles(io)
+            carried.discontinuities = 0 &- mb_io_discontinuities(io)
+            carried.overBudget = 0 &- mb_io_over_budget(io)
+            carried.ioErrors = 0 &- (mb_io_input_errors(io) &+ mb_io_render_errors(io))
         }
         overloads = 0
         stats = EngineStats()
@@ -604,9 +604,9 @@ public final class AudioEngineManager {
 
             // 5. Mixer + hardware I/O on our device.
             let rate = CA.get(ioDevice, CA.address(kAudioDevicePropertyNominalSampleRate), as: Float64.self) ?? Self.preferredSampleRate
-            guard lm_mixer_allocate(mixerKernel, HardwareIO.maxFrames, rate) else { throw Failure("Không cấp phát được mixer.") }
+            guard mb_mixer_allocate(mixerKernel, HardwareIO.maxFrames, rate) else { throw Failure("Không cấp phát được mixer.") }
             for (i, p) in plans.enumerated() {
-                _ = lm_mixer_set_source(mixerKernel, Int32(i), UInt32(p.offset), UInt32(p.channels))
+                _ = mb_mixer_set_source(mixerKernel, Int32(i), UInt32(p.offset), UInt32(p.channels))
             }
             channelActive = plans.map { $0.channels > 0 }
             channelStatus = plans.map(\.status)
@@ -616,15 +616,15 @@ public final class AudioEngineManager {
             }
             let hardware = try HardwareIO(device: ioDevice, enableInput: captureInput, mixer: mixerKernel)
             if hardware.sampleRate != rate {
-                guard lm_mixer_allocate(mixerKernel, HardwareIO.maxFrames, hardware.sampleRate) else { throw Failure("Không cấp phát được mixer.") }
-                guard lm_io_set_mixer(hardware.io, mixerKernel) else { throw Failure("Không cấp phát được buffer mixer I/O.") }
+                guard mb_mixer_allocate(mixerKernel, HardwareIO.maxFrames, hardware.sampleRate) else { throw Failure("Không cấp phát được mixer.") }
+                guard mb_io_set_mixer(hardware.io, mixerKernel) else { throw Failure("Không cấp phát được buffer mixer I/O.") }
             }
             // The sub stage always runs (it also does MAIN OUT mute); its outputs exist only with a sub device.
-            lm_sub_reset(subKernel, hardware.sampleRate)
-            lm_io_set_sub(hardware.io, subKernel, 0, 0)
+            mb_sub_reset(subKernel, hardware.sampleRate)
+            mb_io_set_sub(hardware.io, subKernel, 0, 0)
             if let subDevice {
                 if let o = ChannelPlanner.outputs(of: subDevice.uid, layout: layout), o.offset + o.channels <= Int(hardware.deviceOutputChannels) {
-                    lm_io_set_sub(hardware.io, subKernel, UInt32(o.offset), UInt32(o.channels))
+                    mb_io_set_sub(hardware.io, subKernel, UInt32(o.offset), UInt32(o.channels))
                     subActive = true
                     record("SUB: \(subDevice.name) = outputs \(AggregateLayout.range(o.offset, o.channels))")
                 } else {
@@ -632,11 +632,11 @@ public final class AudioEngineManager {
                     record("SUB: \(subStatus!)")
                 }
             }
-            lm_monitor_reset(monitorKernel, hardware.sampleRate)
-            lm_io_set_monitor(hardware.io, monitorKernel, 0, 0)
+            mb_monitor_reset(monitorKernel, hardware.sampleRate)
+            mb_io_set_monitor(hardware.io, monitorKernel, 0, 0)
             if let monitorDevice {
                 if let o = ChannelPlanner.outputs(of: monitorDevice.uid, layout: layout), o.offset + o.channels <= Int(hardware.deviceOutputChannels) {
-                    lm_io_set_monitor(hardware.io, monitorKernel, UInt32(o.offset), UInt32(o.channels))
+                    mb_io_set_monitor(hardware.io, monitorKernel, UInt32(o.offset), UInt32(o.channels))
                     monitorActive = true
                     record("MONITOR: \(monitorDevice.name) = outputs \(AggregateLayout.range(o.offset, o.channels))")
                 } else {
@@ -667,8 +667,8 @@ public final class AudioEngineManager {
             fxSourceUnit = fxSrc
             fxReturnUnit = fxRet
             // The FX source reads the mixer FX bus of the same cycle (the mixer ran before the engine).
-            lm_app_set_source(fxSrc.kernel, hardware.fxView)
-            lm_app_set(fxSrc.kernel, 0, 0, false)
+            mb_app_set_source(fxSrc.kernel, hardware.fxView)
+            mb_app_set(fxSrc.kernel, 0, 0, false)
             let fx = BusEffects()
             busFX = fx
             pushParameters()
@@ -739,7 +739,7 @@ public final class AudioEngineManager {
         hardware = nil
         engine?.stop()
         engine = nil
-        lm_mixer_deallocate(mixerKernel)   // after the AUHAL stopped: nothing renders any more
+        mb_mixer_deallocate(mixerKernel)   // after the AUHAL stopped: nothing renders any more
         outputUnit = nil
         fxSourceUnit = nil
         fxReturnUnit = nil
@@ -833,7 +833,7 @@ public final class AudioEngineManager {
     }
 
     private func pushFXReturn() {
-        if let k = fxReturnUnit?.kernel { lm_gain_set(k, mixer.fx.returnDb, mixer.fx.returnsSilence) }
+        if let k = fxReturnUnit?.kernel { mb_gain_set(k, mixer.fx.returnDb, mixer.fx.returnsSilence) }
     }
 
     private func routingChanged(from old: [ChannelRouting]) {
@@ -861,11 +861,11 @@ public final class AudioEngineManager {
     private func pushSub() {
         let s = sub
         // MUTE (panic) silences the sub too: in aux mode it does not pass the master/output stage.
-        lm_sub_set(subKernel, s.enabled, s.crossoverHz, s.mainHighPass, s.subsonicOn, s.subsonicHz, s.invert, s.delayMs,
+        mb_sub_set(subKernel, s.enabled, s.crossoverHz, s.mainHighPass, s.subsonicOn, s.subsonicHz, s.invert, s.delayMs,
                    s.levelDb, s.muted || isMuted)
-        lm_sub_set_eq(subKernel, 0, s.eq1.frequency, s.eq1.gainDb, s.eq1.q)
-        lm_sub_set_eq(subKernel, 1, s.eq2.frequency, s.eq2.gainDb, s.eq2.q)
-        lm_sub_set_aux(subKernel, s.source == .aux)
+        mb_sub_set_eq(subKernel, 0, s.eq1.frequency, s.eq1.gainDb, s.eq1.q)
+        mb_sub_set_eq(subKernel, 1, s.eq2.frequency, s.eq2.gainDb, s.eq2.q)
+        mb_sub_set_aux(subKernel, s.source == .aux)
     }
 
     private func pushParameters() {
@@ -874,19 +874,19 @@ public final class AudioEngineManager {
         pushSub()
         busFX?.apply(mixer.fx, limiter: mixer.limiter)
         pushFXReturn()
-        lm_monitor_set_level(monitorKernel, monitorLevelDb)
-        lm_monitor_set_muted(monitorKernel, monitorMuted)
-        lm_monitor_set_panic(monitorKernel, isMuted)
+        mb_monitor_set_level(monitorKernel, monitorLevelDb)
+        mb_monitor_set_muted(monitorKernel, monitorMuted)
+        mb_monitor_set_panic(monitorKernel, isMuted)
         if let k = outputUnit?.kernel {
-            lm_output_set_volume_db(k, masterVolumeDb)
-            lm_output_set_muted(k, isMuted)
+            mb_output_set_volume_db(k, masterVolumeDb)
+            mb_output_set_muted(k, isMuted)
         }
     }
 
     /// The slowest strip's latency (seconds): autotune is the only strip kernel with delay.
     private func maxStripLatency() -> TimeInterval {
         let tune = Self.allowed(mixer.tuneChannels, max: MixerSettings.maxTuneChannels)
-        return tune.filter { channelActive[$0] }.map { TimeInterval(lm_tune_latency(lm_strip_tune(strip($0)))) }.max() ?? 0
+        return tune.filter { channelActive[$0] }.map { TimeInterval(mb_tune_latency(mb_strip_tune(strip($0)))) }.max() ?? 0
     }
 
     private func updateLatency() {
@@ -1121,7 +1121,7 @@ public final class AudioEngineManager {
         for i in wanted where analysis[i] == nil {
             let ch = mixer.channels[i]
             let generation = 1
-            let fs = FeedbackSuppressor(kernel: lm_strip_fs(strip(i)), sampleRate: rate, params: ch.feedback, fixed: ch.notches,
+            let fs = FeedbackSuppressor(kernel: mb_strip_fs(strip(i)), sampleRate: rate, params: ch.feedback, fixed: ch.notches,
                                         fixedGeneration: generation) { [weak self] snap in
                 DispatchQueue.main.async { self?.receive(snap, channel: i) }
             }
@@ -1195,42 +1195,42 @@ public final class AudioEngineManager {
             let s = strip(i)
             var sm = StripMeters()
             if channelActive[i] {
-                sm.input = stripInHold[i].update(MeterReading(peak: lm_strip_in_peak(s), rms: lm_strip_in_rms(s)), clips: lm_strip_in_clips(s), now: now)
-                sm.output = stripOutHold[i].update(MeterReading(peak: lm_strip_out_peak(s), rms: lm_strip_out_rms(s)), clips: lm_strip_out_clips(s), now: now)
-                sm.compressorReductionDb = lm_strip_comp_reduction_db(s)
-                sm.preampReductionDb = lm_strip_precomp_reduction_db(s)
-                sm.gateOpen = lm_strip_gate_open(s)
+                sm.input = stripInHold[i].update(MeterReading(peak: mb_strip_in_peak(s), rms: mb_strip_in_rms(s)), clips: mb_strip_in_clips(s), now: now)
+                sm.output = stripOutHold[i].update(MeterReading(peak: mb_strip_out_peak(s), rms: mb_strip_out_rms(s)), clips: mb_strip_out_clips(s), now: now)
+                sm.compressorReductionDb = mb_strip_comp_reduction_db(s)
+                sm.preampReductionDb = mb_strip_precomp_reduction_db(s)
+                sm.gateOpen = mb_strip_gate_open(s)
             }
             live.channels[i] = sm
         }
-        func bus(_ b: LMBus, _ h: Int) -> MeterReading {
-            busHold[h].update(MeterReading(peak: lm_mixer_bus_peak(m, Int32(b.rawValue)), rms: lm_mixer_bus_rms(m, Int32(b.rawValue))),
-                              clips: lm_mixer_bus_clips(m, Int32(b.rawValue)), now: now)
+        func bus(_ b: MBBus, _ h: Int) -> MeterReading {
+            busHold[h].update(MeterReading(peak: mb_mixer_bus_peak(m, Int32(b.rawValue)), rms: mb_mixer_bus_rms(m, Int32(b.rawValue))),
+                              clips: mb_mixer_bus_clips(m, Int32(b.rawValue)), now: now)
         }
         if hardware != nil {
-            live.buses.main = bus(LMBusMain, 0)
-            live.buses.mon = bus(LMBusMon, 1)
-            live.buses.sub = bus(LMBusSub, 2)
-            live.buses.fx = bus(LMBusFX, 3)
+            live.buses.main = bus(MBBusMain, 0)
+            live.buses.mon = bus(MBBusMon, 1)
+            live.buses.sub = bus(MBBusSub, 2)
+            live.buses.fx = bus(MBBusFX, 3)
         }
         if let k = fxReturnUnit?.kernel {
-            live.buses.fxReturn = busHold[4].update(MeterReading(peak: lm_gain_peak(k), rms: lm_gain_rms(k)), clips: lm_gain_clips(k), now: now)
+            live.buses.fxReturn = busHold[4].update(MeterReading(peak: mb_gain_peak(k), rms: mb_gain_rms(k)), clips: mb_gain_clips(k), now: now)
         }
         if monitorActive {
-            live.buses.monitor = monitorHold.update(MeterReading(peak: lm_monitor_peak(monitorKernel), rms: lm_monitor_rms(monitorKernel)),
-                                                    clips: lm_monitor_clips(monitorKernel), now: now)
+            live.buses.monitor = monitorHold.update(MeterReading(peak: mb_monitor_peak(monitorKernel), rms: mb_monitor_rms(monitorKernel)),
+                                                    clips: mb_monitor_clips(monitorKernel), now: now)
         }
         if let k = outputUnit?.kernel {
-            live.output = outputHold.update(MeterReading(peak: lm_output_peak(k), rms: lm_output_rms(k)),
-                                            clips: lm_output_clips(k), now: now)
+            live.output = outputHold.update(MeterReading(peak: mb_output_peak(k), rms: mb_output_rms(k)),
+                                            clips: mb_output_clips(k), now: now)
         }
         if subActive {
-            live.sub = subHold.update(MeterReading(peak: lm_sub_peak(subKernel), rms: lm_sub_rms(subKernel)),
-                                      clips: lm_sub_clips(subKernel), now: now)
+            live.sub = subHold.update(MeterReading(peak: mb_sub_peak(subKernel), rms: mb_sub_rms(subKernel)),
+                                      clips: mb_sub_clips(subKernel), now: now)
         }
         if let io = hardware?.io {
-            live.cpuLoad = lm_io_cpu_load(io)
-            live.cpuPeak = lm_io_cpu_peak(io)
+            live.cpuLoad = mb_io_cpu_load(io)
+            live.cpuPeak = mb_io_cpu_peak(io)
         }
         // Observed readouts at ~10 Hz (every 3rd poll): each change costs a SwiftUI update + layout.
         pollCount &+= 1
@@ -1250,20 +1250,20 @@ public final class AudioEngineManager {
     }
 
     private func stripInputClips() -> UInt64 {
-        (0..<Self.channelCount).filter { channelActive[$0] }.reduce(UInt64(0)) { $0 &+ lm_strip_in_clips(strip($1)) }
+        (0..<Self.channelCount).filter { channelActive[$0] }.reduce(UInt64(0)) { $0 &+ mb_strip_in_clips(strip($1)) }
     }
 
     private func currentStats() -> EngineStats {
         var s = carried
         if hardware != nil { s.inputClips &+= stripInputClips() }
-        if let k = outputUnit?.kernel { s.outputClips &+= lm_output_clips(k) }
+        if let k = outputUnit?.kernel { s.outputClips &+= mb_output_clips(k) }
         if let io = hardware?.io {
-            s.renderCycles &+= lm_io_cycles(io)
-            s.discontinuities &+= lm_io_discontinuities(io)
-            s.overBudget &+= lm_io_over_budget(io)
-            s.ioErrors &+= lm_io_input_errors(io) &+ lm_io_render_errors(io)
-            s.cpuLoad = lm_io_cpu_load(io)
-            s.cpuPeak = lm_io_cpu_peak(io)
+            s.renderCycles &+= mb_io_cycles(io)
+            s.discontinuities &+= mb_io_discontinuities(io)
+            s.overBudget &+= mb_io_over_budget(io)
+            s.ioErrors &+= mb_io_input_errors(io) &+ mb_io_render_errors(io)
+            s.cpuLoad = mb_io_cpu_load(io)
+            s.cpuPeak = mb_io_cpu_peak(io)
         } else {
             s.cpuLoad = 0
             s.cpuPeak = 0

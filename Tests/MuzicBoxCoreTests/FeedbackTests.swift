@@ -102,14 +102,14 @@ import Testing
 
     @Test func closedLoopHowlIsTamed() {
         let fs = Self.fsStage()
-        defer { lm_fs_deallocate(fs); fs.deallocate() }
+        defer { mb_fs_deallocate(fs); fs.deallocate() }
         let params = ChainSettings.Feedback()
         let det = FeedbackDetector(sampleRate: Self.rate, params: params)
         let bank = NotchBank(params: params, framesPerSecond: Self.rate / 512)
 
         // Room: 5 ms acoustic delay, resonance at 2 kHz giving loop gain ≈ 1.01 there (≈ +17 dB/s growth).
         let delay = 240
-        let room = lm_biquad_peaking(Self.rate, 2000, 8, 0)
+        let room = mb_biquad_peaking(Self.rate, 2000, 8, 0)
         var bp = BandPass(freq: 2000, q: 8, rate: Self.rate)
         _ = room
         var ring = [Float](repeating: 0, count: delay)
@@ -134,7 +134,7 @@ import Testing
                 inBuf.floatChannelData![1][i] = mic
                 rp = (rp + 1) % delay
             }
-            lm_fs_process(fs, inBuf.audioBufferList, outBuf.mutableAudioBufferList, UInt32(block))
+            mb_fs_process(fs, inBuf.audioBufferList, outBuf.mutableAudioBufferList, UInt32(block))
             // Detector reads the stage's analysis tap (its input).
             let tap = Array(UnsafeBufferPointer(start: inBuf.floatChannelData![0], count: block))
             for d in det.push(tap) { Self.apply(bank.handle(d, frame: det.frameIndex), to: fs) }
@@ -159,8 +159,8 @@ import Testing
 
     @Test func notchCutsOnlyItsFrequency() {
         let fs = Self.fsStage()
-        defer { lm_fs_deallocate(fs); fs.deallocate() }
-        lm_fs_assign(fs, 0, 1000, -12, 30)
+        defer { mb_fs_deallocate(fs); fs.deallocate() }
+        mb_fs_assign(fs, 0, 1000, -12, 30)
         func gain(at freq: Double) -> Float {
             let block = 480
             let format = AVAudioFormat(standardFormatWithSampleRate: Self.rate, channels: 2)!
@@ -175,7 +175,7 @@ import Testing
                     phase += 2 * .pi * freq / Self.rate
                     i.floatChannelData![0][n] = v; i.floatChannelData![1][n] = v
                 }
-                lm_fs_process(fs, i.audioBufferList, o.mutableAudioBufferList, UInt32(block))
+                mb_fs_process(fs, i.audioBufferList, o.mutableAudioBufferList, UInt32(block))
                 if b >= 80 { for n in 0..<block { peak = max(peak, abs(o.floatChannelData![0][n])) } }
             }
             return 20 * log10f(peak / 0.5)
@@ -184,7 +184,7 @@ import Testing
         let at1300 = gain(at: 1300)
         #expect(abs(at1k + 12) < 0.5, "1 kHz: \(at1k) dB")
         #expect(at1300 > -0.5, "1.3 kHz should be untouched: \(at1300) dB")
-        #expect(abs(lm_fs_current_db(fs, 0) + 12) < 0.01)
+        #expect(abs(mb_fs_current_db(fs, 0) + 12) < 0.01)
     }
 
     // MARK: Notch bank logic
@@ -223,19 +223,19 @@ import Testing
 
     // MARK: helpers
 
-    static func fsStage() -> UnsafeMutablePointer<LMFSStage> {
-        let s = UnsafeMutablePointer<LMFSStage>.allocate(capacity: 1)
-        lm_fs_init(s)
-        _ = lm_fs_allocate(s, 2, 2, 4096, rate)
+    static func fsStage() -> UnsafeMutablePointer<MBFSStage> {
+        let s = UnsafeMutablePointer<MBFSStage>.allocate(capacity: 1)
+        mb_fs_init(s)
+        _ = mb_fs_allocate(s, 2, 2, 4096, rate)
         return s
     }
 
-    static func apply(_ cmds: [SlotCommand], to fs: UnsafeMutablePointer<LMFSStage>) {
+    static func apply(_ cmds: [SlotCommand], to fs: UnsafeMutablePointer<MBFSStage>) {
         for c in cmds {
             switch c {
-            case let .assign(slot, f, d, q): lm_fs_assign(fs, Int32(slot), f, d, q)
-            case let .depth(slot, d): lm_fs_set_target(fs, Int32(slot), d)
-            case let .clear(slot): lm_fs_set_target(fs, Int32(slot), 0)
+            case let .assign(slot, f, d, q): mb_fs_assign(fs, Int32(slot), f, d, q)
+            case let .depth(slot, d): mb_fs_set_target(fs, Int32(slot), d)
+            case let .clear(slot): mb_fs_set_target(fs, Int32(slot), 0)
             }
         }
     }

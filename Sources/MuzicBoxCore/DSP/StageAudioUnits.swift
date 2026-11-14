@@ -76,8 +76,8 @@ public class StageUnitBase: AUAudioUnit {
         let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
         let inBus = try AUAudioUnitBus(format: format)
         let outBus = try AUAudioUnitBus(format: format)
-        inBus.maximumChannelCount = AUAudioChannelCount(LM_MAX_CHANNELS)
-        outBus.maximumChannelCount = AUAudioChannelCount(LM_MAX_CHANNELS)
+        inBus.maximumChannelCount = AUAudioChannelCount(MB_MAX_CHANNELS)
+        outBus.maximumChannelCount = AUAudioChannelCount(MB_MAX_CHANNELS)
         inBusArray = AUAudioUnitBusArray(audioUnit: self, busType: .input, busses: [inBus])
         outBusArray = AUAudioUnitBusArray(audioUnit: self, busType: .output, busses: [outBus])
         maximumFramesToRender = 4096
@@ -99,29 +99,29 @@ public class StageUnitBase: AUAudioUnit {
 
 /// Mic channel select → input gain → input meter; also watches the input timeline for dropouts.
 public final class InputStageUnit: StageUnitBase {
-    let kernel: UnsafeMutablePointer<LMInputStage>
+    let kernel: UnsafeMutablePointer<MBInputStage>
 
     public override init(componentDescription: AudioComponentDescription, options: AudioComponentInstantiationOptions = []) throws {
         kernel = .allocate(capacity: 1)
-        lm_input_init(kernel)
+        mb_input_init(kernel)
         try super.init(componentDescription: componentDescription, options: options)
     }
 
     deinit {
-        lm_input_deallocate(kernel)
+        mb_input_deallocate(kernel)
         kernel.deallocate()
     }
 
     public override func allocateRenderResources() throws {
         try super.allocateRenderResources()
         let shape = busShape
-        guard lm_input_allocate(kernel, shape.inChannels, shape.outChannels, maximumFramesToRender, shape.sampleRate) else {
+        guard mb_input_allocate(kernel, shape.inChannels, shape.outChannels, maximumFramesToRender, shape.sampleRate) else {
             throw Self.allocationError()
         }
     }
 
     public override func deallocateRenderResources() {
-        lm_input_deallocate(kernel)
+        mb_input_deallocate(kernel)
         super.deallocateRenderResources()
     }
 
@@ -129,13 +129,13 @@ public final class InputStageUnit: StageUnitBase {
         let kernel = self.kernel
         return { _, timestamp, frameCount, _, outputData, _, pullInputBlock in
             guard let pull = pullInputBlock else { return kAudioUnitErr_NoConnection }
-            guard let input = lm_input_prepare(kernel, frameCount) else {
+            guard let input = mb_input_prepare(kernel, frameCount) else {
                 return kAudioUnitErr_TooManyFramesToProcess
             }
             var flags = AudioUnitRenderActionFlags()
             let status = pull(&flags, timestamp, frameCount, 0, input)
             if status != noErr { return status }
-            lm_input_process(kernel, input, outputData, frameCount, timestamp)
+            mb_input_process(kernel, input, outputData, frameCount, timestamp)
             return noErr
         }
     }
@@ -143,44 +143,44 @@ public final class InputStageUnit: StageUnitBase {
 
 /// Master volume → mute ramp → safety clamp → output meter; measures chain CPU load.
 public final class OutputStageUnit: StageUnitBase {
-    let kernel: UnsafeMutablePointer<LMOutputStage>
+    let kernel: UnsafeMutablePointer<MBOutputStage>
 
     public override init(componentDescription: AudioComponentDescription, options: AudioComponentInstantiationOptions = []) throws {
         kernel = .allocate(capacity: 1)
-        lm_output_init(kernel)
+        mb_output_init(kernel)
         try super.init(componentDescription: componentDescription, options: options)
     }
 
     deinit {
-        lm_output_deallocate(kernel)
+        mb_output_deallocate(kernel)
         kernel.deallocate()
     }
 
     public override func allocateRenderResources() throws {
         try super.allocateRenderResources()
         let shape = busShape
-        guard lm_output_allocate(kernel, shape.inChannels, shape.outChannels, maximumFramesToRender, shape.sampleRate) else {
+        guard mb_output_allocate(kernel, shape.inChannels, shape.outChannels, maximumFramesToRender, shape.sampleRate) else {
             throw Self.allocationError()
         }
     }
 
     public override func deallocateRenderResources() {
-        lm_output_deallocate(kernel)
+        mb_output_deallocate(kernel)
         super.deallocateRenderResources()
     }
 
     public override var internalRenderBlock: AUInternalRenderBlock {
         let kernel = self.kernel
         return { _, timestamp, frameCount, _, outputData, _, pullInputBlock in
-            let start = lm_now()
+            let start = mb_now()
             guard let pull = pullInputBlock else { return kAudioUnitErr_NoConnection }
-            guard let input = lm_output_prepare(kernel, frameCount) else {
+            guard let input = mb_output_prepare(kernel, frameCount) else {
                 return kAudioUnitErr_TooManyFramesToProcess
             }
             var flags = AudioUnitRenderActionFlags()
             let status = pull(&flags, timestamp, frameCount, 0, input)
             if status != noErr { return status }
-            lm_output_process(kernel, input, outputData, frameCount, start)
+            mb_output_process(kernel, input, outputData, frameCount, start)
             return noErr
         }
     }
@@ -188,29 +188,29 @@ public final class OutputStageUnit: StageUnitBase {
 
 /// High-pass filter (24 dB/oct) → noise gate.
 public final class CleanStageUnit: StageUnitBase {
-    let kernel: UnsafeMutablePointer<LMCleanStage>
+    let kernel: UnsafeMutablePointer<MBCleanStage>
 
     public override init(componentDescription: AudioComponentDescription, options: AudioComponentInstantiationOptions = []) throws {
         kernel = .allocate(capacity: 1)
-        lm_clean_init(kernel)
+        mb_clean_init(kernel)
         try super.init(componentDescription: componentDescription, options: options)
     }
 
     deinit {
-        lm_clean_deallocate(kernel)
+        mb_clean_deallocate(kernel)
         kernel.deallocate()
     }
 
     public override func allocateRenderResources() throws {
         try super.allocateRenderResources()
         let shape = busShape
-        guard lm_clean_allocate(kernel, shape.inChannels, shape.outChannels, maximumFramesToRender, shape.sampleRate) else {
+        guard mb_clean_allocate(kernel, shape.inChannels, shape.outChannels, maximumFramesToRender, shape.sampleRate) else {
             throw Self.allocationError()
         }
     }
 
     public override func deallocateRenderResources() {
-        lm_clean_deallocate(kernel)
+        mb_clean_deallocate(kernel)
         super.deallocateRenderResources()
     }
 
@@ -218,11 +218,11 @@ public final class CleanStageUnit: StageUnitBase {
         let kernel = self.kernel
         return { _, timestamp, frameCount, _, outputData, _, pullInputBlock in
             guard let pull = pullInputBlock else { return kAudioUnitErr_NoConnection }
-            guard let input = lm_clean_prepare(kernel, frameCount) else { return kAudioUnitErr_TooManyFramesToProcess }
+            guard let input = mb_clean_prepare(kernel, frameCount) else { return kAudioUnitErr_TooManyFramesToProcess }
             var flags = AudioUnitRenderActionFlags()
             let status = pull(&flags, timestamp, frameCount, 0, input)
             if status != noErr { return status }
-            lm_clean_process(kernel, input, outputData, frameCount)
+            mb_clean_process(kernel, input, outputData, frameCount)
             return noErr
         }
     }
@@ -230,29 +230,29 @@ public final class CleanStageUnit: StageUnitBase {
 
 /// Zero-latency feed-forward compressor (no look-ahead).
 public final class CompStageUnit: StageUnitBase {
-    let kernel: UnsafeMutablePointer<LMCompStage>
+    let kernel: UnsafeMutablePointer<MBCompStage>
 
     public override init(componentDescription: AudioComponentDescription, options: AudioComponentInstantiationOptions = []) throws {
         kernel = .allocate(capacity: 1)
-        lm_comp_init(kernel)
+        mb_comp_init(kernel)
         try super.init(componentDescription: componentDescription, options: options)
     }
 
     deinit {
-        lm_comp_deallocate(kernel)
+        mb_comp_deallocate(kernel)
         kernel.deallocate()
     }
 
     public override func allocateRenderResources() throws {
         try super.allocateRenderResources()
         let shape = busShape
-        guard lm_comp_allocate(kernel, shape.inChannels, shape.outChannels, maximumFramesToRender, shape.sampleRate) else {
+        guard mb_comp_allocate(kernel, shape.inChannels, shape.outChannels, maximumFramesToRender, shape.sampleRate) else {
             throw Self.allocationError()
         }
     }
 
     public override func deallocateRenderResources() {
-        lm_comp_deallocate(kernel)
+        mb_comp_deallocate(kernel)
         super.deallocateRenderResources()
     }
 
@@ -260,11 +260,11 @@ public final class CompStageUnit: StageUnitBase {
         let kernel = self.kernel
         return { _, timestamp, frameCount, _, outputData, _, pullInputBlock in
             guard let pull = pullInputBlock else { return kAudioUnitErr_NoConnection }
-            guard let input = lm_comp_prepare(kernel, frameCount) else { return kAudioUnitErr_TooManyFramesToProcess }
+            guard let input = mb_comp_prepare(kernel, frameCount) else { return kAudioUnitErr_TooManyFramesToProcess }
             var flags = AudioUnitRenderActionFlags()
             let status = pull(&flags, timestamp, frameCount, 0, input)
             if status != noErr { return status }
-            lm_comp_process(kernel, input, outputData, frameCount)
+            mb_comp_process(kernel, input, outputData, frameCount)
             return noErr
         }
     }
@@ -272,29 +272,29 @@ public final class CompStageUnit: StageUnitBase {
 
 /// 12 notch filters driven by the feedback detector; also feeds the detector's analysis ring.
 public final class FeedbackStageUnit: StageUnitBase {
-    let kernel: UnsafeMutablePointer<LMFSStage>
+    let kernel: UnsafeMutablePointer<MBFSStage>
 
     public override init(componentDescription: AudioComponentDescription, options: AudioComponentInstantiationOptions = []) throws {
         kernel = .allocate(capacity: 1)
-        lm_fs_init(kernel)
+        mb_fs_init(kernel)
         try super.init(componentDescription: componentDescription, options: options)
     }
 
     deinit {
-        lm_fs_deallocate(kernel)
+        mb_fs_deallocate(kernel)
         kernel.deallocate()
     }
 
     public override func allocateRenderResources() throws {
         try super.allocateRenderResources()
         let shape = busShape
-        guard lm_fs_allocate(kernel, shape.inChannels, shape.outChannels, maximumFramesToRender, shape.sampleRate) else {
+        guard mb_fs_allocate(kernel, shape.inChannels, shape.outChannels, maximumFramesToRender, shape.sampleRate) else {
             throw Self.allocationError()
         }
     }
 
     public override func deallocateRenderResources() {
-        lm_fs_deallocate(kernel)
+        mb_fs_deallocate(kernel)
         super.deallocateRenderResources()
     }
 
@@ -302,11 +302,11 @@ public final class FeedbackStageUnit: StageUnitBase {
         let kernel = self.kernel
         return { _, timestamp, frameCount, _, outputData, _, pullInputBlock in
             guard let pull = pullInputBlock else { return kAudioUnitErr_NoConnection }
-            guard let input = lm_fs_prepare(kernel, frameCount) else { return kAudioUnitErr_TooManyFramesToProcess }
+            guard let input = mb_fs_prepare(kernel, frameCount) else { return kAudioUnitErr_TooManyFramesToProcess }
             var flags = AudioUnitRenderActionFlags()
             let status = pull(&flags, timestamp, frameCount, 0, input)
             if status != noErr { return status }
-            lm_fs_process(kernel, input, outputData, frameCount)
+            mb_fs_process(kernel, input, outputData, frameCount)
             return noErr
         }
     }
@@ -314,32 +314,32 @@ public final class FeedbackStageUnit: StageUnitBase {
 
 /// Pitch correction (YIN + pitch-synchronous delay-line shifter).
 public final class TuneStageUnit: StageUnitBase {
-    let kernel: UnsafeMutablePointer<LMTuneStage>
+    let kernel: UnsafeMutablePointer<MBTuneStage>
 
     public override init(componentDescription: AudioComponentDescription, options: AudioComponentInstantiationOptions = []) throws {
         kernel = .allocate(capacity: 1)
-        lm_tune_init(kernel)
+        mb_tune_init(kernel)
         try super.init(componentDescription: componentDescription, options: options)
     }
 
     deinit {
-        lm_tune_deallocate(kernel)
+        mb_tune_deallocate(kernel)
         kernel.deallocate()
     }
 
     /// Average shifter delay while enabled (0 when off): counted in the latency estimate.
-    public override var latency: TimeInterval { TimeInterval(lm_tune_latency(kernel)) }
+    public override var latency: TimeInterval { TimeInterval(mb_tune_latency(kernel)) }
 
     public override func allocateRenderResources() throws {
         try super.allocateRenderResources()
         let shape = busShape
-        guard lm_tune_allocate(kernel, shape.inChannels, shape.outChannels, maximumFramesToRender, shape.sampleRate) else {
+        guard mb_tune_allocate(kernel, shape.inChannels, shape.outChannels, maximumFramesToRender, shape.sampleRate) else {
             throw Self.allocationError()
         }
     }
 
     public override func deallocateRenderResources() {
-        lm_tune_deallocate(kernel)
+        mb_tune_deallocate(kernel)
         super.deallocateRenderResources()
     }
 
@@ -347,11 +347,11 @@ public final class TuneStageUnit: StageUnitBase {
         let kernel = self.kernel
         return { _, timestamp, frameCount, _, outputData, _, pullInputBlock in
             guard let pull = pullInputBlock else { return kAudioUnitErr_NoConnection }
-            guard let input = lm_tune_prepare(kernel, frameCount) else { return kAudioUnitErr_TooManyFramesToProcess }
+            guard let input = mb_tune_prepare(kernel, frameCount) else { return kAudioUnitErr_TooManyFramesToProcess }
             var flags = AudioUnitRenderActionFlags()
             let status = pull(&flags, timestamp, frameCount, 0, input)
             if status != noErr { return status }
-            lm_tune_process(kernel, input, outputData, frameCount)
+            mb_tune_process(kernel, input, outputData, frameCount)
             return noErr
         }
     }
@@ -360,13 +360,13 @@ public final class TuneStageUnit: StageUnitBase {
 /// CH 2 source: other apps' audio (process tap) read straight from the hardware capture of the same
 /// IO cycle → trim → fader/mute → meter. A generator (no engine input).
 public final class AppSourceUnit: AUAudioUnit {
-    let kernel: UnsafeMutablePointer<LMAppStage>
+    let kernel: UnsafeMutablePointer<MBAppStage>
     private var outBusArray: AUAudioUnitBusArray!
     private var inBusArray: AUAudioUnitBusArray!
 
     public override init(componentDescription: AudioComponentDescription, options: AudioComponentInstantiationOptions = []) throws {
         kernel = .allocate(capacity: 1)
-        lm_app_init(kernel)
+        mb_app_init(kernel)
         try super.init(componentDescription: componentDescription, options: options)
         let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
         let outBus = try AUAudioUnitBus(format: format)
@@ -377,7 +377,7 @@ public final class AppSourceUnit: AUAudioUnit {
     }
 
     deinit {
-        lm_app_deallocate(kernel)
+        mb_app_deallocate(kernel)
         kernel.deallocate()
     }
 
@@ -387,20 +387,20 @@ public final class AppSourceUnit: AUAudioUnit {
     public override func allocateRenderResources() throws {
         try super.allocateRenderResources()
         let f = outputBusses[0].format
-        guard lm_app_allocate(kernel, f.channelCount, maximumFramesToRender, f.sampleRate) else {
+        guard mb_app_allocate(kernel, f.channelCount, maximumFramesToRender, f.sampleRate) else {
             throw StageUnitBase.allocationError()
         }
     }
 
     public override func deallocateRenderResources() {
-        lm_app_deallocate(kernel)
+        mb_app_deallocate(kernel)
         super.deallocateRenderResources()
     }
 
     public override var internalRenderBlock: AUInternalRenderBlock {
         let kernel = self.kernel
         return { _, _, frameCount, _, outputData, _, _ in
-            lm_app_process(kernel, outputData, frameCount)
+            mb_app_process(kernel, outputData, frameCount)
             return noErr
         }
     }
@@ -408,29 +408,29 @@ public final class AppSourceUnit: AUAudioUnit {
 
 /// Smoothed level + mute + meter (no clamp). Used as the FX bus return.
 public final class GainStageUnit: StageUnitBase {
-    let kernel: UnsafeMutablePointer<LMGainStage>
+    let kernel: UnsafeMutablePointer<MBGainStage>
 
     public override init(componentDescription: AudioComponentDescription, options: AudioComponentInstantiationOptions = []) throws {
         kernel = .allocate(capacity: 1)
-        lm_gain_init(kernel)
+        mb_gain_init(kernel)
         try super.init(componentDescription: componentDescription, options: options)
     }
 
     deinit {
-        lm_gain_deallocate(kernel)
+        mb_gain_deallocate(kernel)
         kernel.deallocate()
     }
 
     public override func allocateRenderResources() throws {
         try super.allocateRenderResources()
         let shape = busShape
-        guard lm_gain_allocate(kernel, shape.inChannels, shape.outChannels, maximumFramesToRender, shape.sampleRate) else {
+        guard mb_gain_allocate(kernel, shape.inChannels, shape.outChannels, maximumFramesToRender, shape.sampleRate) else {
             throw Self.allocationError()
         }
     }
 
     public override func deallocateRenderResources() {
-        lm_gain_deallocate(kernel)
+        mb_gain_deallocate(kernel)
         super.deallocateRenderResources()
     }
 
@@ -438,11 +438,11 @@ public final class GainStageUnit: StageUnitBase {
         let kernel = self.kernel
         return { _, timestamp, frameCount, _, outputData, _, pullInputBlock in
             guard let pull = pullInputBlock else { return kAudioUnitErr_NoConnection }
-            guard let input = lm_gain_prepare(kernel, frameCount) else { return kAudioUnitErr_TooManyFramesToProcess }
+            guard let input = mb_gain_prepare(kernel, frameCount) else { return kAudioUnitErr_TooManyFramesToProcess }
             var flags = AudioUnitRenderActionFlags()
             let status = pull(&flags, timestamp, frameCount, 0, input)
             if status != noErr { return status }
-            lm_gain_process(kernel, input, outputData, frameCount)
+            mb_gain_process(kernel, input, outputData, frameCount)
             return noErr
         }
     }

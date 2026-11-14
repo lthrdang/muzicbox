@@ -50,7 +50,7 @@ public enum Response {
         return Biquad(b0: (1 - c) / 2, b1: 1 - c, b2: (1 - c) / 2, a0: 1 + alpha, a1: -2 * c, a2: 1 - alpha)
     }
 
-    /// Sub output (level, subsonic, LR4 low-pass, 2 EQ bands), as in lm_sub_process.
+    /// Sub output (level, subsonic, LR4 low-pass, 2 EQ bands), as in mb_sub_process.
     public static func subDb(_ s: SubOutSettings, at f: Double, sampleRate sr: Double = 48_000) -> Double {
         guard s.enabled, !s.muted, s.levelDb > -90 else { return -120 }
         var db = Double(s.levelDb)
@@ -122,7 +122,7 @@ public enum Response {
     /// Preamp compressor: threshold, ratio, knee and automatic make-up for an amount (0…100 %).
     public static func preampCurve(amountPercent: Float) -> (thresholdDb: Float, ratio: Float, kneeDb: Float, makeupDb: Float) {
         var t: Float = 0, r: Float = 0, w: Float = 0, m: Float = 0
-        lm_precomp_curve(amountPercent / 100, &t, &r, &w, &m)
+        mb_precomp_curve(amountPercent / 100, &t, &r, &w, &m)
         return (t, r, w, m)
     }
 
@@ -130,7 +130,7 @@ public enum Response {
     public static func preampOutDb(_ p: ChainSettings.PreampComp, inputDb: Float) -> Float {
         guard p.enabled else { return inputDb }
         let c = preampCurve(amountPercent: p.amountPercent)
-        return inputDb + lm_comp_gain_db(inputDb, c.thresholdDb, c.ratio, c.kneeDb) + c.makeupDb + p.outputDb
+        return inputDb + mb_comp_gain_db(inputDb, c.thresholdDb, c.ratio, c.kneeDb) + c.makeupDb + p.outputDb
     }
 
     /// Static compressor curve: output level for an input level (MuzicBox compressor, makeup included).
@@ -142,6 +142,6 @@ public enum Response {
             let squashed = c.headroomDb * (1 - exp(-over / max(0.1, c.headroomDb)))
             return (inputDb > c.thresholdDb ? c.thresholdDb + squashed : inputDb) + c.makeupGainDb
         }
-        return inputDb + lm_comp_gain_db(inputDb, c.thresholdDb, c.ratio, c.kneeDb) + c.makeupGainDb
+        return inputDb + mb_comp_gain_db(inputDb, c.thresholdDb, c.ratio, c.kneeDb) + c.makeupGainDb
     }
 }

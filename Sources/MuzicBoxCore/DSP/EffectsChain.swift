@@ -119,14 +119,14 @@ final class BusEffects {
 // MARK: - Strip kernels (C mixer)
 
 extension PEQ.BandType {
-    /// LMPEQType value of the C mixer's PEQ.
+    /// MBPEQType value of the C mixer's PEQ.
     var lmType: Int32 {
         switch self {
-        case .lowShelf: return Int32(LMPEQLowShelf.rawValue)
-        case .peak: return Int32(LMPEQPeak.rawValue)
-        case .highShelf: return Int32(LMPEQHighShelf.rawValue)
-        case .highPass: return Int32(LMPEQHighPass.rawValue)
-        case .lowPass: return Int32(LMPEQLowPass.rawValue)
+        case .lowShelf: return Int32(MBPEQLowShelf.rawValue)
+        case .peak: return Int32(MBPEQPeak.rawValue)
+        case .highShelf: return Int32(MBPEQHighShelf.rawValue)
+        case .highPass: return Int32(MBPEQHighPass.rawValue)
+        case .lowPass: return Int32(MBPEQLowPass.rawValue)
         }
     }
 }
@@ -135,61 +135,61 @@ extension PEQ.BandType {
 /// is cheap — but only the parts that changed are pushed (`old` = what the strip already has).
 /// `fsAllowed` / `tuneAllowed`: the channel is among the first two using that option.
 enum StripPush {
-    static func push(_ s: UnsafeMutablePointer<LMStrip>, _ ch: ChannelSettings, old: ChannelSettings?,
+    static func push(_ s: UnsafeMutablePointer<MBStrip>, _ ch: ChannelSettings, old: ChannelSettings?,
                      fsAllowed: Bool, tuneAllowed: Bool, oldFSAllowed: Bool?, oldTuneAllowed: Bool?) {
         func changed<T: Equatable>(_ k: KeyPath<ChannelSettings, T>) -> Bool { old.map { $0[keyPath: k] != ch[keyPath: k] } ?? true }
-        if changed(\.inputGainDb) { lm_strip_set_trim(s, ch.inputGainDb) }
-        if changed(\.invert) { lm_strip_set_invert(s, ch.invert) }
-        if changed(\.highPass) { lm_strip_set_hpf(s, ch.highPass.enabled, ch.highPass.frequency) }
-        if changed(\.gate) { lm_strip_set_gate(s, ch.gate.enabled, ch.gate.thresholdDb, ch.gate.rangeDb, ch.gate.releaseMs) }
+        if changed(\.inputGainDb) { mb_strip_set_trim(s, ch.inputGainDb) }
+        if changed(\.invert) { mb_strip_set_invert(s, ch.invert) }
+        if changed(\.highPass) { mb_strip_set_hpf(s, ch.highPass.enabled, ch.highPass.frequency) }
+        if changed(\.gate) { mb_strip_set_gate(s, ch.gate.enabled, ch.gate.thresholdDb, ch.gate.rangeDb, ch.gate.releaseMs) }
         if changed(\.preampComp) {
             let p = ch.preampComp
-            lm_strip_set_precomp(s, p.enabled, p.amountPercent / 100, p.fast, p.outputDb)
+            mb_strip_set_precomp(s, p.enabled, p.amountPercent / 100, p.fast, p.outputDb)
         }
         let fsOn = ch.feedback.enabled && fsAllowed
-        if old == nil || oldFSAllowed != fsAllowed || changed(\.feedback.enabled) { lm_strip_set_fs(s, fsOn) }
+        if old == nil || oldFSAllowed != fsAllowed || changed(\.feedback.enabled) { mb_strip_set_fs(s, fsOn) }
         let tuneOn = ch.autotune.enabled && tuneAllowed
         if old == nil || oldTuneAllowed != tuneAllowed || changed(\.autotune) {
             let t = ch.autotune
-            lm_strip_set_tune(s, tuneOn, Int32(t.key), t.scale.mask, t.retuneMs, t.amountPercent / 100, t.mixPercent / 100, t.hardTune)
+            mb_strip_set_tune(s, tuneOn, Int32(t.key), t.scale.mask, t.retuneMs, t.amountPercent / 100, t.mixPercent / 100, t.hardTune)
         }
         if changed(\.eq) {
-            lm_strip_set_peq_enabled(s, ch.eq.enabled)
+            mb_strip_set_peq_enabled(s, ch.eq.enabled)
             for (i, b) in ch.eq.bands.enumerated() {
-                lm_strip_set_peq_band(s, Int32(i), true, b.type.lmType, b.frequency, b.usesGain ? b.gainDb : 0, b.q)
+                mb_strip_set_peq_band(s, Int32(i), true, b.type.lmType, b.frequency, b.usesGain ? b.gainDb : 0, b.q)
             }
         }
         if changed(\.compressor) {
             let c = ch.compressor.normalizedForC()
-            lm_strip_set_comp(s, c.enabled, c.thresholdDb, c.ratio, c.kneeDb, c.attackMs, c.releaseMs, c.makeupGainDb)
+            mb_strip_set_comp(s, c.enabled, c.thresholdDb, c.ratio, c.kneeDb, c.attackMs, c.releaseMs, c.makeupGainDb)
         }
-        if changed(\.balance) { lm_strip_set_balance(s, ch.balance) }
+        if changed(\.balance) { mb_strip_set_balance(s, ch.balance) }
         if changed(\.sends) {
             let x = ch.sends
-            lm_strip_set_main(s, x.main)
-            lm_strip_set_mon(s, x.monDb, x.monPre)
-            lm_strip_set_sub(s, x.subDb, x.subPre)
-            lm_strip_set_fx(s, x.fxDb, x.fxPre)
+            mb_strip_set_main(s, x.main)
+            mb_strip_set_mon(s, x.monDb, x.monPre)
+            mb_strip_set_sub(s, x.subDb, x.subPre)
+            mb_strip_set_fx(s, x.fxDb, x.fxPre)
         }
     }
 
-    static func push(_ s: UnsafeMutablePointer<LMStrip>, routing r: ChannelRouting) {
-        lm_strip_set_fader(s, r.faderDb, r.muted)
-        lm_strip_set_solo(s, r.solo)
+    static func push(_ s: UnsafeMutablePointer<MBStrip>, routing r: ChannelRouting) {
+        mb_strip_set_fader(s, r.faderDb, r.muted)
+        mb_strip_set_solo(s, r.solo)
     }
 
-    static func readout(_ s: UnsafeMutablePointer<LMStrip>) -> DynamicsReadout {
+    static func readout(_ s: UnsafeMutablePointer<MBStrip>) -> DynamicsReadout {
         var r = DynamicsReadout()
-        let clean = lm_strip_clean(s)!
-        let tune = lm_strip_tune(s)!
-        r.gateOpen = lm_strip_gate_open(s)
-        let g = lm_clean_gate_gain(clean)
+        let clean = mb_strip_clean(s)!
+        let tune = mb_strip_tune(s)!
+        r.gateOpen = mb_strip_gate_open(s)
+        let g = mb_clean_gate_gain(clean)
         r.gateGainDb = g > 0 ? 20 * log10f(g) : -90
-        r.preampReductionDb = lm_strip_precomp_reduction_db(s)
-        r.compressorReductionDb = lm_strip_comp_reduction_db(s)
-        r.tuneHz = lm_tune_detected_hz(tune)
-        r.tuneTargetMidi = lm_tune_target_midi(tune)
-        r.tuneCents = lm_tune_correction_cents(tune)
+        r.preampReductionDb = mb_strip_precomp_reduction_db(s)
+        r.compressorReductionDb = mb_strip_comp_reduction_db(s)
+        r.tuneHz = mb_tune_detected_hz(tune)
+        r.tuneTargetMidi = mb_tune_target_midi(tune)
+        r.tuneCents = mb_tune_correction_cents(tune)
         return r
     }
 }

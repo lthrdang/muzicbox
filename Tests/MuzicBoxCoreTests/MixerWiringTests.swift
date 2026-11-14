@@ -221,8 +221,8 @@ import Testing
             m.channels[i].autotune.enabled = true
         }
         e.mixer = m
-        func fs(_ i: Int) -> Bool { lm_load_i32(&lm_strip_fs(e.strip(i))!.pointee.enabled) != 0 }
-        func tune(_ i: Int) -> Bool { lm_load_i32(&lm_strip_tune(e.strip(i))!.pointee.enabled) != 0 }
+        func fs(_ i: Int) -> Bool { mb_load_i32(&mb_strip_fs(e.strip(i))!.pointee.enabled) != 0 }
+        func tune(_ i: Int) -> Bool { mb_load_i32(&mb_strip_tune(e.strip(i))!.pointee.enabled) != 0 }
         #expect(fs(0) && fs(1) && !fs(2) && !fs(3))
         #expect(tune(0) && tune(1) && !tune(2) && !tune(3))
         // Freeing a slot hands it to the next channel in order.
@@ -346,50 +346,50 @@ import Testing
 @Suite struct MixerIOTests {
     @Test func unityStripReachesMainMonitorAndSub() throws {
         let frames: UInt32 = 256
-        let io = UnsafeMutablePointer<LMIO>.allocate(capacity: 1)
-        lm_io_init(io)
-        let mixer = UnsafeMutablePointer<LMMixer>.allocate(capacity: 1)
-        lm_mixer_init(mixer)
-        let monitor = UnsafeMutablePointer<LMMonitorStage>.allocate(capacity: 1)
-        lm_monitor_init(monitor)
-        let sub = UnsafeMutablePointer<LMSubStage>.allocate(capacity: 1)
-        lm_sub_init(sub)
+        let io = UnsafeMutablePointer<MBIO>.allocate(capacity: 1)
+        mb_io_init(io)
+        let mixer = UnsafeMutablePointer<MBMixer>.allocate(capacity: 1)
+        mb_mixer_init(mixer)
+        let monitor = UnsafeMutablePointer<MBMonitorStage>.allocate(capacity: 1)
+        mb_monitor_init(monitor)
+        let sub = UnsafeMutablePointer<MBSubStage>.allocate(capacity: 1)
+        mb_sub_init(sub)
         defer {
-            lm_io_unbind_engine(io)
-            lm_io_deallocate(io)
+            mb_io_unbind_engine(io)
+            mb_io_deallocate(io)
             io.deallocate()
-            lm_mixer_deallocate(mixer)
+            mb_mixer_deallocate(mixer)
             mixer.deallocate()
             monitor.deallocate()
             sub.deallocate()
         }
         // Strip 3 = capture 2–3 (stereo), neutral, MON 0 dB pre, SUB 0 dB.
-        let s = lm_mixer_strip(mixer, 2)!
-        lm_strip_set_mon(s, 0, true)
-        lm_strip_set_sub(s, 0, false)
-        #expect(lm_mixer_set_source(mixer, 2, 2, 2))
-        #expect(lm_mixer_allocate(mixer, 4096, 48_000))
-        lm_sub_set(sub, true, 90, true, false, 30, false, 0, 0, false)
-        lm_sub_set_aux(sub, true)
-        lm_sub_reset(sub, 48_000)
-        lm_monitor_reset(monitor, 48_000)
+        let s = mb_mixer_strip(mixer, 2)!
+        mb_strip_set_mon(s, 0, true)
+        mb_strip_set_sub(s, 0, false)
+        #expect(mb_mixer_set_source(mixer, 2, 2, 2))
+        #expect(mb_mixer_allocate(mixer, 4096, 48_000))
+        mb_sub_set(sub, true, 90, true, false, 30, false, 0, 0, false)
+        mb_sub_set_aux(sub, true)
+        mb_sub_reset(sub, 48_000)
+        mb_monitor_reset(monitor, 48_000)
 
-        #expect(lm_io_allocate(io, 4, false, 0, 1, 0, 0, 4096, 48_000))
-        #expect(lm_io_set_mixer(io, mixer))
-        lm_io_set_monitor(io, monitor, 2, 2)
-        lm_io_set_sub(io, sub, 4, 1)
+        #expect(mb_io_allocate(io, 4, false, 0, 1, 0, 0, 4096, 48_000))
+        #expect(mb_io_set_mixer(io, mixer))
+        mb_io_set_monitor(io, monitor, 2, 2)
+        mb_io_set_sub(io, sub, 4, 1)
         var cap = [Float](repeating: 0, count: 4 * Int(frames))
         for i in 0..<Int(frames) {
             cap[2 * Int(frames) + i] = 0.25    // capture ch 3 (L)
             cap[3 * Int(frames) + i] = -0.125  // capture ch 4 (R)
             cap[i] = 0.9                       // ch 1: not routed, must not appear
         }
-        #expect(lm_io_test_inject_capture(io, cap, 4, frames))
+        #expect(mb_io_test_inject_capture(io, cap, 4, frames))
 
         let stereo = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
         let engine = AVAudioEngine()
         try engine.enableManualRenderingMode(.realtime, format: stereo, maximumFrameCount: 4096)
-        #expect(lm_io_bind_engine(io, engine, stereo))
+        #expect(mb_io_bind_engine(io, engine, stereo))
         engine.connect(engine.inputNode, to: engine.mainMixerNode, format: stereo)
         engine.prepare()
         try engine.start()
@@ -405,9 +405,9 @@ import Testing
         ts.mFlags = .sampleTimeValid
         for cycle in 0..<40 {
             ts.mSampleTime = Double(cycle) * Double(frames)
-            _ = lm_io_render(io, &flags, &ts, 0, frames, out.mutableAudioBufferList)
+            _ = mb_io_render(io, &flags, &ts, 0, frames, out.mutableAudioBufferList)
         }
-        #expect(lm_io_input_errors(io) == 0 && lm_io_render_errors(io) == 0)
+        #expect(mb_io_input_errors(io) == 0 && mb_io_render_errors(io) == 0)
         let o = out.floatChannelData!
         let last = Int(frames) - 1
         #expect(abs(o[0][last] - 0.25) < 1e-4 && abs(o[1][last] + 0.125) < 1e-4, "MAIN = unity stereo strip: \(o[0][last]) \(o[1][last])")
@@ -415,15 +415,15 @@ import Testing
         // Aux sub: (L+R)/2 = 0.0625 DC; the 90 Hz crossover low-pass passes DC at unity.
         #expect(abs(o[4][last] - 0.0625) < 2e-3, "sub = SUB bus through the sub stage: \(o[4][last])")
         // MAIN view = the mixer's MAIN bus.
-        let main = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: lm_io_main_view(io)!))
+        let main = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: mb_io_main_view(io)!))
         #expect(main.count == 2 && abs(main[0].mData!.assumingMemoryBound(to: Float.self)[last] - 0.25) < 1e-6)
-        #expect(abs(lm_strip_in_peak(s) - 0.25) < 1e-3)
+        #expect(abs(mb_strip_in_peak(s) - 0.25) < 1e-3)
 
         // Panic: the monitor fades out (MAIN mute is the output stage's job, not in this graph).
-        lm_monitor_set_panic(monitor, true)
+        mb_monitor_set_panic(monitor, true)
         for cycle in 40..<44 {
             ts.mSampleTime = Double(cycle) * Double(frames)
-            _ = lm_io_render(io, &flags, &ts, 0, frames, out.mutableAudioBufferList)
+            _ = mb_io_render(io, &flags, &ts, 0, frames, out.mutableAudioBufferList)
         }
         #expect(o[2][last] == 0 && o[3][last] == 0)
     }
@@ -444,17 +444,17 @@ import Testing
         }
 
         // Old chain: standalone kernels, stereo, like EffectsChain + InputStage did.
-        let clean = UnsafeMutablePointer<LMCleanStage>.allocate(capacity: 1)
-        let comp = UnsafeMutablePointer<LMCompStage>.allocate(capacity: 1)
-        defer { lm_clean_deallocate(clean); clean.deallocate(); lm_comp_deallocate(comp); comp.deallocate() }
-        lm_clean_init(clean)
-        lm_comp_init(comp)
-        lm_clean_set_hpf(clean, ch.highPass.enabled, ch.highPass.frequency)
-        lm_clean_set_gate(clean, ch.gate.enabled, ch.gate.thresholdDb, ch.gate.rangeDb, ch.gate.releaseMs)
-        lm_clean_set_precomp(clean, true, ch.preampComp.amountPercent / 100, ch.preampComp.fast, ch.preampComp.outputDb)
+        let clean = UnsafeMutablePointer<MBCleanStage>.allocate(capacity: 1)
+        let comp = UnsafeMutablePointer<MBCompStage>.allocate(capacity: 1)
+        defer { mb_clean_deallocate(clean); clean.deallocate(); mb_comp_deallocate(comp); comp.deallocate() }
+        mb_clean_init(clean)
+        mb_comp_init(comp)
+        mb_clean_set_hpf(clean, ch.highPass.enabled, ch.highPass.frequency)
+        mb_clean_set_gate(clean, ch.gate.enabled, ch.gate.thresholdDb, ch.gate.rangeDb, ch.gate.releaseMs)
+        mb_clean_set_precomp(clean, true, ch.preampComp.amountPercent / 100, ch.preampComp.fast, ch.preampComp.outputDb)
         let c = ch.compressor
-        lm_comp_set(comp, c.enabled, c.thresholdDb, c.ratio, c.kneeDb, c.attackMs, c.releaseMs, c.makeupGainDb)
-        #expect(lm_clean_allocate(clean, 2, 2, 4096, 48_000) && lm_comp_allocate(comp, 2, 2, 4096, 48_000))
+        mb_comp_set(comp, c.enabled, c.thresholdDb, c.ratio, c.kneeDb, c.attackMs, c.releaseMs, c.makeupGainDb)
+        #expect(mb_clean_allocate(clean, 2, 2, 4096, 48_000) && mb_comp_allocate(comp, 2, 2, 4096, 48_000))
         let f = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
         let buf = AVAudioPCMBuffer(pcmFormat: f, frameCapacity: AVAudioFrameCount(n))!
         buf.frameLength = AVAudioFrameCount(n)
@@ -462,8 +462,8 @@ import Testing
         let gain = powf(10, 6 / 20)
         for b in 0..<blocks {
             for i in 0..<n { let x = signal(b, i) * gain; buf.floatChannelData![0][i] = x; buf.floatChannelData![1][i] = x }
-            lm_clean_process(clean, buf.audioBufferList, buf.mutableAudioBufferList, UInt32(n))
-            lm_comp_process(comp, buf.audioBufferList, buf.mutableAudioBufferList, UInt32(n))
+            mb_clean_process(clean, buf.audioBufferList, buf.mutableAudioBufferList, UInt32(n))
+            mb_comp_process(comp, buf.audioBufferList, buf.mutableAudioBufferList, UInt32(n))
             old += Array(UnsafeBufferPointer(start: buf.floatChannelData![0], count: n))
         }
 
@@ -471,7 +471,7 @@ import Testing
         for (channels, expectedGain) in [(UInt32(2), Float(1)), (UInt32(1), Float(sqrtf(0.5)))] {
             let t = TestMixer(frames: UInt32(n)) { tm in
                 StripPush.push(tm.strip(0), ch, old: nil, fsAllowed: true, tuneAllowed: true, oldFSAllowed: nil, oldTuneAllowed: nil)
-                _ = lm_mixer_set_source(tm.m, 0, 0, channels)
+                _ = mb_mixer_set_source(tm.m, 0, 0, channels)
             }
             let cap = TestCapture(channels: 2, frames: n)
             var new: [Float] = []
@@ -479,7 +479,7 @@ import Testing
                 cap.fill(0) { signal(b, $0) }
                 cap.fill(1) { signal(b, $0) }
                 t.process(cap)
-                new += t.bus(LMBusMain, 0)
+                new += t.bus(MBBusMain, 0)
             }
             let maxErr = zip(old, new).map { abs($0 * expectedGain - $1) }.max() ?? 1
             #expect(maxErr < 1e-5, "\(channels) ch strip vs old chain: max error \(maxErr)")

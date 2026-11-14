@@ -13,10 +13,10 @@ import Testing
     static func run(hard: Bool, retuneMs: Float = 40, mask: Int32 = 0xFFF, amount: Float = 1, mix: Float = 1,
                     midi: Double = 57, offsetCents: Double = -30, vibratoCents: Double = 15) -> (input: [Double], output: [Double]) {
         let t = TestMixer(frames: 128) { t in
-            _ = lm_mixer_set_source(t.m, 0, 0, 1)
-            lm_strip_set_fader(t.strip(0), 0, false)
-            lm_strip_set_main(t.strip(0), true)
-            lm_strip_set_tune(t.strip(0), true, 0, mask, retuneMs, amount, mix, hard)
+            _ = mb_mixer_set_source(t.m, 0, 0, 1)
+            mb_strip_set_fader(t.strip(0), 0, false)
+            mb_strip_set_main(t.strip(0), true)
+            mb_strip_set_tune(t.strip(0), true, 0, mask, retuneMs, amount, mix, hard)
         }
         let cap = TestCapture(channels: 1, frames: 128)
         var phase = 0.0, time = 0.0
@@ -34,7 +34,7 @@ import Testing
             t.process(cap)
             inp += UnsafeBufferPointer(start: cap.data[0], count: 128)
             // Mono strip on MAIN is panned centre (−3 dB); pitch doesn't care.
-            out += t.bus(LMBusMain, 0)
+            out += t.bus(MBBusMain, 0)
         }
         return (track(Array(inp.suffix(96_000))), track(Array(out.suffix(96_000))))
     }
@@ -42,12 +42,12 @@ import Testing
     /// Pitch every 10 ms, measured at 24 kHz (pairs averaged) so 70–1000 Hz fits YIN's lag range.
     static func track(_ full: [Float]) -> [Double] {
         let x = stride(from: 0, to: full.count - 1, by: 2).map { 0.5 * (full[$0] + full[$0 + 1]) }
-        var d = [Float](repeating: 0, count: Int(LM_TUNE_TAU_MAX) + 2)
-        let need = Int(LM_TUNE_WIN) + Int(LM_TUNE_TAU_MAX) + 1
+        var d = [Float](repeating: 0, count: Int(MB_TUNE_TAU_MAX) + 2)
+        let need = Int(MB_TUNE_WIN) + Int(MB_TUNE_TAU_MAX) + 1
         var res: [Double] = []
         var i = 0
         while i + need <= x.count {
-            let hz = x.withUnsafeBufferPointer { lm_yin($0.baseAddress! + i, sr / 2, 70, 1000, &d) }
+            let hz = x.withUnsafeBufferPointer { mb_yin($0.baseAddress! + i, sr / 2, 70, 1000, &d) }
             if hz > 0 {
                 let m = 69 + 12 * log2(Double(hz) / 440)
                 res.append((m - m.rounded()) * 100)
@@ -94,11 +94,11 @@ import Testing
 /// as everything above 2.5 kHz on a 5-harmonic tone ≤ 1.1 kHz, plus correction jitter between hops.
 @Suite struct TuneArtifactProbe {
     static func probe(hard: Bool, hz: Double, vibratoCents: Double, offsetCents: Double, noise: Float = 0, tone: Double = 0.2) -> (artifactDb: Double, jitterCents: Double, xfadesPerSec: Double, voicedPct: Double, meanAbsCorr: Double) {
-        let s = UnsafeMutablePointer<LMTuneStage>.allocate(capacity: 1)
-        defer { lm_tune_deallocate(s); s.deallocate() }
-        lm_tune_init(s)
-        lm_tune_set(s, true, 0, 0xFFF, 40, 1, 1, hard)
-        _ = lm_tune_allocate(s, 1, 1, 4096, 48_000)
+        let s = UnsafeMutablePointer<MBTuneStage>.allocate(capacity: 1)
+        defer { mb_tune_deallocate(s); s.deallocate() }
+        mb_tune_init(s)
+        mb_tune_set(s, true, 0, 0xFFF, 40, 1, 1, hard)
+        _ = mb_tune_allocate(s, 1, 1, 4096, 48_000)
         let cap = TestCapture(channels: 1, frames: 128)
         let out = TestCapture(channels: 1, frames: 128)
         var phase = 0.0, time = 0.0, seed: UInt64 = 7
@@ -117,7 +117,7 @@ import Testing
                 let n = Float(Int64(bitPattern: seed) >> 11) / Float(1 << 52)
                 return Float(tone * v) + noise * n
             }
-            lm_tune_process(s, cap.list, out.abl.unsafeMutablePointer, 128)
+            mb_tune_process(s, cap.list, out.abl.unsafeMutablePointer, 128)
             if b > blocks / 3 {
                 y += UnsafeBufferPointer(start: out.data[0], count: 128)
                 corrs.append(s.pointee.corr)

@@ -10,29 +10,29 @@
 #include <stdint.h>
 #include <CoreAudio/CoreAudioTypes.h>
 
-#define LM_MAX_CHANNELS 64
-/// Hardware capture (LMIO / mixer sources): every input of the aggregate — an interface with many
+#define MB_MAX_CHANNELS 64
+/// Hardware capture (MBIO / mixer sources): every input of the aggregate — an interface with many
 /// inputs, the other members' inputs and up to 8 stereo taps. Only buffer pointers scale with it.
-#define LM_MAX_CAPTURE_CHANNELS 256
+#define MB_MAX_CAPTURE_CHANNELS 256
 
 // MARK: - Atomics
 
-static inline float lm_load_f(const float *p) { float v; __atomic_load(p, &v, __ATOMIC_RELAXED); return v; }
-static inline void lm_store_f(float *p, float v) { __atomic_store(p, &v, __ATOMIC_RELAXED); }
-static inline int32_t lm_load_i32(const int32_t *p) { return __atomic_load_n(p, __ATOMIC_RELAXED); }
-static inline void lm_store_i32(int32_t *p, int32_t v) { __atomic_store_n(p, v, __ATOMIC_RELAXED); }
-static inline uint64_t lm_load_u64(const uint64_t *p) { return __atomic_load_n(p, __ATOMIC_RELAXED); }
-static inline void lm_add_u64(uint64_t *p, uint64_t v) { __atomic_fetch_add(p, v, __ATOMIC_RELAXED); }
+static inline float mb_load_f(const float *p) { float v; __atomic_load(p, &v, __ATOMIC_RELAXED); return v; }
+static inline void mb_store_f(float *p, float v) { __atomic_store(p, &v, __ATOMIC_RELAXED); }
+static inline int32_t mb_load_i32(const int32_t *p) { return __atomic_load_n(p, __ATOMIC_RELAXED); }
+static inline void mb_store_i32(int32_t *p, int32_t v) { __atomic_store_n(p, v, __ATOMIC_RELAXED); }
+static inline uint64_t mb_load_u64(const uint64_t *p) { return __atomic_load_n(p, __ATOMIC_RELAXED); }
+static inline void mb_add_u64(uint64_t *p, uint64_t v) { __atomic_fetch_add(p, v, __ATOMIC_RELAXED); }
 
 /// Host time in mach ticks (real-time safe).
-uint64_t lm_now(void);
+uint64_t mb_now(void);
 /// Seconds per mach tick.
-double lm_ticks_to_seconds(void);
+double mb_ticks_to_seconds(void);
 
 /// Normalized biquad coefficients (a0 = 1).
 typedef struct {
     float b0, b1, b2, a1, a2;
-} LMBiquadCoefs;
+} MBBiquadCoefs;
 
 // MARK: - Buffers
 
@@ -43,13 +43,13 @@ typedef struct {
     uint32_t channels;         // input channels
     uint32_t storageChannels;
     uint32_t capacity;         // frames
-} LMInBuffer;
+} MBInBuffer;
 
 /// Allocates storage for max(in, out) channels × capacity frames. Not real-time.
-bool lm_inbuffer_alloc(LMInBuffer *b, uint32_t inChannels, uint32_t outChannels, uint32_t capacity);
-void lm_inbuffer_free(LMInBuffer *b);
+bool mb_inbuffer_alloc(MBInBuffer *b, uint32_t inChannels, uint32_t outChannels, uint32_t capacity);
+void mb_inbuffer_free(MBInBuffer *b);
 /// Resets `abl` to point at our storage with `frames` valid frames. NULL if frames > capacity.
-AudioBufferList *lm_inbuffer_prepare(LMInBuffer *b, uint32_t frames);
+AudioBufferList *mb_inbuffer_prepare(MBInBuffer *b, uint32_t frames);
 
 // MARK: - Meter (audio → UI)
 
@@ -58,11 +58,11 @@ typedef struct {
     float rms;         // linear, smoothed
     float meanSquare;  // internal
     uint64_t clips;    // samples at/over full scale
-} LMMeter;
+} MBMeter;
 
 // MARK: - Input stage: channel select → input gain → meter
 
-typedef enum { LMChannelLeft = 0, LMChannelRight = 1, LMChannelMix = 2 } LMChannelMode;
+typedef enum { MBChannelLeft = 0, MBChannelRight = 1, MBChannelMix = 2 } MBChannelMode;
 
 typedef struct {
     // Parameters (UI → audio)
@@ -73,27 +73,27 @@ typedef struct {
     float gain, gainCoef;
     double expectedSampleTime;
     int32_t hasExpected;
-    LMInBuffer in;
+    MBInBuffer in;
     // Stats (audio → UI)
-    LMMeter meter;
+    MBMeter meter;
     uint64_t discontinuities;  // gaps/overlaps in the input timeline = dropped or repeated audio
     uint64_t cycles;
-} LMInputStage;
+} MBInputStage;
 
-void lm_input_init(LMInputStage *s);
-bool lm_input_allocate(LMInputStage *s, uint32_t inChannels, uint32_t outChannels, uint32_t maxFrames, double sampleRate);
-void lm_input_deallocate(LMInputStage *s);
+void mb_input_init(MBInputStage *s);
+bool mb_input_allocate(MBInputStage *s, uint32_t inChannels, uint32_t outChannels, uint32_t maxFrames, double sampleRate);
+void mb_input_deallocate(MBInputStage *s);
 /// Points the stage's pull buffer at its storage for `frames`. NULL if frames exceeds capacity.
-AudioBufferList *lm_input_prepare(LMInputStage *s, uint32_t frames);
-void lm_input_process(LMInputStage *s, const AudioBufferList *in, AudioBufferList *out, uint32_t frames, const AudioTimeStamp *ts);
+AudioBufferList *mb_input_prepare(MBInputStage *s, uint32_t frames);
+void mb_input_process(MBInputStage *s, const AudioBufferList *in, AudioBufferList *out, uint32_t frames, const AudioTimeStamp *ts);
 
-void lm_input_set_gain_db(LMInputStage *s, float db);
-void lm_input_set_channel_mode(LMInputStage *s, int32_t mode);
-float lm_input_peak(const LMInputStage *s);
-float lm_input_rms(const LMInputStage *s);
-uint64_t lm_input_clips(const LMInputStage *s);
-uint64_t lm_input_discontinuities(const LMInputStage *s);
-uint64_t lm_input_cycles(const LMInputStage *s);
+void mb_input_set_gain_db(MBInputStage *s, float db);
+void mb_input_set_channel_mode(MBInputStage *s, int32_t mode);
+float mb_input_peak(const MBInputStage *s);
+float mb_input_rms(const MBInputStage *s);
+uint64_t mb_input_clips(const MBInputStage *s);
+uint64_t mb_input_discontinuities(const MBInputStage *s);
+uint64_t mb_input_cycles(const MBInputStage *s);
 
 // MARK: - Output stage: master volume → mute ramp → safety clamp → meter + CPU load
 
@@ -107,34 +107,34 @@ typedef struct {
     float muteGain, muteStep;
     float startGain, startStep;  // fade-in after every (re)start, so a restart never jumps in at full level
     double secondsPerTick;
-    LMInBuffer in;
+    MBInBuffer in;
     // Stats (audio → UI)
-    LMMeter meter;
+    MBMeter meter;
     float cpuLoad;      // smoothed fraction of the buffer period spent rendering the chain
     float cpuPeak;      // decaying peak of the same
     uint64_t overBudget; // render cycles that took longer than the buffer period
-} LMOutputStage;
+} MBOutputStage;
 
-void lm_output_init(LMOutputStage *s);
-bool lm_output_allocate(LMOutputStage *s, uint32_t inChannels, uint32_t outChannels, uint32_t maxFrames, double sampleRate);
-void lm_output_deallocate(LMOutputStage *s);
-AudioBufferList *lm_output_prepare(LMOutputStage *s, uint32_t frames);
-/// `startTicks` is lm_now() taken before pulling the upstream chain, so the CPU figure covers the whole chain.
-void lm_output_process(LMOutputStage *s, const AudioBufferList *in, AudioBufferList *out, uint32_t frames, uint64_t startTicks);
+void mb_output_init(MBOutputStage *s);
+bool mb_output_allocate(MBOutputStage *s, uint32_t inChannels, uint32_t outChannels, uint32_t maxFrames, double sampleRate);
+void mb_output_deallocate(MBOutputStage *s);
+AudioBufferList *mb_output_prepare(MBOutputStage *s, uint32_t frames);
+/// `startTicks` is mb_now() taken before pulling the upstream chain, so the CPU figure covers the whole chain.
+void mb_output_process(MBOutputStage *s, const AudioBufferList *in, AudioBufferList *out, uint32_t frames, uint64_t startTicks);
 
-void lm_output_set_volume_db(LMOutputStage *s, float db);
-void lm_output_set_muted(LMOutputStage *s, bool muted);
-float lm_output_peak(const LMOutputStage *s);
-float lm_output_rms(const LMOutputStage *s);
-uint64_t lm_output_clips(const LMOutputStage *s);
-float lm_output_cpu_load(const LMOutputStage *s);
-float lm_output_cpu_peak(const LMOutputStage *s);
-uint64_t lm_output_over_budget(const LMOutputStage *s);
+void mb_output_set_volume_db(MBOutputStage *s, float db);
+void mb_output_set_muted(MBOutputStage *s, bool muted);
+float mb_output_peak(const MBOutputStage *s);
+float mb_output_rms(const MBOutputStage *s);
+uint64_t mb_output_clips(const MBOutputStage *s);
+float mb_output_cpu_load(const MBOutputStage *s);
+float mb_output_cpu_peak(const MBOutputStage *s);
+uint64_t mb_output_over_budget(const MBOutputStage *s);
 
 // MARK: - App channel: audio of other apps (Core Audio process tap) → trim → fader/mute → meter
 //
 // A generator: it has no engine input. Each cycle it reads the tap's channels straight from the
-// hardware capture of the same IO cycle (`source`, owned by LMIO), so no extra buffering or latency.
+// hardware capture of the same IO cycle (`source`, owned by MBIO), so no extra buffering or latency.
 
 typedef struct {
     // Parameters (UI → audio)
@@ -145,20 +145,20 @@ typedef struct {
     const AudioBufferList *source;  // set before the engine starts; NULL = silence
     double sampleRate;
     float trim, fader, coef;
-    LMInBuffer out;
+    MBInBuffer out;
     // Meter (audio → UI): post-trim, pre-fader
-    LMMeter meter;
-} LMAppStage;
+    MBMeter meter;
+} MBAppStage;
 
-void lm_app_init(LMAppStage *s);
-bool lm_app_allocate(LMAppStage *s, uint32_t outChannels, uint32_t maxFrames, double sampleRate);
-void lm_app_deallocate(LMAppStage *s);
-void lm_app_set_source(LMAppStage *s, const AudioBufferList *source);
-void lm_app_process(LMAppStage *s, AudioBufferList *out, uint32_t frames);
-void lm_app_set(LMAppStage *s, float trimDb, float faderDb, bool muted);
-float lm_app_peak(const LMAppStage *s);
-float lm_app_rms(const LMAppStage *s);
-uint64_t lm_app_clips(const LMAppStage *s);
+void mb_app_init(MBAppStage *s);
+bool mb_app_allocate(MBAppStage *s, uint32_t outChannels, uint32_t maxFrames, double sampleRate);
+void mb_app_deallocate(MBAppStage *s);
+void mb_app_set_source(MBAppStage *s, const AudioBufferList *source);
+void mb_app_process(MBAppStage *s, AudioBufferList *out, uint32_t frames);
+void mb_app_set(MBAppStage *s, float trimDb, float faderDb, bool muted);
+float mb_app_peak(const MBAppStage *s);
+float mb_app_rms(const MBAppStage *s);
+uint64_t mb_app_clips(const MBAppStage *s);
 
 // MARK: - Sub out: main mix → mono → subsonic HPF → crossover LPF → 2-band EQ → polarity → delay → level
 //
@@ -166,9 +166,9 @@ uint64_t lm_app_clips(const LMAppStage *s);
 // Optionally high-passes the main L/R at the same crossover (Linkwitz-Riley 24 dB/oct: the two
 // halves sum flat and in phase). The struct is permanent (no allocation), parameters are atomics.
 
-#define LM_SUB_DELAY_MAX 4096   // samples (> 20 ms at 96 kHz)
+#define MB_SUB_DELAY_MAX 4096   // samples (> 20 ms at 96 kHz)
 
-typedef struct { float freq, gainDb, q; } LMSubEQBand;
+typedef struct { float freq, gainDb, q; } MBSubEQBand;
 
 typedef struct {
     // Parameters (UI → audio)
@@ -179,41 +179,41 @@ typedef struct {
     float subsonicHz;
     int32_t invert;         // polarity
     float delayMs;          // 0…20
-    LMSubEQBand eq[2];
+    MBSubEQBand eq[2];
     float levelDb;          // ≤ −90 = −∞
     int32_t muted;
     int32_t mainMuted;      // MAIN OUT mute (main L/R only; the sub keeps playing)
-    int32_t auxMode;        // 0 = crossover from main (default), 1 = aux input (lm_sub_process_aux)
+    int32_t auxMode;        // 0 = crossover from main (default), 1 = aux input (mb_sub_process_aux)
     // Audio-thread state
     double sampleRate;
     float cXover, cSubsonic, cEq[2][3], cRate;   // parameter cache for coefficient updates
-    LMBiquadCoefs lp[2], hp[2], ss[2], peq[2];
+    MBBiquadCoefs lp[2], hp[2], ss[2], peq[2];
     float zLp[2][2], zSs[2][2], zEq[2][2];       // [section][z1,z2]
     float zHp[2][2][2];                          // [channel][section][z1,z2]
-    float ring[LM_SUB_DELAY_MAX];
+    float ring[MB_SUB_DELAY_MAX];
     uint32_t ringPos;
     float gain, mainMix;    // smoothed sub gain; 0 = main dry … 1 = main high-passed
     float mainGain;         // smoothed MAIN OUT gain (mute ramp)
     float auxMix;           // smoothed source: 0 = crossover from main … 1 = aux input
     // Meter (audio → UI)
-    LMMeter meter;
-} LMSubStage;
+    MBMeter meter;
+} MBSubStage;
 
-void lm_sub_init(LMSubStage *s);
+void mb_sub_init(MBSubStage *s);
 /// Resets filter/delay state for a new run at `sampleRate`. Not real-time.
-void lm_sub_reset(LMSubStage *s, double sampleRate);
+void mb_sub_reset(MBSubStage *s, double sampleRate);
 /// `main` = 2 channels (modified in place: main high-pass when there is a sub output, MAIN OUT mute);
 /// `subOut` = up to 2 channels (NULL entries skipped), each gets the same mono sub signal.
-void lm_sub_process(LMSubStage *s, float *mainL, float *mainR, float *subA, float *subB, uint32_t frames);
-void lm_sub_set(LMSubStage *s, bool enabled, float crossoverHz, bool mainHighPass, bool subsonicOn, float subsonicHz,
+void mb_sub_process(MBSubStage *s, float *mainL, float *mainR, float *subA, float *subB, uint32_t frames);
+void mb_sub_set(MBSubStage *s, bool enabled, float crossoverHz, bool mainHighPass, bool subsonicOn, float subsonicHz,
                 bool invert, float delayMs, float levelDb, bool muted);
-void lm_sub_set_eq(LMSubStage *s, int32_t band, float freq, float gainDb, float q);
-void lm_sub_set_main_muted(LMSubStage *s, bool muted);
-float lm_sub_peak(const LMSubStage *s);
-float lm_sub_rms(const LMSubStage *s);
-uint64_t lm_sub_clips(const LMSubStage *s);
+void mb_sub_set_eq(MBSubStage *s, int32_t band, float freq, float gainDb, float q);
+void mb_sub_set_main_muted(MBSubStage *s, bool muted);
+float mb_sub_peak(const MBSubStage *s);
+float mb_sub_rms(const MBSubStage *s);
+uint64_t mb_sub_clips(const MBSubStage *s);
 /// RBJ low-pass biquad. Exposed for tests.
-LMBiquadCoefs lm_biquad_lowpass(double sampleRate, double freq, double q);
+MBBiquadCoefs mb_biquad_lowpass(double sampleRate, double freq, double q);
 
 // MARK: - Gain stage: level (dB, smoothed) → mute → meter. The FX bus return of the mixer.
 //
@@ -227,20 +227,20 @@ typedef struct {
     // Audio-thread state
     double sampleRate;
     float gain, coef;
-    LMInBuffer in;
+    MBInBuffer in;
     // Meter (audio → UI): post-gain
-    LMMeter meter;
-} LMGainStage;
+    MBMeter meter;
+} MBGainStage;
 
-void lm_gain_init(LMGainStage *s);
-bool lm_gain_allocate(LMGainStage *s, uint32_t inChannels, uint32_t outChannels, uint32_t maxFrames, double sampleRate);
-void lm_gain_deallocate(LMGainStage *s);
-AudioBufferList *lm_gain_prepare(LMGainStage *s, uint32_t frames);
-void lm_gain_process(LMGainStage *s, const AudioBufferList *in, AudioBufferList *out, uint32_t frames);
-void lm_gain_set(LMGainStage *s, float levelDb, bool muted);
-float lm_gain_peak(const LMGainStage *s);
-float lm_gain_rms(const LMGainStage *s);
-uint64_t lm_gain_clips(const LMGainStage *s);
+void mb_gain_init(MBGainStage *s);
+bool mb_gain_allocate(MBGainStage *s, uint32_t inChannels, uint32_t outChannels, uint32_t maxFrames, double sampleRate);
+void mb_gain_deallocate(MBGainStage *s);
+AudioBufferList *mb_gain_prepare(MBGainStage *s, uint32_t frames);
+void mb_gain_process(MBGainStage *s, const AudioBufferList *in, AudioBufferList *out, uint32_t frames);
+void mb_gain_set(MBGainStage *s, float levelDb, bool muted);
+float mb_gain_peak(const MBGainStage *s);
+float mb_gain_rms(const MBGainStage *s);
+uint64_t mb_gain_clips(const MBGainStage *s);
 
 // MARK: - Clean stage: high-pass (24 dB/oct Butterworth) → noise gate → preamp compressor
 //
@@ -265,8 +265,8 @@ typedef struct {
     uint32_t channels;
     float cachedFreq;
     int32_t hpfWasEnabled;
-    LMBiquadCoefs hpf[2];
-    float z1[2][LM_MAX_CHANNELS], z2[2][LM_MAX_CHANNELS];
+    MBBiquadCoefs hpf[2];
+    float z1[2][MB_MAX_CHANNELS], z2[2][MB_MAX_CHANNELS];
     float env;              // detector envelope (linear)
     float gateGain;         // current gain (linear)
     uint32_t holdLeft;      // frames to keep the gate open after the signal falls
@@ -274,31 +274,31 @@ typedef struct {
     float preEnvDb;         // smoothed gain reduction (≤ 0)
     float preMix;           // 0 = processed, 1 = bypassed (crossfade)
     float preGainDb;        // smoothed make-up + trim
-    LMInBuffer in;
+    MBInBuffer in;
     // Readouts (audio → UI)
     int32_t gateOpen;
     float gateGainOut;
     float preReductionDb;   // most negative GR in the last block
-} LMCleanStage;
+} MBCleanStage;
 
-void lm_clean_init(LMCleanStage *s);
-bool lm_clean_allocate(LMCleanStage *s, uint32_t inChannels, uint32_t outChannels, uint32_t maxFrames, double sampleRate);
-void lm_clean_deallocate(LMCleanStage *s);
-AudioBufferList *lm_clean_prepare(LMCleanStage *s, uint32_t frames);
-void lm_clean_process(LMCleanStage *s, const AudioBufferList *in, AudioBufferList *out, uint32_t frames);
+void mb_clean_init(MBCleanStage *s);
+bool mb_clean_allocate(MBCleanStage *s, uint32_t inChannels, uint32_t outChannels, uint32_t maxFrames, double sampleRate);
+void mb_clean_deallocate(MBCleanStage *s);
+AudioBufferList *mb_clean_prepare(MBCleanStage *s, uint32_t frames);
+void mb_clean_process(MBCleanStage *s, const AudioBufferList *in, AudioBufferList *out, uint32_t frames);
 
-void lm_clean_set_hpf(LMCleanStage *s, bool enabled, float freq);
-void lm_clean_set_gate(LMCleanStage *s, bool enabled, float thresholdDb, float rangeDb, float releaseMs);
-void lm_clean_set_precomp(LMCleanStage *s, bool enabled, float amount, bool fast, float outputDb);
-float lm_clean_precomp_reduction_db(const LMCleanStage *s);
+void mb_clean_set_hpf(MBCleanStage *s, bool enabled, float freq);
+void mb_clean_set_gate(MBCleanStage *s, bool enabled, float thresholdDb, float rangeDb, float releaseMs);
+void mb_clean_set_precomp(MBCleanStage *s, bool enabled, float amount, bool fast, float outputDb);
+float mb_clean_precomp_reduction_db(const MBCleanStage *s);
 /// Static curve of the preamp compressor for `amount`: threshold, ratio, knee, auto make-up (dB).
 /// Shared by the kernel and the UI so both always agree.
-void lm_precomp_curve(float amount, float *thresholdDb, float *ratio, float *kneeDb, float *makeupDb);
-bool lm_clean_gate_open(const LMCleanStage *s);
-float lm_clean_gate_gain(const LMCleanStage *s);
+void mb_precomp_curve(float amount, float *thresholdDb, float *ratio, float *kneeDb, float *makeupDb);
+bool mb_clean_gate_open(const MBCleanStage *s);
+float mb_clean_gate_gain(const MBCleanStage *s);
 
 /// RBJ high-pass biquad (normalized). Exposed for tests.
-LMBiquadCoefs lm_biquad_highpass(double sampleRate, double freq, double q);
+MBBiquadCoefs mb_biquad_highpass(double sampleRate, double freq, double q);
 
 // MARK: - Compressor: zero-latency feed-forward, stereo-linked, soft knee
 
@@ -319,23 +319,23 @@ typedef struct {
     float faderCur;       // smoothed fader gain
     float envDb;          // smoothed gain reduction (dB, ≤ 0)
     float bypassMix;      // 0 = processed, 1 = dry (click-free enable/disable)
-    LMInBuffer in;
+    MBInBuffer in;
     // Readout (audio → UI)
     float reductionDb;    // most negative GR in the last block
-} LMCompStage;
+} MBCompStage;
 
-void lm_comp_init(LMCompStage *s);
-bool lm_comp_allocate(LMCompStage *s, uint32_t inChannels, uint32_t outChannels, uint32_t maxFrames, double sampleRate);
-void lm_comp_deallocate(LMCompStage *s);
-AudioBufferList *lm_comp_prepare(LMCompStage *s, uint32_t frames);
-void lm_comp_process(LMCompStage *s, const AudioBufferList *in, AudioBufferList *out, uint32_t frames);
-void lm_comp_set(LMCompStage *s, bool enabled, float thresholdDb, float ratio, float kneeDb,
+void mb_comp_init(MBCompStage *s);
+bool mb_comp_allocate(MBCompStage *s, uint32_t inChannels, uint32_t outChannels, uint32_t maxFrames, double sampleRate);
+void mb_comp_deallocate(MBCompStage *s);
+AudioBufferList *mb_comp_prepare(MBCompStage *s, uint32_t frames);
+void mb_comp_process(MBCompStage *s, const AudioBufferList *in, AudioBufferList *out, uint32_t frames);
+void mb_comp_set(MBCompStage *s, bool enabled, float thresholdDb, float ratio, float kneeDb,
                  float attackMs, float releaseMs, float makeupDb);
-float lm_comp_reduction_db(const LMCompStage *s);
+float mb_comp_reduction_db(const MBCompStage *s);
 /// Channel fader in dB (≤ −90 = −∞) and channel mute; ramped on the audio thread (~10 ms).
-void lm_comp_set_fader(LMCompStage *s, float faderDb, bool muted);
+void mb_comp_set_fader(MBCompStage *s, float faderDb, bool muted);
 /// Static gain computer (dB of gain reduction for an input level). Exposed for tests.
-float lm_comp_gain_db(float levelDb, float thresholdDb, float ratio, float kneeDb);
+float mb_comp_gain_db(float levelDb, float thresholdDb, float ratio, float kneeDb);
 
 // MARK: - Feedback suppressor stage: 12 notch filters + analysis tap
 //
@@ -343,55 +343,55 @@ float lm_comp_gain_db(float levelDb, float thresholdDb, float ratio, float kneeD
 // and copies its INPUT (post high-pass) into a lock-free single-producer ring for the detector.
 // Detector thread (non-real-time): reads the ring, runs the FFT, and writes slot targets.
 
-#define LM_FS_SLOTS 12
-#define LM_FS_RING 32768   // power of two, ~0.68 s at 48 kHz
+#define MB_FS_SLOTS 12
+#define MB_FS_RING 32768   // power of two, ~0.68 s at 48 kHz
 
 typedef struct {
     float freq;
     float targetDb;        // ≤ 0; 0 = inactive once the ramp reaches it
     float q;
     int32_t assignment;    // bumped (release) whenever the slot gets a new frequency
-} LMNotchSlot;
+} MBNotchSlot;
 
 typedef struct {
     // Control (detector/UI → audio)
     int32_t enabled;
-    LMNotchSlot slots[LM_FS_SLOTS];
+    MBNotchSlot slots[MB_FS_SLOTS];
     // Audio-thread state
     double sampleRate;
-    int32_t seenAssignment[LM_FS_SLOTS];
-    float freq[LM_FS_SLOTS], q[LM_FS_SLOTS], currentDb[LM_FS_SLOTS], coefDb[LM_FS_SLOTS];
-    LMBiquadCoefs coefs[LM_FS_SLOTS];
-    float z1[LM_FS_SLOTS][2], z2[LM_FS_SLOTS][2];
-    LMInBuffer in;
+    int32_t seenAssignment[MB_FS_SLOTS];
+    float freq[MB_FS_SLOTS], q[MB_FS_SLOTS], currentDb[MB_FS_SLOTS], coefDb[MB_FS_SLOTS];
+    MBBiquadCoefs coefs[MB_FS_SLOTS];
+    float z1[MB_FS_SLOTS][2], z2[MB_FS_SLOTS][2];
+    MBInBuffer in;
     // Readout (audio → UI)
-    float currentDbOut[LM_FS_SLOTS];
+    float currentDbOut[MB_FS_SLOTS];
     // Analysis ring (audio writes, detector reads)
     uint64_t writePos;     // total frames written (release/acquire)
-    float ring[LM_FS_RING];
-} LMFSStage;
+    float ring[MB_FS_RING];
+} MBFSStage;
 
-void lm_fs_init(LMFSStage *s);
-bool lm_fs_allocate(LMFSStage *s, uint32_t inChannels, uint32_t outChannels, uint32_t maxFrames, double sampleRate);
-void lm_fs_deallocate(LMFSStage *s);
-AudioBufferList *lm_fs_prepare(LMFSStage *s, uint32_t frames);
-void lm_fs_process(LMFSStage *s, const AudioBufferList *in, AudioBufferList *out, uint32_t frames);
+void mb_fs_init(MBFSStage *s);
+bool mb_fs_allocate(MBFSStage *s, uint32_t inChannels, uint32_t outChannels, uint32_t maxFrames, double sampleRate);
+void mb_fs_deallocate(MBFSStage *s);
+AudioBufferList *mb_fs_prepare(MBFSStage *s, uint32_t frames);
+void mb_fs_process(MBFSStage *s, const AudioBufferList *in, AudioBufferList *out, uint32_t frames);
 
 // Control side (any non-RT thread).
-void lm_fs_set_enabled(LMFSStage *s, bool enabled);
+void mb_fs_set_enabled(MBFSStage *s, bool enabled);
 /// Gives `slot` a new notch (filter state restarts from 0 dB and ramps to targetDb).
-void lm_fs_assign(LMFSStage *s, int32_t slot, float freq, float targetDb, float q);
+void mb_fs_assign(MBFSStage *s, int32_t slot, float freq, float targetDb, float q);
 /// Changes only the depth of an existing notch (smooth ramp, filter state kept).
-void lm_fs_set_target(LMFSStage *s, int32_t slot, float targetDb);
-float lm_fs_current_db(const LMFSStage *s, int32_t slot);
+void mb_fs_set_target(MBFSStage *s, int32_t slot, float targetDb);
+float mb_fs_current_db(const MBFSStage *s, int32_t slot);
 
 // Analysis ring (detector thread).
-uint64_t lm_fs_write_pos(const LMFSStage *s);
-/// Copies `count` frames starting at absolute position `from` (caller keeps from ≥ writePos − LM_FS_RING).
-void lm_fs_read(const LMFSStage *s, uint64_t from, float *dst, uint32_t count);
+uint64_t mb_fs_write_pos(const MBFSStage *s);
+/// Copies `count` frames starting at absolute position `from` (caller keeps from ≥ writePos − MB_FS_RING).
+void mb_fs_read(const MBFSStage *s, uint64_t from, float *dst, uint32_t count);
 
 /// RBJ peaking EQ biquad. Exposed for tests.
-LMBiquadCoefs lm_biquad_peaking(double sampleRate, double freq, double q, double gainDb);
+MBBiquadCoefs mb_biquad_peaking(double sampleRate, double freq, double q, double gainDb);
 
 // MARK: - Autotune: YIN pitch detection → snap to scale → pitch-synchronous delay-line shifter
 //
@@ -399,10 +399,10 @@ LMBiquadCoefs lm_biquad_peaking(double sampleRate, double freq, double q, double
 // 128 decimated samples (~5 ms at 48 kHz). The shifter reads a delay line with a slowly moving tap
 // and jumps by whole pitch periods (crossfaded), so it adds only ~3–6 ms of latency.
 
-#define LM_TUNE_DEC_SIZE 2048   // decimated history (power of two)
-#define LM_TUNE_LINE 4096       // shifter delay line (power of two)
-#define LM_TUNE_WIN 512         // YIN window (decimated samples)
-#define LM_TUNE_TAU_MAX 360     // longest period searched (decimated) → ~67 Hz at 48 kHz
+#define MB_TUNE_DEC_SIZE 2048   // decimated history (power of two)
+#define MB_TUNE_LINE 4096       // shifter delay line (power of two)
+#define MB_TUNE_WIN 512         // YIN window (decimated samples)
+#define MB_TUNE_TAU_MAX 360     // longest period searched (decimated) → ~67 Hz at 48 kHz
 
 typedef struct {
     // Parameters (UI → audio)
@@ -420,14 +420,14 @@ typedef struct {
     float latencySeconds;   // average shifter delay
     // Audio-thread state
     double sampleRate;
-    LMInBuffer in;
-    float dec[LM_TUNE_DEC_SIZE];
+    MBInBuffer in;
+    float dec[MB_TUNE_DEC_SIZE];
     uint32_t decPos;
     uint32_t sinceHop;
     int32_t decPhase;
     float s1, s2;
-    float yinScratch[LM_TUNE_WIN + LM_TUNE_TAU_MAX + 4];
-    float yinD[LM_TUNE_TAU_MAX + 2];
+    float yinScratch[MB_TUNE_WIN + MB_TUNE_TAU_MAX + 4];
+    float yinD[MB_TUNE_TAU_MAX + 2];
     float period;           // detected period in full-rate samples (0 = unvoiced)
     float target;           // target MIDI note (−1 none)
     float corrTarget;       // semitones
@@ -438,39 +438,39 @@ typedef struct {
     float midiSmooth;       // hard mode: de-jittered pitch (MIDI) the correction is computed from
     float midiSlope;        // hard mode: its trend (semitones per hop), alpha-beta tracker
     uint32_t sinceVoiced;   // hops since lastHz
-    float line[LM_TUNE_LINE];
+    float line[MB_TUNE_LINE];
     uint32_t w;
     float d, dOther, L, xfade, xLen, dMin;
     float wet;              // 0…1 enable crossfade
     float mixSmoothed;      // one-pole smoothed `mix` (~10 ms)
     float dryDelay;         // dry tap delay, slew-limited toward the wet tap's actual (crossfaded) delay
-} LMTuneStage;
+} MBTuneStage;
 
-void lm_tune_init(LMTuneStage *s);
-bool lm_tune_allocate(LMTuneStage *s, uint32_t inChannels, uint32_t outChannels, uint32_t maxFrames, double sampleRate);
-void lm_tune_deallocate(LMTuneStage *s);
-AudioBufferList *lm_tune_prepare(LMTuneStage *s, uint32_t frames);
-void lm_tune_process(LMTuneStage *s, const AudioBufferList *in, AudioBufferList *out, uint32_t frames);
+void mb_tune_init(MBTuneStage *s);
+bool mb_tune_allocate(MBTuneStage *s, uint32_t inChannels, uint32_t outChannels, uint32_t maxFrames, double sampleRate);
+void mb_tune_deallocate(MBTuneStage *s);
+AudioBufferList *mb_tune_prepare(MBTuneStage *s, uint32_t frames);
+void mb_tune_process(MBTuneStage *s, const AudioBufferList *in, AudioBufferList *out, uint32_t frames);
 
-void lm_tune_set(LMTuneStage *s, bool enabled, int32_t key, int32_t scaleMask, float retuneMs, float amount, float mix,
+void mb_tune_set(MBTuneStage *s, bool enabled, int32_t key, int32_t scaleMask, float retuneMs, float amount, float mix,
                  bool hard);
-float lm_tune_detected_hz(const LMTuneStage *s);
-float lm_tune_target_midi(const LMTuneStage *s);
-float lm_tune_correction_cents(const LMTuneStage *s);
-float lm_tune_latency(const LMTuneStage *s);
+float mb_tune_detected_hz(const MBTuneStage *s);
+float mb_tune_target_midi(const MBTuneStage *s);
+float mb_tune_correction_cents(const MBTuneStage *s);
+float mb_tune_latency(const MBTuneStage *s);
 
-/// YIN on `count` ≥ LM_TUNE_WIN + tauMax samples at `rate`. Returns frequency (Hz) or 0 if unvoiced.
+/// YIN on `count` ≥ MB_TUNE_WIN + tauMax samples at `rate`. Returns frequency (Hz) or 0 if unvoiced.
 /// Exposed for tests.
-float lm_yin(const float *x, double rate, float minHz, float maxHz, float *scratchD);
+float mb_yin(const float *x, double rate, float minHz, float maxHz, float *scratchD);
 /// YIN with explicit voicing rules: dip `threshold`, accept a global minimum up to `maxAperiodicity`,
 /// mean-square level gate `minEnergy`.
-float lm_yin_ex(const float *x, double rate, float minHz, float maxHz, float threshold, float maxAperiodicity,
+float mb_yin_ex(const float *x, double rate, float minHz, float maxHz, float threshold, float maxAperiodicity,
                 float minEnergy, float *scratchD);
 /// Nearest allowed MIDI note for `midi` (with hysteresis around `current`, −1 = none).
-float lm_tune_snap(float midi, int32_t key, int32_t scaleMask, float current);
+float mb_tune_snap(float midi, int32_t key, int32_t scaleMask, float current);
 
 // 8-input mixer core (strips, buses, monitor stage).
-#include "LMMixer.h"
+#include "MBMixer.h"
 
-// Hardware I/O (exported through this umbrella header). Last: LMIO refers to the mixer and monitor types.
-#include "LMIO.h"
+// Hardware I/O (exported through this umbrella header). Last: MBIO refers to the mixer and monitor types.
+#include "MBIO.h"

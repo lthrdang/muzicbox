@@ -36,7 +36,7 @@ public struct FeedbackSnapshot: Equatable, Sendable {
 /// C kernel, and publishes a snapshot to the main thread ~20×/s.
 final class FeedbackSuppressor {
     private let queue = DispatchQueue(label: "local.muzicbox.feedback", qos: .userInitiated)
-    private let kernel: UnsafeMutablePointer<LMFSStage>
+    private let kernel: UnsafeMutablePointer<MBFSStage>
     private let detector: FeedbackDetector
     private let bank: NotchBank
     private var params: ChainSettings.Feedback
@@ -48,7 +48,7 @@ final class FeedbackSuppressor {
     private var fixedGeneration = 0
     private let onSnapshot: @Sendable (FeedbackSnapshot) -> Void
 
-    init(kernel: UnsafeMutablePointer<LMFSStage>, sampleRate: Double, params: ChainSettings.Feedback,
+    init(kernel: UnsafeMutablePointer<MBFSStage>, sampleRate: Double, params: ChainSettings.Feedback,
          fixed: [ChainSettings.FixedNotch], fixedGeneration: Int, onSnapshot: @escaping @Sendable (FeedbackSnapshot) -> Void) {
         self.kernel = kernel
         self.params = params
@@ -61,7 +61,7 @@ final class FeedbackSuppressor {
 
     func start() {
         queue.sync {
-            readPos = lm_fs_write_pos(kernel)
+            readPos = mb_fs_write_pos(kernel)
             let t = DispatchSource.makeTimerSource(queue: queue)
             t.schedule(deadline: .now(), repeating: .milliseconds(5), leeway: .milliseconds(1))
             t.setEventHandler { [weak self] in self?.poll() }
@@ -101,13 +101,13 @@ final class FeedbackSuppressor {
     // MARK: - Queue work
 
     private func poll() {
-        let wp = lm_fs_write_pos(kernel)
+        let wp = mb_fs_write_pos(kernel)
         // If we fell behind by more than the ring holds, skip ahead (keep the newest audio).
-        if wp &- readPos > UInt64(LM_FS_RING) { readPos = wp - UInt64(LM_FS_RING / 2) }
+        if wp &- readPos > UInt64(MB_FS_RING) { readPos = wp - UInt64(MB_FS_RING / 2) }
         while readPos < wp {
             let n = Int(min(UInt64(scratch.count), wp - readPos))
             scratch.withUnsafeMutableBufferPointer { buf in
-                lm_fs_read(kernel, readPos, buf.baseAddress!, UInt32(n))
+                mb_fs_read(kernel, readPos, buf.baseAddress!, UInt32(n))
             }
             readPos += UInt64(n)
             let detections = scratch.withUnsafeBufferPointer { detector.push(UnsafeBufferPointer(rebasing: $0[0..<n])) }
@@ -126,9 +126,9 @@ final class FeedbackSuppressor {
     private func apply(_ commands: [SlotCommand]) {
         for c in commands {
             switch c {
-            case let .assign(slot, f, d, q): lm_fs_assign(kernel, Int32(slot), f, d, q)
-            case let .depth(slot, d): lm_fs_set_target(kernel, Int32(slot), d)
-            case let .clear(slot): lm_fs_set_target(kernel, Int32(slot), 0)
+            case let .assign(slot, f, d, q): mb_fs_assign(kernel, Int32(slot), f, d, q)
+            case let .depth(slot, d): mb_fs_set_target(kernel, Int32(slot), d)
+            case let .clear(slot): mb_fs_set_target(kernel, Int32(slot), 0)
             }
         }
     }
@@ -142,7 +142,7 @@ final class FeedbackSuppressor {
         let snap = FeedbackSnapshot(
             spectrum: display,
             notches: bank.active,
-            currentDb: (0..<LM_FS_SLOTS).map { lm_fs_current_db(kernel, Int32($0)) },
+            currentDb: (0..<MB_FS_SLOTS).map { mb_fs_current_db(kernel, Int32($0)) },
             fixed: bank.fixed,
             learning: bank.learning,
             detections: bank.detections,

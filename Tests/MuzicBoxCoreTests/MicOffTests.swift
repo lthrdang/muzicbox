@@ -7,15 +7,15 @@ import Testing
 
 /// MIC OFF ("mic eject"): no input device in the I/O, CH 1 fed with silence.
 @Suite struct MicOffTests {
-    private func makeIO() -> UnsafeMutablePointer<LMIO> {
-        let io = UnsafeMutablePointer<LMIO>.allocate(capacity: 1)
-        lm_io_init(io)
+    private func makeIO() -> UnsafeMutablePointer<MBIO> {
+        let io = UnsafeMutablePointer<MBIO>.allocate(capacity: 1)
+        mb_io_init(io)
         return io
     }
 
-    private func free(_ io: UnsafeMutablePointer<LMIO>) {
-        lm_io_unbind_engine(io)
-        lm_io_deallocate(io)
+    private func free(_ io: UnsafeMutablePointer<MBIO>) {
+        mb_io_unbind_engine(io)
+        mb_io_deallocate(io)
         io.deallocate()
     }
 
@@ -23,15 +23,15 @@ import Testing
         let io = makeIO()
         defer { free(io) }
         // MIC OFF, no tap: output-only I/O is valid.
-        #expect(lm_io_allocate(io, 0, false, 0, 1, 0, 0, 4096, 48_000))
+        #expect(mb_io_allocate(io, 0, false, 0, 1, 0, 0, 4096, 48_000))
         #expect(io.pointee.inputChannels == 0 && io.pointee.capture.abl == nil)
         // MIC ON needs the mic's channels in the capture.
-        #expect(!lm_io_allocate(io, 0, true, 0, 1, 0, 0, 4096, 48_000))
-        #expect(!lm_io_allocate(io, 2, true, 2, 1, 0, 0, 4096, 48_000))
+        #expect(!mb_io_allocate(io, 0, true, 0, 1, 0, 0, 4096, 48_000))
+        #expect(!mb_io_allocate(io, 2, true, 2, 1, 0, 0, 4096, 48_000))
         // MIC OFF + tap: only the tap's channels; the mic offset is ignored.
-        #expect(lm_io_allocate(io, 2, false, 99, 1, 0, 2, 4096, 48_000))
-        #expect(!lm_io_allocate(io, 0, false, 0, 1, 0, 2, 4096, 48_000), "tap channels must exist")
-        #expect(!lm_io_allocate(io, 0, false, 0, 0, 0, 0, 4096, 48_000), "engine still needs ≥ 1 mic channel")
+        #expect(mb_io_allocate(io, 2, false, 99, 1, 0, 2, 4096, 48_000))
+        #expect(!mb_io_allocate(io, 0, false, 0, 1, 0, 2, 4096, 48_000), "tap channels must exist")
+        #expect(!mb_io_allocate(io, 0, false, 0, 0, 0, 0, 4096, 48_000), "engine still needs ≥ 1 mic channel")
     }
 
     /// Output-only render: no AudioUnitRender (there is no AUHAL here at all — a call would fail and
@@ -40,7 +40,7 @@ import Testing
         let io = makeIO()
         defer { free(io) }
         let frames: UInt32 = 256
-        #expect(lm_io_allocate(io, 0, false, 0, 1, 0, 0, 4096, 48_000))
+        #expect(mb_io_allocate(io, 0, false, 0, 1, 0, 0, 4096, 48_000))
         // Garbage in the silence buffer must not reach the engine.
         let silence = io.pointee.micSilence.storage!
         for i in 0..<Int(frames) { silence[i] = 0.7 }
@@ -49,7 +49,7 @@ import Testing
         let mono = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)!
         let engine = AVAudioEngine()
         try engine.enableManualRenderingMode(.realtime, format: stereo, maximumFrameCount: 4096)
-        #expect(lm_io_bind_engine(io, engine, mono))
+        #expect(mb_io_bind_engine(io, engine, mono))
         engine.connect(engine.inputNode, to: engine.mainMixerNode, format: mono)
         engine.prepare()
         try engine.start()
@@ -63,17 +63,17 @@ import Testing
         ts.mFlags = .sampleTimeValid
         for cycle in 0..<4 {
             ts.mSampleTime = Double(cycle) * Double(frames)
-            _ = lm_io_render(io, &flags, &ts, 0, frames, out.mutableAudioBufferList)
+            _ = mb_io_render(io, &flags, &ts, 0, frames, out.mutableAudioBufferList)
         }
 
-        #expect(lm_io_input_errors(io) == 0, "AudioUnitRender must not be called without inputs")
-        #expect(lm_io_render_errors(io) == 0)
-        #expect(lm_io_cycles(io) == 4)
-        let mic = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: lm_io_mic_view(io)!))
+        #expect(mb_io_input_errors(io) == 0, "AudioUnitRender must not be called without inputs")
+        #expect(mb_io_render_errors(io) == 0)
+        #expect(mb_io_cycles(io) == 4)
+        let mic = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: mb_io_mic_view(io)!))
         #expect(mic.count == 1)
         let m = mic[0].mData!.assumingMemoryBound(to: Float.self)
         #expect((0..<Int(frames)).allSatisfy { m[$0] == 0 }, "mic view is silence")
-        #expect(lm_io_app_view(io)!.pointee.mNumberBuffers == 0, "no app channels")
+        #expect(mb_io_app_view(io)!.pointee.mNumberBuffers == 0, "no app channels")
         for c in 0..<2 {
             #expect((0..<Int(frames)).allSatisfy { out.floatChannelData![c][$0] == 0 }, "outputs silent (ch \(c))")
         }

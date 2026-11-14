@@ -18,7 +18,7 @@ Goal: when MIC is OFF the input device is never opened by MuzicBox (macOS orange
 - `AudioEngineManager.micEnabled: Bool` (default `true` for existing users; persisted by the app layer like other system settings). Toggling while running restarts the engine (~1 s gap, same as changing CH 2 source).
 - Mic OFF ⇒
   - the input device is **not** a sub-device of the aggregate; no mic permission is required to START;
-  - the AUHAL input element is enabled only if some input exists (a tap). No tap ⇒ output-only AUHAL (`EnableIO` input = 0, `lm_io_render` skips `AudioUnitRender` and feeds the engine silence);
+  - the AUHAL input element is enabled only if some input exists (a tap). No tap ⇒ output-only AUHAL (`EnableIO` input = 0, `mb_io_render` skips `AudioUnitRender` and feeds the engine silence);
   - `AggregateDevice.waitUntilReady` must not require input channels when none are expected;
   - CH 1 processes silence; its strip shows `MIC OFF`; the input meter is idle.
 - Edge case: when the **output** device itself has input streams (USB interface used as output), enabling the AUHAL input for a tap may also start that device's input. Investigate (stream usage / channel map); if it cannot be avoided, surface a one-line warning in the UI and the log.
@@ -30,12 +30,12 @@ Goal: when MIC is OFF the input device is never opened by MuzicBox (macOS orange
 ### Signal flow (all strips and bus sums in C, inside the IO callback)
 
 ```
-lm_io_render
+mb_io_render
  1. AudioUnitRender(capture)              (skipped when there are no inputs)
- 2. lm_mixer_process(capture views)       ← NEW: 8 strips + bus sums, RT-safe C
-      strip: source pick → trim/gain → polarity → HPF+gate+preamp comp (LMCleanStage)
-             → [feedback suppressor LMFSStage, if assigned] → [autotune LMTuneStage, if assigned]
-             → PEQ 4-band (NEW C biquads) → compressor + fader + mute (LMCompStage)
+ 2. mb_mixer_process(capture views)       ← NEW: 8 strips + bus sums, RT-safe C
+      strip: source pick → trim/gain → polarity → HPF+gate+preamp comp (MBCleanStage)
+             → [feedback suppressor MBFSStage, if assigned] → [autotune MBTuneStage, if assigned]
+             → PEQ 4-band (NEW C biquads) → compressor + fader + mute (MBCompStage)
              → balance/pan → meters → sends
       buses: MAIN (stereo, post-fader assign), MON (stereo, pre/post per send; PFL solo replaces it),
              SUB (mono), FX (stereo)
@@ -49,16 +49,16 @@ lm_io_render
 
 Why C and not AVAudioEngine nodes per strip: deterministic bus ordering (sends computed before the engine runs), click-free smoothed send/pan/fader gains, no per-destination AVAudioMixing quirks, and 8 strips cost far less than 8×5 AU nodes. The engine keeps only what needs Apple AUs: FX (delay/reverb), main PEQ, limiter.
 
-### C mixer core (`Sources/CMuzicBoxDSP/mixer.c`, `include/LMMixer.h`)
+### C mixer core (`Sources/CMuzicBoxDSP/mixer.c`, `include/MBMixer.h`)
 
-- `LMStrip` owns permanent instances of the existing kernels (`LMCleanStage`, `LMFSStage`, `LMTuneStage`, `LMCompStage`) + a new `LMPEQ` (4 RBJ biquads, coefficient formulas identical to `Response.swift` so the UI curve is exact) + scratch buffers. Allocated once per run (`lm_mixer_allocate`), never in the render loop.
+- `MBStrip` owns permanent instances of the existing kernels (`MBCleanStage`, `MBFSStage`, `MBTuneStage`, `MBCompStage`) + a new `MBPEQ` (4 RBJ biquads, coefficient formulas identical to `Response.swift` so the UI curve is exact) + scratch buffers. Allocated once per run (`mb_mixer_allocate`), never in the render loop.
 - Strip channel count 1 (mono source) or 2 (stereo pair / app tap). Mono → stereo with constant-power pan (−3 dB centre); stereo → balance (attenuate the opposite side, 0 dB at centre).
-- Parameters UI → audio through `lm_store_*` atomics; every gain (trim, fader, mute, sends, balance, FX return, monitor level) is one-pole smoothed (~10 ms) ⇒ no zipper/clicks.
+- Parameters UI → audio through `mb_store_*` atomics; every gain (trim, fader, mute, sends, balance, FX return, monitor level) is one-pole smoothed (~10 ms) ⇒ no zipper/clicks.
 - Sends: MAIN assign (on/off, post-fader), MON level + pre/post (default pre), SUB level + pre/post (default post), FX level + pre/post (default post).
 - Solo = PFL: when any strip is soloed, MON carries only soloed strips (pre-fader, post-comp) instead of the mon sends.
 - Meters per strip: input (post-trim) peak/RMS, output (post-fader) peak/RMS, comp GR, gate state. Bus meters MAIN/MON/SUB/FX.
 - Source mapping: each strip gets `(captureOffset, channels)` into the capture ABL, set before the AUHAL starts (not RT). Unassigned strip = skipped (zero CPU).
-- `LM_MAX_CHANNELS` raised to 64 (8 taps × 2 + a large interface).
+- `MB_MAX_CHANNELS` raised to 64 (8 taps × 2 + a large interface).
 - CPU budget: 8 stereo strips with HPF+gate+PEQ+comp (FS/tune off) at 128 frames / 48 kHz must take < 10 % of the buffer period in a release build (test).
 
 ### Swift model (`MuzicBoxCore`)
@@ -93,8 +93,8 @@ Why C and not AVAudioEngine nodes per strip: deterministic bus ordering (sends c
 
 ## Phase 3 implementation notes (as built)
 
-- `lm_io_set_mixer` attaches the permanent `LMMixer` to `LMIO`; with a mixer the engine's input node serves the MAIN bus (stereo) and an `AppSourceUnit` (FX source) reads the FX bus view. Without a mixer `LMIO` keeps the legacy single-mic path (still used by `MicOffTests`).
-- FX bus: FX source → `AVAudioUnitDelay` → `AVAudioUnitReverb` (both `wetDryMix` 100, disabled = bypass) → `GainStageUnit` (C `LMGainStage`, 10 ms smoothed return level/mute) → bus mixer input 1. With delay **and** reverb off the return is muted (`FXBusSettings.returnsSilence`), otherwise the bypassed units would return the dry send.
+- `mb_io_set_mixer` attaches the permanent `MBMixer` to `MBIO`; with a mixer the engine's input node serves the MAIN bus (stereo) and an `AppSourceUnit` (FX source) reads the FX bus view. Without a mixer `MBIO` keeps the legacy single-mic path (still used by `MicOffTests`).
+- FX bus: FX source → `AVAudioUnitDelay` → `AVAudioUnitReverb` (both `wetDryMix` 100, disabled = bypass) → `GainStageUnit` (C `MBGainStage`, 10 ms smoothed return level/mute) → bus mixer input 1. With delay **and** reverb off the return is muted (`FXBusSettings.returnsSilence`), otherwise the bypassed units would return the dry send.
 - Sound differences vs the single-channel app: (1) delay/reverb are on a send, so the dry voice stays at unity and delay echoes feed the reverb (series, as before) but there is no dry-through-reverb path when the delay is on; the old mix % → CH 1 FX send keeps the old wet/dry ratio (`MixerSettings.fxSendDb`: W = 1 − (1−d)(1−r), send = W/(1−W)); (2) a mono strip (CH 1 mic) uses the constant-power pan law, i.e. −3.01 dB per main side at centre vs the old dual-mono 0 dB — the stereo app channel is unchanged; (3) the Apple DynamicsProcessor option is gone (`.apple` → C compressor, ratio = 1 + 20/headroom).
 - Latency readout = limiter look-ahead + the slowest strip (autotune). Strips without autotune are not delay-compensated against a tuned strip.
 - Channel offsets come from `AggregateLayout.read` (active sub-devices' stream configuration + sub-taps) through the pure `ChannelPlanner` (unit-tested). A device that plays several roles (interface = mic + monitor headphones) is one aggregate member.

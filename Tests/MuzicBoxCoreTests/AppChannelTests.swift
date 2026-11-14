@@ -6,12 +6,12 @@ import Testing
 
 @Suite struct AppChannelTests {
     /// Runs the app stage for `blocks` × 480 frames reading `source`; returns the last left/right samples.
-    private func run(_ s: UnsafeMutablePointer<LMAppStage>, _ source: AVAudioPCMBuffer?, blocks: Int = 20) -> (Float, Float) {
+    private func run(_ s: UnsafeMutablePointer<MBAppStage>, _ source: AVAudioPCMBuffer?, blocks: Int = 20) -> (Float, Float) {
         let f = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
         let out = AVAudioPCMBuffer(pcmFormat: f, frameCapacity: 480)!
         out.frameLength = 480
-        lm_app_set_source(s, source.map { UnsafePointer($0.mutableAudioBufferList) })
-        for _ in 0..<blocks { lm_app_process(s, out.mutableAudioBufferList, 480) }
+        mb_app_set_source(s, source.map { UnsafePointer($0.mutableAudioBufferList) })
+        for _ in 0..<blocks { mb_app_process(s, out.mutableAudioBufferList, 480) }
         return (out.floatChannelData![0][479], out.floatChannelData![1][479])
     }
 
@@ -23,30 +23,30 @@ import Testing
     }
 
     @Test func passesStereoAndAppliesTrimFaderMute() {
-        let s = UnsafeMutablePointer<LMAppStage>.allocate(capacity: 1)
-        defer { lm_app_deallocate(s); s.deallocate() }
-        lm_app_init(s)
-        #expect(lm_app_allocate(s, 2, 4096, 48_000))
+        let s = UnsafeMutablePointer<MBAppStage>.allocate(capacity: 1)
+        defer { mb_app_deallocate(s); s.deallocate() }
+        mb_app_init(s)
+        #expect(mb_app_allocate(s, 2, 4096, 48_000))
         let src = source(2, [0.5, -0.25])
         var (l, r) = run(s, src)
         #expect(abs(l - 0.5) < 1e-4 && abs(r + 0.25) < 1e-4, "unity by default")
-        lm_app_set(s, 6, -6, false)
+        mb_app_set(s, 6, -6, false)
         (l, _) = run(s, src)
         #expect(abs(l - 0.5) < 1e-3, "+6 trim −6 fader ≈ unity, got \(l)")
-        #expect(abs(20 * log10f(lm_app_peak(s)) - (20 * log10f(0.5) + 6)) < 0.2, "meter is post-trim, pre-fader")
-        lm_app_set(s, 0, 0, true)
+        #expect(abs(20 * log10f(mb_app_peak(s)) - (20 * log10f(0.5) + 6)) < 0.2, "meter is post-trim, pre-fader")
+        mb_app_set(s, 0, 0, true)
         (l, r) = run(s, src)
         #expect(l == 0 && r == 0, "mute")
-        lm_app_set(s, 0, -95, false)
+        mb_app_set(s, 0, -95, false)
         (l, _) = run(s, src)
         #expect(l == 0, "fader at −∞")
     }
 
     @Test func monoSourceFeedsBothSidesAndNoSourceIsSilence() {
-        let s = UnsafeMutablePointer<LMAppStage>.allocate(capacity: 1)
-        defer { lm_app_deallocate(s); s.deallocate() }
-        lm_app_init(s)
-        #expect(lm_app_allocate(s, 2, 4096, 48_000))
+        let s = UnsafeMutablePointer<MBAppStage>.allocate(capacity: 1)
+        defer { mb_app_deallocate(s); s.deallocate() }
+        mb_app_init(s)
+        #expect(mb_app_allocate(s, 2, 4096, 48_000))
         let (l, r) = run(s, source(1, [0.3]))
         #expect(abs(l - 0.3) < 1e-4 && abs(r - 0.3) < 1e-4)
         let (l2, r2) = run(s, nil)
