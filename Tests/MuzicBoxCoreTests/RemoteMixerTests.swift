@@ -152,7 +152,7 @@ import Testing
         #expect(chans[1]["source"] as? String == "all" && chans[1]["kind"] as? String == "app" && chans[1]["status"] as? String == "Chưa có quyền")
         #expect(chans[7]["kind"] as? String == "off" && chans[7]["name"] as? String == "CH 8" && chans[7]["i"] as? Int == 7)
         for k in ["gainDb", "invert", "hpfOn", "hpfHz", "gateOn", "eq", "compOn", "compThresholdDb", "compRatio", "fbOn", "tuneOn",
-                  "balance", "main", "monDb", "monPre", "subDb", "subPre", "fxDb", "fxPre", "faderDb", "muted", "solo"] {
+                  "tuneAuto", "balance", "main", "monDb", "monPre", "subDb", "subPre", "fxDb", "fxPre", "faderDb", "muted", "solo"] {
             #expect(chans[3][k] != nil, "channel field \(k)")
         }
         #expect((obj["fx"] as? [String: Any])?["returnDb"] as? Double == -3)

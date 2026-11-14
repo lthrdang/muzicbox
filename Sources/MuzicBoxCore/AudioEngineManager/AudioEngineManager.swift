@@ -194,6 +194,13 @@ public final class AudioEngineManager {
         }
     }
 
+    // MARK: Auto key
+
+    /// Detected key of the music (app-source channels) that drives the autotune of every channel with
+    /// `autotune.enabled && autotune.autoKey`. `.off` when no such channel or the engine is stopped,
+    /// `.noSource` when no channel listens to an app. Refreshed ~2×/s while listening.
+    public private(set) var keySnapshot = KeySnapshot.off
+
     // MARK: Main bus
 
     /// MAIN bus EQ (4-band Yamaha-style PEQ) on the whole mix, before the limiter.
@@ -301,6 +308,13 @@ public final class AudioEngineManager {
     private var keptTaps: [ProcessTap] = []
     private var tapUIDByKey: [String: String] = [:]
     private var analysis: [Int: StripAnalysis] = [:]
+    /// Key detection (one tracker while running with an auto-key channel and an app source).
+    private var keyTracker: KeyTracker?
+    @ObservationIgnored private var keyTrackerGeneration = 0
+    /// Auto-key channels at the last update (a channel joining gets the current lock at once).
+    @ObservationIgnored private var autoKeyChannels: [Int] = []
+    /// Key-source flags as last pushed to the strips (the C default is off).
+    @ObservationIgnored private var keySourceFlags = [Bool](repeating: false, count: AudioEngineManager.channelCount)
     private var stripInHold = [PeakHold](repeating: PeakHold(), count: AudioEngineManager.channelCount)
     private var stripOutHold = [PeakHold](repeating: PeakHold(), count: AudioEngineManager.channelCount)
     private var busHold = [PeakHold](repeating: PeakHold(), count: 5)
@@ -696,6 +710,7 @@ public final class AudioEngineManager {
             try hardware.start()
             releaseUnusedKeptTaps()
             updateAnalysis()
+            updateKeyTracking()
 
             activeInputUID = input?.uid
             activeOutputUID = output.uid
@@ -735,6 +750,7 @@ public final class AudioEngineManager {
         overloads = 0
         removeDeviceListeners()
         stopAnalysis()   // detector threads off before anything they read can change
+        stopKeyTracking()   // the key tracker reads the mixer's key ring: off before the mixer is freed
         hardware?.dispose()  // stop the hardware callback before tearing down the engine
         hardware = nil
         engine?.stop()
@@ -810,6 +826,7 @@ public final class AudioEngineManager {
         }
         updateAnalysis()
         updateLatency()
+        updateKeyTracking()
     }
 
     /// `old` nil = push everything.
@@ -844,6 +861,7 @@ public final class AudioEngineManager {
         }
         onRoutingChange?(channelRouting)
         let sourcesChanged = channelRouting.map(\.source) != old.map(\.source)
+        if sourcesChanged { updateKeyTracking() }   // key sources follow the app-source channels
         guard sourcesChanged, !suppressRoutingRestart, runState == .running || runState == .starting else { return }
         record("Channel source changed → restarting")
         restartTask?.cancel()
@@ -856,6 +874,7 @@ public final class AudioEngineManager {
 
     private func pushAllRouting() {
         for i in channelRouting.indices { StripPush.push(strip(i), routing: channelRouting[i]) }
+        pushKeySources()
     }
 
     private func pushSub() {
@@ -1186,6 +1205,114 @@ public final class AudioEngineManager {
         }
     }
 
+    // MARK: - Auto key (one key tracker on the app-source channels)
+
+    /// Flags every app-source strip as a key-tap source while some channel uses auto key (otherwise
+    /// none, so the render path is unchanged without auto key). Only changed flags are stored.
+    private func pushKeySources() {
+        let wanted = !AutoKey.channels(in: mixer).isEmpty
+        for i in channelRouting.indices where i < keySourceFlags.count {
+            let on = wanted && channelRouting[i].source.appSource != nil
+            if on != keySourceFlags[i] {
+                keySourceFlags[i] = on
+                mb_strip_set_key_source(strip(i), on)
+            }
+        }
+    }
+
+    /// Status when no tracker runs.
+    private func idleKeySnapshot(autoKey: [Int], hasSource: Bool) -> KeySnapshot {
+        guard !autoKey.isEmpty else { return .off }
+        return hasSource ? .off : .noSource
+    }
+
+    /// Starts/stops the key tracker so exactly one runs while the engine runs, some allowed autotune
+    /// channel has auto key on and some channel listens to an app. Called after every scene/source
+    /// change and at start; writing a detected key (same auto-key set) changes nothing here.
+    private func updateKeyTracking() {
+        pushKeySources()
+        let auto = AutoKey.channels(in: mixer)
+        let hasSource = channelRouting.contains { $0.source.appSource != nil }
+        let running = (runState == .running || runState == .starting) && hardware != nil
+        let wanted = running && !auto.isEmpty && hasSource
+        let joined = auto.filter { !autoKeyChannels.contains($0) }
+        autoKeyChannels = auto
+
+        if !wanted {
+            if keyTracker != nil {
+                stopKeyTracking()
+                record("Auto key: stopped")
+            } else {
+                let idle = idleKeySnapshot(autoKey: auto, hasSource: hasSource)
+                if keySnapshot != idle { keySnapshot = idle }
+            }
+            return
+        }
+        if keyTracker == nil {
+            keyTrackerGeneration += 1
+            let generation = keyTrackerGeneration
+            let tracker = KeyTracker(mixer: mixerKernel) { [weak self] update in
+                DispatchQueue.main.async { self?.receiveKey(update, generation: generation) }
+            }
+            keyTracker = tracker
+            keySnapshot = .listening
+            tracker.start()
+            let sources = channelRouting.indices.filter { channelRouting[$0].source.appSource != nil }.map { "CH \($0 + 1)" }
+            record("Auto key: listening to \(sources.joined(separator: ", ")) for \(auto.map { "CH \($0 + 1)" }.joined(separator: ", "))")
+        } else if !joined.isEmpty, let lock = keySnapshot.lock {
+            // A channel switched auto key on while a key is locked: give it that key. Deferred, because this
+            // runs inside the `mixer` observer and the write must go through it (→ pushed to the strip).
+            let confidence = keySnapshot.confidence
+            Task { [weak self] in
+                guard let self, self.keyTracker != nil, self.keySnapshot.lock == lock else { return }
+                self.applyKeyLock(lock, confidence: confidence, channels: joined)
+            }
+        }
+    }
+
+    /// Synchronous; after it returns the tracker no longer reads the mixer.
+    private func stopKeyTracking() {
+        keyTracker?.stop()
+        keyTracker = nil
+        keyTrackerGeneration += 1   // drop updates still queued for the main thread
+        let idle = idleKeySnapshot(autoKey: AutoKey.channels(in: mixer), hasSource: channelRouting.contains { $0.source.appSource != nil })
+        if keySnapshot != idle { keySnapshot = idle }
+    }
+
+    private func receiveKey(_ update: KeyTracker.Update, generation: Int) {
+        guard generation == keyTrackerGeneration, keyTracker != nil else { return }
+        if update.snapshot != keySnapshot { keySnapshot = update.snapshot }
+        guard update.lockChanged else { return }
+        if let lock = update.snapshot.lock {
+            applyKeyLock(lock, confidence: update.snapshot.confidence, channels: AutoKey.channels(in: mixer))
+        } else {
+            record("Auto key: listening again (new song or re-detect); channels keep their key until the next lock")
+        }
+    }
+
+    /// Writes the locked key/scale into `channels` (auto-key channels only) through `mixer`, so the strip
+    /// push and observation happen as for a UI edit. No-op when the values are already there.
+    private func applyKeyLock(_ lock: KeyStabilizer.Lock, confidence: Float, channels: [Int]) {
+        var m = mixer
+        var targets: [String] = []
+        for i in channels where m.channels.indices.contains(i) && m.channels[i].autotune.enabled && m.channels[i].autotune.autoKey {
+            let t = AutoKey.applying(lock, to: m.channels[i].autotune)
+            targets.append("CH \(i + 1)" + (t == m.channels[i].autotune ? " (already)" : ""))
+            m.channels[i].autotune = t
+        }
+        record(String(format: "Auto key: locked %@ (confidence %.2f) → ", KeySnapshot.logName(key: lock.key, minor: lock.minor), confidence)
+               + (targets.isEmpty ? "no channel" : targets.joined(separator: ", ")))
+        if m != mixer { mixer = m }
+    }
+
+    /// The user asked to detect the key again (e.g. the song changed without a pause). Channels keep
+    /// their key until the next lock.
+    public func resetKeyDetection() {
+        guard let tracker = keyTracker else { return }
+        record("Auto key: re-detect requested")
+        tracker.reset()
+    }
+
     // MARK: - Meters
 
     private func pollMeters() {
@@ -1293,7 +1420,7 @@ public final class AudioEngineManager {
             if ch.gate.enabled { parts.append(String(format: "gate %.0f dB", ch.gate.thresholdDb)) }
             if ch.preampComp.enabled { parts.append(String(format: "precomp %.0f%%", ch.preampComp.amountPercent)) }
             if ch.feedback.enabled { parts.append("FS (\(ch.notches.count) fixed)") }
-            if ch.autotune.enabled { parts.append("tune \(TuneScale.noteNames[ch.autotune.key]) \(ch.autotune.scale.rawValue)") }
+            if ch.autotune.enabled { parts.append("tune \(TuneScale.noteNames[ch.autotune.key]) \(ch.autotune.scale.rawValue)" + (ch.autotune.autoKey ? " (auto key)" : "")) }
             if ch.eq.enabled && !ch.eq.isFlat { parts.append("EQ") }
             if ch.compressor.enabled { parts.append(String(format: "comp %.0f dB %.1f:1", ch.compressor.thresholdDb, ch.compressor.ratio)) }
             let s = ch.sends
@@ -1301,6 +1428,16 @@ public final class AudioEngineManager {
                                 s.monDb, s.monPre ? " pre" : "", s.subDb, s.subPre ? " pre" : "", s.fxDb, s.fxPre ? " pre" : ""))
             return parts.joined(separator: ", ")
         }
+    }
+
+    /// Auto key state in one line (debug report, self-test).
+    public func keySummary() -> String {
+        let k = keySnapshot
+        let estimate = k.key.map { KeySnapshot.logName(key: $0, minor: k.minor) } ?? "none"
+        let lock = k.lockedKey.map { KeySnapshot.logName(key: $0, minor: k.lockedMinor) } ?? "none"
+        let channels = AutoKey.channels(in: mixer).map { "CH \($0 + 1)" }
+        return String(format: "Auto key: %@, estimate %@ (confidence %.2f), lock %@, channels %@",
+                      k.status.rawValue, estimate, k.confidence, lock, channels.isEmpty ? "none" : channels.joined(separator: ", "))
     }
 
     /// Everything needed for a bug report, as plain text.
@@ -1329,6 +1466,7 @@ public final class AudioEngineManager {
                             f.delay.enabled ? "on" : "off", f.delay.timeMs, f.delay.feedbackPercent, f.reverb.enabled ? "on" : "off",
                             f.reverb.preset.rawValue, f.returnDb, f.returnsSilence ? " (silent)" : ""))
         lines.append(contentsOf: channelSummary())
+        lines.append(keySummary())
         // Full JSON only for channels that have a source (8 × a full strip would drown the report).
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
