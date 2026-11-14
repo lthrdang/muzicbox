@@ -73,6 +73,33 @@ public struct RemoteState: Codable, Equatable, Sendable {
     public var monitor = Monitor()
     /// [key, label, "1" if playing] — `ChannelSource.remoteKey` values.
     public var sources: [[String]] = []
+    /// Detected key of the music (drives the autotune of channels with `tuneAuto`).
+    public var key = Key()
+    public struct Key: Codable, Equatable, Sendable {
+        /// `KeySnapshot.Status` raw value: "off" | "noSource" | "listening" | "locked".
+        public var status = KeySnapshot.Status.off.rawValue
+        /// Current best estimate (0 = C … 11 = B), nil while there is not enough music.
+        public var key: Int?
+        public var minor = false
+        public var confidence: Float = 0
+        /// The lock the autotune follows, nil while listening.
+        public var lockedKey: Int?
+        public var lockedMinor = false
+        /// Note names (`TuneScale.noteNames`) of `key` / `lockedKey`, "" when nil.
+        public var name = ""
+        public var lockedName = ""
+        public init() {}
+        public init(_ s: KeySnapshot) {
+            status = s.status.rawValue
+            key = s.key
+            minor = s.minor
+            confidence = (s.confidence * 100).rounded() / 100
+            lockedKey = s.lockedKey
+            lockedMinor = s.lockedMinor
+            name = s.key.map { KeySnapshot.noteName($0) } ?? ""
+            lockedName = s.lockedKey.map { KeySnapshot.noteName($0) } ?? ""
+        }
+    }
     /// Feedback suppressor / autotune: at most this many channels each.
     public var fbMax = MixerSettings.maxFeedbackChannels
     public var tuneMax = MixerSettings.maxTuneChannels

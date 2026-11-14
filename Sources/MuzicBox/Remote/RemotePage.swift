@@ -755,6 +755,21 @@ addSheet("ch", el => {
   };
   btn(fr, "CHỐNG HÚ", "var(--fb)", s => CH(SEL) && CH(SEL).fbOn, limited("fbOn", 2, "Chống hú")).style.padding = "12px 2px";
   btn(fr, "AUTOTUNE", "var(--tune)", s => CH(SEL) && CH(SEL).tuneOn, limited("tuneOn", 2, "Autotune")).style.padding = "12px 2px";
+  // Auto key: the autotune key follows the detected key of the music on app channels.
+  const autoBtn = btn(fr, "TỰ ĐỘNG", "var(--tune)", s => CH(SEL) && CH(SEL).tuneAuto, selToggle("tuneAuto"));
+  autoBtn.style.padding = "12px 2px";
+  autoBtn.title = "Giọng autotune tự theo bài nhạc đang phát trên các kênh app (cần khoảng 10–20 giây nhạc)";
+  const keyLine = h("div", "small", ""); keyLine.style.marginTop = "6px"; ft.appendChild(keyLine);
+  controls.push({apply: s => {
+    const c = CH(SEL), k = s.key || {};
+    keyLine.style.display = c && c.tuneAuto ? "" : "none";
+    const mode = m => m ? "thứ" : "trưởng";
+    let t = "—";
+    if (k.status === "noSource") t = "Chưa có nguồn nhạc (cần một kênh app)";
+    else if (k.status === "listening") t = "Đang nghe…" + (k.name ? " (" + k.name + " " + mode(k.minor) + "?)" : "");
+    else if (k.status === "locked") t = "Bài hát: " + k.lockedName + " " + mode(k.lockedMinor) + " • " + Math.round((k.confidence || 0) * 100) + "%";
+    keyLine.textContent = t;
+  }});
   const lim = h("div", "small", ""); lim.style.marginTop = "6px"; ft.appendChild(lim);
   controls.push({apply: s => {
     const fb = (s.channels || []).filter(x => x.fbOn).map(x => "CH " + (x.i + 1)), tn = (s.channels || []).filter(x => x.tuneOn).map(x => "CH " + (x.i + 1));

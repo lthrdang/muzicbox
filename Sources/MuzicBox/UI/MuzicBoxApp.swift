@@ -69,6 +69,11 @@ final class AppModel {
     var consoleFraction = MixerLayout.defaultConsoleFraction
     /// Screen hidden: the console row takes the whole window (double-click the divider).
     var screenCollapsed = false
+    /// Channel the menu-bar EFFECT row (TUNE / AUTO / CHỐNG HÚ) acts on when several channels use an
+    /// interface input; -1 = none chosen (the first one is used). Remembered across launches.
+    var quickEffectChannel: Int = UserDefaults.standard.object(forKey: "quick.effectChannel") as? Int ?? -1 {
+        didSet { UserDefaults.standard.set(quickEffectChannel, forKey: "quick.effectChannel") }
+    }
     /// The mixer window is in full screen: no traffic lights to leave room for in the top bar.
     var fullScreen = false
 
@@ -262,7 +267,7 @@ final class AppModel {
 
     var currentPreset: Preset? { presets.preset(named: currentPresetName) }
     /// The live settings differ from the selected preset.
-    var presetModified: Bool { currentPreset.map { $0.mixer != engine.mixer } ?? true }
+    var presetModified: Bool { currentPreset.map { !engine.mixer.matchesIgnoringDetectedKey($0.mixer) } ?? true }
 
     func loadPreset(_ name: String) {
         guard let p = presets.preset(named: name) else { return }

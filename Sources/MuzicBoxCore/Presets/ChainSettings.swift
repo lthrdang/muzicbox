@@ -105,6 +105,9 @@ public struct ChainSettings: Codable, Equatable, Sendable {
         /// Hard tune for rap/speech: catches rougher voicing, holds the correction through consonants,
         /// and forces instant retune. May also tune breaths/noise, so it is off by default.
         public var hardTune = false
+        /// Key and scale follow the detected key of the music (app-source channels). The engine writes
+        /// `key` / `scale` on each new lock (`AutoKey.applying`); a pentatonic scale stays pentatonic.
+        public var autoKey = false
     }
 
     /// Simple 3-band EQ (low shelf, mid peak, high shelf). Used by CH 2 (app audio); also the format of

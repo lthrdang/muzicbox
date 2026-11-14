@@ -3,7 +3,7 @@ import Foundation
 import MuzicBoxCore
 
 /// `MuzicBox --selftest [seconds] [--in <name>] [--out <name>] [--buffer <frames>] [--precomp] [--micoff]
-///  [--app <bundle id>|all] [--sub <name>] [--subaux] [--monitor <name>]`
+///  [--app <bundle id>|all] [--sub <name>] [--subaux] [--monitor <name>] [--autotune|--hardtune|--autokey]`
 ///
 /// Runs the real engine headless and ALWAYS MUTED (the output stage writes silence), printing
 /// meters and glitch counters once a second. Lets the pipeline be checked without making sound.
@@ -38,6 +38,11 @@ enum SelfTest {
         let presetName = value(after: "--preset") ?? PresetStore.defaultPresetName
         if let p = PresetStore().preset(named: presetName) { engine.mixer = p.mixer }
         if arguments.contains("--autotune") { engine.mixer.channels[0].autotune.enabled = true }
+        // `--autokey`: CH 1 autotune follows the detected key of the app channels (use with `--app`).
+        if arguments.contains("--autokey") {
+            engine.mixer.channels[0].autotune.enabled = true
+            engine.mixer.channels[0].autotune.autoKey = true
+        }
         if arguments.contains("--hardtune") {
             engine.mixer.channels[0].autotune.enabled = true
             engine.mixer.channels[0].autotune.hardTune = true
@@ -112,6 +117,14 @@ enum SelfTest {
                       + (engine.micEnabled ? "" : " | " + micOffProbe(devices)))
                 print("       " + Self.meterLine(engine))
             }
+            print("")
+            let k = engine.keySnapshot
+            print(String(format: "KEY: status %@ | estimate %@ | lock %@ | confidence %.2f | CH 1 tune %@ %@",
+                         k.status.rawValue,
+                         k.key.map { KeySnapshot.logName(key: $0, minor: k.minor) } ?? "none",
+                         k.lockedKey.map { KeySnapshot.logName(key: $0, minor: k.lockedMinor) } ?? "none",
+                         k.confidence, KeySnapshot.noteName(engine.mixer.channels[0].autotune.key),
+                         engine.mixer.channels[0].autotune.scale.rawValue))
             print("")
             print(engine.debugReport())
             engine.stop()
