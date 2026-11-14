@@ -8,7 +8,9 @@
 #
 # The package is unsigned (no Apple Developer account); a locally built .pkg carries no quarantine flag,
 # so Installer opens it directly. Copied to another Mac it needs right-click → Open.
-# Support/installer/preinstall quits a running MuzicBox first so the new copy replaces it cleanly.
+# Support/installer/preinstall quits a running MuzicBox first so the new copy replaces it cleanly, and
+# removes a pre-rename (LiveMic) bundle; postinstall moves the app back if Installer diverted it to
+# /Applications/MuzicBox.localized because of that old bundle.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
