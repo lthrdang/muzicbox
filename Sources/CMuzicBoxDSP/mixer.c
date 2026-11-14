@@ -146,6 +146,13 @@ static void strip_process(MBMixer *m, MBStrip *s, uint32_t nch, const AudioBuffe
         mb_meter_commit(&s->inMeter, peak, frames ? sumSq / (float)(frames * nch) : 0.0f, clips, frames, sr);
     }
 
+    // 1b. Key tap: post-trim, before every kernel, fader and mute (mono as is, stereo as (L+R)/2).
+    if (mb_load_i32(&s->keySource) && m->keyTap.mix) {
+        float *mix = m->keyTap.mix;
+        if (nch > 1) for (uint32_t i = 0; i < frames; i++) mix[i] += 0.5f * (x0[i] + x1[i]);
+        else for (uint32_t i = 0; i < frames; i++) mix[i] += x0[i];
+    }
+
     // 2. Kernels, in place on the strip buffers.
     AudioBufferList *abl = s->abl;
     abl->mNumberBuffers = nch;
@@ -226,6 +233,63 @@ static void strip_process(MBMixer *m, MBStrip *s, uint32_t nch, const AudioBuffe
     mb_meter_commit(&s->outMeter, peak, frames ? sumSq / (float)frames : 0.0f, clips, frames, sr);
 }
 
+// MARK: - Key tap
+
+/// Clears the ring and the filter, and computes the anti-alias coefficients. Not real-time.
+static void key_tap_reset(MBMixer *m) {
+    MBKeyTap *t = &m->keyTap;
+    memset(t->ring, 0, sizeof(t->ring));
+    __atomic_store_n(&t->writePos, 0, __ATOMIC_RELEASE);
+    // 4th-order Butterworth = two sections with Q = 1/(2cos(π/8)) and 1/(2cos(3π/8)).
+    t->lp[0] = mb_biquad_lowpass(m->sampleRate, 4500.0, 0.54119610);
+    t->lp[1] = mb_biquad_lowpass(m->sampleRate, 4500.0, 1.30656296);
+    memset(t->z, 0, sizeof(t->z));
+    t->phase = 0;
+}
+
+/// Low-passes the scratch mix, keeps every MB_KEY_DECIMATION-th sample, writes it into the ring and
+/// publishes the write position. Real-time safe (no allocation, locks or logging).
+static void key_tap_commit(MBMixer *m, uint32_t frames) {
+    MBKeyTap *t = &m->keyTap;
+    const float *mix = t->mix;
+    const MBBiquadCoefs k0 = t->lp[0], k1 = t->lp[1];
+    float a1 = t->z[0][0], a2 = t->z[0][1], b1 = t->z[1][0], b2 = t->z[1][1];
+    uint32_t phase = t->phase;
+    const uint64_t wp = t->writePos;
+    uint64_t w = wp;
+    for (uint32_t i = 0; i < frames; i++) {
+        const float x = mix[i];
+        float y = k0.b0 * x + a1;
+        a1 = k0.b1 * x - k0.a1 * y + a2;
+        a2 = k0.b2 * x - k0.a2 * y;
+        const float x2 = y;
+        y = k1.b0 * x2 + b1;
+        b1 = k1.b1 * x2 - k1.a1 * y + b2;
+        b2 = k1.b2 * x2 - k1.a2 * y;
+        if (++phase == MB_KEY_DECIMATION) {
+            phase = 0;
+            t->ring[w & (MB_KEY_RING - 1)] = y;
+            w++;
+        }
+    }
+    // Flush denormals (the filter rings out to zero when no strip feeds the tap).
+    if (fabsf(a1) < 1e-20f) a1 = 0.0f;
+    if (fabsf(a2) < 1e-20f) a2 = 0.0f;
+    if (fabsf(b1) < 1e-20f) b1 = 0.0f;
+    if (fabsf(b2) < 1e-20f) b2 = 0.0f;
+    t->z[0][0] = a1; t->z[0][1] = a2; t->z[1][0] = b1; t->z[1][1] = b2;
+    t->phase = phase;
+    __atomic_store_n(&t->writePos, w, __ATOMIC_RELEASE);
+}
+
+uint64_t mb_mixer_key_write_pos(const MBMixer *m) { return __atomic_load_n(&m->keyTap.writePos, __ATOMIC_ACQUIRE); }
+
+void mb_mixer_key_read(const MBMixer *m, uint64_t from, float *dst, uint32_t count) {
+    for (uint32_t i = 0; i < count; i++) dst[i] = m->keyTap.ring[(from + i) & (MB_KEY_RING - 1)];
+}
+
+double mb_mixer_key_rate(const MBMixer *m) { return m->sampleRate / MB_KEY_DECIMATION; }
+
 // MARK: - Mixer
 
 void mb_mixer_init(MBMixer *m) {
@@ -236,6 +300,8 @@ void mb_mixer_init(MBMixer *m) {
 
 void mb_mixer_deallocate(MBMixer *m) {
     for (int i = 0; i < MB_MIXER_STRIPS; i++) strip_deallocate(&m->strip[i]);
+    free(m->keyTap.mix);
+    m->keyTap.mix = NULL;
     for (int b = 0; b < MB_MIXER_BUSES; b++)
         for (int c = 0; c < 2; c++) { free(m->bus[b][c]); m->bus[b][c] = NULL; }
     free(m->soloRamp);
@@ -257,9 +323,12 @@ bool mb_mixer_allocate(MBMixer *m, uint32_t maxFrames, double sampleRate) {
         }
     m->soloRamp = (float *)calloc(maxFrames, sizeof(float));
     ok = ok && m->soloRamp;
+    m->keyTap.mix = (float *)calloc(maxFrames, sizeof(float));
+    ok = ok && m->keyTap.mix;
     for (int i = 0; i < MB_MIXER_STRIPS && ok; i++) ok = strip_allocate(&m->strip[i], maxFrames, m->sampleRate);
     if (!ok) { mb_mixer_deallocate(m); return false; }
     m->maxFrames = maxFrames;
+    key_tap_reset(m);
     m->soloMix = mb_mixer_solo_active(m) ? 1.0f : 0.0f;
     for (int b = 0; b < MB_MIXER_BUSES; b++) m->busMeter[b].meanSquare = 0.0f;
     return true;
@@ -320,12 +389,14 @@ void mb_mixer_process(MBMixer *m, const AudioBufferList *capture, uint32_t frame
         m->soloMix = snap(sm, soloTarget);
     }
 
+    memset(m->keyTap.mix, 0, frames * sizeof(float));
     for (int i = 0; i < MB_MIXER_STRIPS; i++) {
         MBStrip *s = &m->strip[i];
         uint32_t nch = load_u32(&s->channels);
         if (nch == 0) continue;   // inactive: zero CPU (meters were silenced by set_source)
         strip_process(m, s, nch > 2 ? 2 : nch, capture, frames);
     }
+    key_tap_commit(m, frames);
     for (int b = 0; b < MB_MIXER_BUSES; b++) bus_meter(m, b, frames);
 }
 
@@ -381,6 +452,7 @@ void mb_strip_set_fader(MBStrip *s, float db, bool muted) {
     mb_store_i32(&s->muted, muted ? 1 : 0);
 }
 void mb_strip_set_solo(MBStrip *s, bool solo) { mb_store_i32(&s->solo, solo ? 1 : 0); }
+void mb_strip_set_key_source(MBStrip *s, bool on) { mb_store_i32(&s->keySource, on ? 1 : 0); }
 void mb_strip_set_balance(MBStrip *s, float balance) { mb_store_f(&s->balance, balance); }
 void mb_strip_set_main(MBStrip *s, bool on) { mb_store_i32(&s->mainOn, on ? 1 : 0); }
 void mb_strip_set_mon(MBStrip *s, float db, bool pre) {

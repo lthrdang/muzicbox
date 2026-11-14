@@ -11,6 +11,13 @@
 //     → fader × mute (smoothed)                          ← "post" tap
 //     → output meter → sends: MAIN (assign), MON, SUB, FX
 //
+// Key tap (music analysis, off the buses): every active strip with `keySource` set adds its signal right
+// after trim/polarity (mono as is, stereo as (L+R)/2) and BEFORE the clean stage, FS, tune, PEQ, comp,
+// fader and mute. So mute, fader and EQ never change what the tap hears. After all strips the mix is
+// low-passed (4th-order Butterworth ≈ 4.5 kHz), decimated by MB_KEY_DECIMATION and pushed into a
+// lock-free single-producer ring read by a non-real-time analysis thread (mb_mixer_key_*). With no key
+// source the ring still advances with zeros, so the reader sees silence and time keeps moving.
+//
 // Choices:
 // - Mono strip → stereo with constant-power pan (sin/cos, −3 dB at centre). Stereo strip → balance
 //   (0 dB both sides at centre; turning right fades the left side linearly to −∞ at full right).
@@ -90,7 +97,8 @@ typedef struct {
     int32_t invert;
     int32_t fsAssigned;      // run the feedback suppressor
     int32_t tuneAssigned;    // run the autotune
-    float faderDb;           // ≤ −90 = −∞
+    int32_t keySource;       // feeds the key tap (pre-processing, pre-fader, pre-mute)
+    float faderDb;          // ≤ −90 = −∞
     int32_t muted;
     int32_t solo;
     float balance;           // −1 (left) … 0 … +1 (right)
@@ -120,8 +128,25 @@ typedef struct {
 typedef enum { MBBusMain = 0, MBBusMon = 1, MBBusSub = 2, MBBusFX = 3 } MBBus;
 #define MB_MIXER_BUSES 4
 
+/// Music analysis ring: a decimated mono copy of the key-source strips (single producer: the audio
+/// thread; single consumer: the analysis thread).
+#define MB_KEY_RING 65536       // power of two, ~21.8 s at 12 kHz
+#define MB_KEY_DECIMATION 4
+
+typedef struct {
+    // Analysis ring (audio writes, analysis thread reads)
+    float ring[MB_KEY_RING];
+    uint64_t writePos;          // decimated samples written since allocate (release/acquire)
+    // Audio-thread state
+    MBBiquadCoefs lp[2];        // anti-alias low-pass: 2 Butterworth sections (Q 0.5412, 1.3066) ≈ 4.5 kHz
+    float z[2][2];              // [section][z1,z2]
+    uint32_t phase;             // input samples since the last kept sample (0 … MB_KEY_DECIMATION−1)
+    float *mix;                 // scratch: sum of the key-source strips (maxFrames)
+} MBKeyTap;
+
 typedef struct {
     MBStrip strip[MB_MIXER_STRIPS];
+    MBKeyTap keyTap;
     // Audio-thread state
     double sampleRate;
     uint32_t maxFrames;
@@ -150,6 +175,14 @@ uint64_t mb_mixer_bus_clips(const MBMixer *m, int32_t bus);
 /// True when any active strip is soloed (MON = PFL).
 bool mb_mixer_solo_active(const MBMixer *m);
 
+// Key tap (analysis thread). The ring holds the key-source mix at mb_mixer_key_rate().
+/// Absolute count of decimated samples written (acquire).
+uint64_t mb_mixer_key_write_pos(const MBMixer *m);
+/// Copies `count` samples starting at absolute position `from` (caller keeps from ≥ writePos − MB_KEY_RING).
+void mb_mixer_key_read(const MBMixer *m, uint64_t from, float *dst, uint32_t count);
+/// Sample rate of the ring: sampleRate / MB_KEY_DECIMATION.
+double mb_mixer_key_rate(const MBMixer *m);
+
 // Strip parameters (any thread; atomics).
 void mb_strip_set_trim(MBStrip *s, float db);
 void mb_strip_set_invert(MBStrip *s, bool invert);
@@ -167,6 +200,8 @@ void mb_strip_set_comp(MBStrip *s, bool enabled, float thresholdDb, float ratio,
                        float releaseMs, float makeupDb);
 void mb_strip_set_fader(MBStrip *s, float db, bool muted);
 void mb_strip_set_solo(MBStrip *s, bool solo);
+/// Makes the strip a key-tap source (taken after trim/polarity, before any processing, fader or mute).
+void mb_strip_set_key_source(MBStrip *s, bool on);
 void mb_strip_set_balance(MBStrip *s, float balance);
 void mb_strip_set_main(MBStrip *s, bool on);
 void mb_strip_set_mon(MBStrip *s, float db, bool pre);
