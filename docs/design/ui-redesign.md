@@ -222,8 +222,8 @@ Page content (parameters, ranges, help text) is unchanged except where listed be
 
 ## What would change in the code
 
-No engine, DSP, preset or remote-protocol change. Everything is in `Sources/LiveMic/UI` and
-`Sources/LiveMic/Remote/RemotePage.swift`.
+No engine, DSP, preset or remote-protocol change. Everything is in `Sources/MuzicBox/UI` and
+`Sources/MuzicBox/Remote/RemotePage.swift`.
 
 1. **Tokens** — `Controls.swift`: replace the `Console` palette with the tokens above (surfaces, text,
    section code, status, LCD); add font helpers (condensed label, mono value). Remove ad-hoc
@@ -232,7 +232,7 @@ No engine, DSP, preset or remote-protocol change. Everything is in `Sources/Live
    `StripPanel`, `Scribble`; add `LCDReadout`, `StateLight`, `SlideSwitch`, `SegmentedKeys`,
    `ConsoleMenu` (styled `Menu` label). `MeterLayers.swift`: segment mask, new thresholds
    (−12 / −3 dBFS), clip outline with 2 s hold, grey "ghost" mode.
-3. **Top bar** — `MixerView.swift`: hidden title bar in `LiveMicApp.swift`; add MUTE ALL / PANIC and
+3. **Top bar** — `MixerView.swift`: hidden title bar in `MuzicBoxApp.swift`; add MUTE ALL / PANIC and
    the state light; move device names into one route readout; health cluster opens Chẩn đoán.
    `TopBarTier` keeps its breakpoints with the new drop-out order.
 4. **Editor navigation** — `MixerView.swift` / `ScreenView.swift`: add a `MixerContext`

@@ -49,7 +49,7 @@ lm_io_render
 
 Why C and not AVAudioEngine nodes per strip: deterministic bus ordering (sends computed before the engine runs), click-free smoothed send/pan/fader gains, no per-destination AVAudioMixing quirks, and 8 strips cost far less than 8×5 AU nodes. The engine keeps only what needs Apple AUs: FX (delay/reverb), main PEQ, limiter.
 
-### C mixer core (`Sources/CLiveMicDSP/mixer.c`, `include/LMMixer.h`)
+### C mixer core (`Sources/CMuzicBoxDSP/mixer.c`, `include/LMMixer.h`)
 
 - `LMStrip` owns permanent instances of the existing kernels (`LMCleanStage`, `LMFSStage`, `LMTuneStage`, `LMCompStage`) + a new `LMPEQ` (4 RBJ biquads, coefficient formulas identical to `Response.swift` so the UI curve is exact) + scratch buffers. Allocated once per run (`lm_mixer_allocate`), never in the render loop.
 - Strip channel count 1 (mono source) or 2 (stereo pair / app tap). Mono → stereo with constant-power pan (−3 dB centre); stereo → balance (attenuate the opposite side, 0 dB at centre).
@@ -61,10 +61,10 @@ Why C and not AVAudioEngine nodes per strip: deterministic bus ordering (sends c
 - `LM_MAX_CHANNELS` raised to 64 (8 taps × 2 + a large interface).
 - CPU budget: 8 stereo strips with HPF+gate+PEQ+comp (FS/tune off) at 128 frames / 48 kHz must take < 10 % of the buffer period in a release build (test).
 
-### Swift model (`LiveMicCore`)
+### Swift model (`MuzicBoxCore`)
 
 - `MixerSettings` (a scene): `channels: [ChannelSettings]` (always 8), `fx: FXBusSettings` (delay, reverb, return level/mute), `limiter`, `version`.
-- `ChannelSettings`: name, inputGainDb, polarity, highPass, gate, preampComp, feedback(+ fixed notches), autotune, eq (`PEQ`), compressor (C only; legacy `.apple` migrates to `.liveMic`), balance, sends (main/mon/sub/fx levels + pre flags).
+- `ChannelSettings`: name, inputGainDb, polarity, highPass, gate, preampComp, feedback(+ fixed notches), autotune, eq (`PEQ`), compressor (C only; legacy `.apple` migrates to `.muzicBox`), balance, sends (main/mon/sub/fx levels + pre flags).
 - Not in presets (system/routing state, persisted separately): each channel's **source**, **fader**, **mute**, solo; master volume/mute; monitor master; sub settings; main PEQ; mic enabled; devices (input, output, sub, monitor).
 - Migration (lenient decode stays): old `ChainSettings` preset → channel 1 = old mic chain; old delay/reverb → FX bus with CH 1 FX send derived from the old mix %; old `appChannel` (trim + 3-band EQ) → channel 2 (low shelf / peak / high shelf PEQ). Old routing (`appSource`) → channel 2 source.
 - FS / autotune: at most 2 channels each (model enforces; UI explains). One `FeedbackSuppressor` (detector thread) per FS-enabled strip.
