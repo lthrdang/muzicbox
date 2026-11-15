@@ -147,7 +147,7 @@ nobody bumps a version by hand.
   real audio devices): Settings → Actions → Runners → New self-hosted runner, follow the steps on the
   Mac, then add the repository variable `MACOS_RUNNER` (Settings → Secrets and variables → Actions →
   Variables) set to the runner's label, e.g. `self-hosted`. Without the variable the jobs use
-  `macos-15`. The runner executes the code of every pull request in the repository, so use it only
+  `macos-26` (the code needs the macOS 26 SDK). The runner executes the code of every pull request in the repository, so use it only
   while you are the only one who can open pull requests, ideally as a separate macOS user account.
 
 ## MIC ON / OFF (releasing the mic)

@@ -88,7 +88,8 @@ jobs:
     name: Test, build and package (macOS)
     needs: plan
     if: needs.plan.outputs.build == 'true'
-    runs-on: ${{ vars.MACOS_RUNNER || 'macos-15' }}
+    # macos-26: the code needs the macOS 26 SDK (see ci.yml).
+    runs-on: ${{ vars.MACOS_RUNNER || 'macos-26' }}
     permissions:
       contents: read
     timeout-minutes: 60

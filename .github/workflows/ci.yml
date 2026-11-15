@@ -60,7 +60,9 @@ jobs:
   macos:
     name: Test and build (macOS)
     if: github.event.action != 'edited'
-    runs-on: ${{ vars.MACOS_RUNNER || 'macos-15' }}
+    # macos-26: the code uses macOS 26 SDK APIs (CATapDescription.bundleIDs), absent from the
+    # Xcode 16 toolchain on macos-15.
+    runs-on: ${{ vars.MACOS_RUNNER || 'macos-26' }}
     permissions:
       contents: read
     timeout-minutes: 45
