@@ -108,6 +108,9 @@ g tag v0.1.0
 g tag v1.0.0
 commit "fix: after 1.0"
 git_check "git: newest of several tags wins" 1.0.1
+g tag v1.0.1
+g checkout -q HEAD~1
+git_check "git: HEAD behind a newer release tag → refused" "<exit 2>"
 
 echo "$((cases - failures))/$cases passed"
 ((failures == 0))

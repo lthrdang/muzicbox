@@ -119,6 +119,12 @@ nobody bumps a version by hand.
   version is `0.x`). If only `docs` / `chore` / `ci` / `test` / `refactor` / `style` / `build` (or
   non-conventional) commits landed, nothing is released. With no tag yet the base is `0.0.3`.
   `scripts/next-version.sh --base` prints the version it starts from.
+- **Merge setting.** CI checks the PR title, and the version is computed from the commit subjects on
+  `main`. They match only with **squash merge, defaulting to the PR title** (Settings → General →
+  Pull Requests: allow squash merging only, default message "Pull request title"). With merge
+  commits, every commit of the branch counts and its subjects are not checked.
+- **Re-runs.** Only the commit at the tip of `main` is released: re-running an old release run fails
+  instead of publishing an older version. If publishing failed, use "Re-run failed jobs".
 - **What a release contains.** The tag `vX.Y.Z`, a GitHub release with generated notes, and the
   assets `MuzicBox-X.Y.Z.pkg`, `MuzicBox-X.Y.Z.zip` (the ad-hoc signed app) and `SHA256SUMS.txt`.
   The version is stamped into the bundle only (`MUZICBOX_VERSION` / `MUZICBOX_BUILD` in
@@ -141,7 +147,8 @@ nobody bumps a version by hand.
   real audio devices): Settings → Actions → Runners → New self-hosted runner, follow the steps on the
   Mac, then add the repository variable `MACOS_RUNNER` (Settings → Secrets and variables → Actions →
   Variables) set to the runner's label, e.g. `self-hosted`. Without the variable the jobs use
-  `macos-15`.
+  `macos-15`. The runner executes the code of every pull request in the repository, so use it only
+  while you are the only one who can open pull requests, ideally as a separate macOS user account.
 
 ## MIC ON / OFF (releasing the mic)
 

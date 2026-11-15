@@ -21,15 +21,16 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  checks:
-    name: Title and version rules
+  # Independent of the other jobs: a bad title never skips the tests, and fixing the title (an
+  # `edited` run) re-runs only this job.
+  title:
+    name: PR title (Conventional Commits)
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
+    permissions: {}
     timeout-minutes: 5
     steps:
-      - name: Check the PR title (Conventional Commits)
-        if: github.event_name == 'pull_request'
+      - name: Check the PR title
         env:
           TITLE: ${{ github.event.pull_request.title }}
         run: |
@@ -41,18 +42,23 @@ jobs:
             exit 1
           fi
 
+  version-rules:
+    name: next-version.sh fixture test
+    if: github.event.action != 'edited'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 5
+    steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: github.event.action != 'edited'
         with:
           persist-credentials: false
 
-      - name: next-version.sh fixture test
-        if: github.event.action != 'edited'
+      - name: Fixture test
         run: bash scripts/tests/next-version-test.sh
 
   macos:
     name: Test and build (macOS)
-    needs: checks
     if: github.event.action != 'edited'
     runs-on: ${{ vars.MACOS_RUNNER || 'macos-15' }}
     permissions:

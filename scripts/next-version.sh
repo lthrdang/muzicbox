@@ -65,12 +65,13 @@ bump() {
   esac
 }
 
-# Prints the newest vX.Y.Z tag reachable from HEAD, or nothing.
-last_tag() {
-  local tag
+# Prints the newest vX.Y.Z tag in the output of `git tag --list ARGS…`, or nothing.
+newest_tag() {
+  local tags tag
+  tags="$(git tag --list 'v*' --sort=-v:refname "$@")" # a git failure stops the script here
   while IFS= read -r tag; do
     if [[ "${tag#v}" =~ $SEMVER_RE ]]; then echo "$tag"; return 0; fi
-  done < <(git tag --list 'v*' --merged HEAD --sort=-v:refname)
+  done <<<"$tags"
 }
 
 case "${1:-}" in
@@ -82,13 +83,21 @@ case "${1:-}" in
     [[ $# -le 1 ]] || die "usage: next-version.sh [--base | --stdin BASE]"
     cd "$(dirname "$0")/.."
     git rev-parse --verify --quiet HEAD >/dev/null || die "not in a git repository with commits"
-    tag="$(last_tag)"
+    # A shallow clone would hide tags and history and silently fall back to the default base.
+    [[ "$(git rev-parse --is-shallow-repository)" == false ]] || die "shallow clone; fetch the full history"
+    tag="$(newest_tag --merged HEAD)"
+    # HEAD behind a newer release (a re-run of an old push, a force-push): computing from the older
+    # tag would produce a stale, lower version. Refuse instead.
+    newest="$(newest_tag)"
+    if [[ -n "$newest" && "$newest" != "$tag" ]]; then
+      die "HEAD does not contain the newest release tag $newest (last reachable: ${tag:-none})"
+    fi
     base="${tag#v}"
     base="${base:-$DEFAULT_BASE}"
     if [[ "${1:-}" == "--base" ]]; then echo "$base"; exit 0; fi
     range="HEAD"
     if [[ -n "$tag" ]]; then range="$tag..HEAD"; fi
-    level="$(git log --format='%B%x00' "$range" | bump_level)"
+    level="$(git log --no-show-signature --format='%B%x00' "$range" | bump_level)"
     bump "$base" "$level"
     ;;
   *)

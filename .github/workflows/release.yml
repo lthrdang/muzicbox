@@ -19,9 +19,12 @@ on:
 
 permissions: {}
 
-# One run at a time, never cancelled: each run sees the tags of the previous one.
+# Publishing runs go one at a time and are never cancelled while running, so each sees the tags of
+# the previous one (a newer pending push still replaces an older pending one, which is harmless: it
+# contains those commits). Dry runs use their own group per branch so they never displace a pending
+# release run.
 concurrency:
-  group: release
+  group: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run != false && format('release-dry-run-{0}', github.ref) || 'release' }}
   cancel-in-progress: false
 
 jobs:
@@ -51,7 +54,9 @@ jobs:
           next="$(bash scripts/next-version.sh)"
           base="$(bash scripts/next-version.sh --base)"
           version="$next" build=false publish=false
-          if [[ "$EVENT" == workflow_dispatch && "$DRY_RUN" == true ]]; then
+          # Publishing is the explicit case: a push, or a manual run with dry_run exactly false.
+          # Anything else is a dry run.
+          if [[ "$EVENT" != push && ! ( "$EVENT" == workflow_dispatch && "$DRY_RUN" == false ) ]]; then
             build=true
             if [[ -z "$version" ]]; then
               version="$base"
@@ -135,8 +140,12 @@ jobs:
     name: Tag and publish the release
     needs: [plan, build]
     # Only reached when plan decided to publish: a push to main (or a manual run on main with dry_run
-    # off) with a non-empty version. A dry run never sets publish.
-    if: needs.plan.outputs.publish == 'true' && needs.plan.outputs.version != '' && needs.build.result == 'success'
+    # off) with a non-empty version. The event, branch and dry_run are checked here again so that a
+    # mistake in the plan script alone cannot publish.
+    if: >-
+      needs.plan.outputs.publish == 'true' && needs.plan.outputs.version != '' &&
+      needs.build.result == 'success' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false))
     runs-on: ubuntu-latest
     permissions:
       contents: write # create the tag and the release
@@ -155,22 +164,26 @@ jobs:
           cd dist
           sha256sum -c SHA256SUMS.txt
 
-      - name: Tag the commit
+      - name: Check that this commit is still the tip of main
         run: |
+          # A re-run of an old push, or a push that landed meanwhile: never release a commit that is
+          # no longer the tip of main (the newer run releases these commits too).
+          tip="$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)"
+          if [[ "$tip" != "$SHA" ]]; then
+            echo "::error::main is at $tip, not $SHA; not releasing an outdated commit."
+            exit 1
+          fi
           # matching-refs answers [] when the tag does not exist; any API error fails the step.
           existing="$(gh api "repos/$GH_REPO/git/matching-refs/tags/v$VERSION" \
             --jq '.[] | select(.ref == "refs/tags/v" + env.VERSION) | .object.sha')"
-          if [[ -z "$existing" ]]; then
-            gh api "repos/$GH_REPO/git/refs" -f "ref=refs/tags/v$VERSION" -f "sha=$SHA" >/dev/null
-            echo "Created tag v$VERSION at $SHA"
-          elif [[ "$existing" == "$SHA" ]]; then
-            echo "Tag v$VERSION already points at $SHA (re-run)"
-          else
+          if [[ -n "$existing" && "$existing" != "$SHA" ]]; then
             echo "::error::Tag v$VERSION already exists at $existing, not $SHA"
             exit 1
           fi
 
-      - name: Create the GitHub release
+      # gh creates the tag v$VERSION at $SHA together with the release (or reuses the tag when a
+      # re-run finds it already at $SHA), so a failure never leaves a tag without a release.
+      - name: Tag the commit and create the GitHub release
         run: |
           cat > notes.md <<'EOF'
           ## Install
@@ -185,7 +198,8 @@ jobs:
           Check the downloads with `shasum -a 256 -c SHA256SUMS.txt`.
           EOF
           gh release create "v$VERSION" \
-            --verify-tag \
+            --target "$SHA" \
+            --latest \
             --title "MuzicBox $VERSION" \
             --notes-file notes.md \
             --generate-notes \
