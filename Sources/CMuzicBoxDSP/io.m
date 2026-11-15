@@ -102,8 +102,8 @@ OSStatus mb_io_render(void *refCon, AudioUnitRenderActionFlags *flags, const Aud
     mb_add_u64(&io->cycles, 1);
 
     // Recorder: one cycle per IO cycle, opened before anything can return early. With an idle
-    // recorder this is a single atomic load.
-    MBRecorder *rec = __atomic_load_n(&io->recorder, __ATOMIC_RELAXED);
+    // recorder this is a single atomic load of its state.
+    MBRecorder *rec = __atomic_load_n(&io->recorder, __ATOMIC_ACQUIRE);
     if (rec) mb_rec_begin(rec, frames);
 
     if (ts && (ts->mFlags & kAudioTimeStampSampleTimeValid)) {
@@ -275,7 +275,7 @@ bool mb_io_test_inject_capture(MBIO *io, const float *samples, uint32_t channels
 }
 
 void mb_io_set_recorder(MBIO *io, MBRecorder *recorder) {
-    __atomic_store_n(&io->recorder, recorder, __ATOMIC_RELAXED);
+    __atomic_store_n(&io->recorder, recorder, __ATOMIC_RELEASE);
 }
 
 void mb_io_set_sub(MBIO *io, MBSubStage *sub, uint32_t subOffset, uint32_t subChannels) {

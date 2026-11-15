@@ -33,21 +33,22 @@
 // The configuration (armedMask, tap) and the IO thread's private fields are plain: they are written by
 // mb_rec_arm only while the recorder is Idle and reach the IO thread through the release store of
 // state = Active; the IO thread's last writes reach control through its release CAS back to Idle.
+// cycOpen is the one private field the IO thread also reads while Idle (every tap checks it), so no
+// other thread writes it while an IO thread may run: only mb_rec_init (before attaching) and
+// mb_rec_halt (no IO thread) do.
 //
 // Attachment pointers (MBIO.recorder, MBMixer.recorder, MBOutputStage.recorder; set with
-// mb_io_set_recorder, mb_mixer_set_recorder, mb_output_set_recorder): relaxed store by control, relaxed
-// load by the IO thread, once per cycle or block. Relaxed is enough because the pointer itself carries
-// no data: everything the IO thread reads through it is published by the recorder's own `state`
-// (release/acquire), and the taps only act inside a cycle the IO thread opened itself. The pointee must
-// outlive the attachment. Attach before the take starts; detach only while the recorder is Idle or the
+// mb_io_set_recorder, mb_mixer_set_recorder, mb_output_set_recorder): release store by control, acquire
+// load by the IO thread, once per cycle or block, so an initialised recorder may be attached while the
+// AUHAL runs (the release store publishes mb_rec_init's writes). The pointee must outlive the attachment. Attach before the take starts; detach only while the recorder is Idle or the
 // AUHAL is stopped (a pointer swapped mid-take would leave that tap's channels zero-filled).
 //
 // State machine and quiescence:
 //   Idle ──mb_rec_start──▶ Active ──mb_rec_stop──▶ Stopping ──(IO thread, next cycle)──▶ Idle
 // The IO thread acknowledges a stop at the start of its next cycle: it opens no cycle, flushes a
 // pending gap if the queue has room, and moves Stopping → Idle. Once control reads Idle, the IO thread
-// no longer touches any recorder field (an Idle recorder costs one atomic load per cycle), the write
-// position is final, and mb_rec_arm is legal. If the IO thread is not running (AUHAL stopped or
+// writes no recorder field and reads only `state` (one atomic load per cycle) and its own cycOpen flag
+// (a plain read per tap point); the write position is final, and mb_rec_arm is legal. If the IO thread is not running (AUHAL stopped or
 // disposed, device lost) the acknowledgement never comes: the caller waits with a timeout, makes sure
 // the AUHAL is stopped (AudioOutputUnitStop has returned), then calls mb_rec_halt.
 // A take must not span an engine restart: stop or halt it before the AUHAL is disposed.
@@ -123,13 +124,13 @@ static inline uint32_t mb_rec_mix_channel(uint32_t side) { return MB_REC_MIX_CHA
 
 void mb_rec_init(MBRecorder *r);
 /// Allocates the ring (`capacityFrames` rounded up to a power of two; 0 = MB_REC_DEFAULT_CAPACITY) and
-/// touches every page, so the IO thread never takes a first-touch page fault. Meant to be called once
+/// touches and pins every page, so the IO thread never takes a first-touch page fault. Meant to be called once
 /// and kept for the app's lifetime. Only while Idle and attached to no running IO. False on failure.
 bool mb_rec_allocate(MBRecorder *r, uint32_t capacityFrames);
-/// Only while Idle, attached to nothing and with no consumer running.
+/// Only while Idle (ignored otherwise), attached to nothing and with no consumer running.
 void mb_rec_deallocate(MBRecorder *r);
 /// Configures the next take and resets positions, the gap queue and the counters (a take starts at
-/// position 0). `channelMask`: bit c = record ring channel c; arm only channels a tap will write (a
+/// position 0), and pages the ring back in if it sat idle for long. `channelMask`: bit c = record ring channel c; arm only channels a tap will write (a
 /// mono strip's right channel or an inactive strip would be zero-filled and counted as unwritten).
 /// `tap`: MBRecTap for the strip channels. Legal only while Idle (acknowledged by the IO thread or
 /// forced by mb_rec_halt) and while the consumer is not reading. False when not Idle or not allocated.

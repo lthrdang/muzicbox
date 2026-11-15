@@ -406,7 +406,7 @@ void mb_mixer_process(MBMixer *m, const AudioBufferList *capture, uint32_t frame
 
     // Recorder: resolved once per block. No recorder, or no open cycle (idle, or the cycle was
     // dropped) → the strips skip their taps.
-    MBRecorder *rec = __atomic_load_n(&m->recorder, __ATOMIC_RELAXED);
+    MBRecorder *rec = __atomic_load_n(&m->recorder, __ATOMIC_ACQUIRE);
     const int32_t recTap = rec ? mb_rec_cycle_tap(rec) : -1;
     if (recTap < 0) rec = NULL;
 
@@ -422,7 +422,7 @@ void mb_mixer_process(MBMixer *m, const AudioBufferList *capture, uint32_t frame
 }
 
 void mb_mixer_set_recorder(MBMixer *m, MBRecorder *recorder) {
-    __atomic_store_n(&m->recorder, recorder, __ATOMIC_RELAXED);
+    __atomic_store_n(&m->recorder, recorder, __ATOMIC_RELEASE);
 }
 
 const float *mb_mixer_bus(const MBMixer *m, int32_t bus, int32_t channel) {

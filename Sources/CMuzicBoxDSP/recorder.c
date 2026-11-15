@@ -1,6 +1,7 @@
 #include "CMuzicBoxDSP.h"
 
 #include <stdlib.h>
+#include <sys/mman.h>
 #include <string.h>
 
 // See MBRecorder.h for the threads, the state machine and the memory ordering of every field.
@@ -26,7 +27,20 @@ static inline bool state_cas(int32_t *p, int32_t from, int32_t to) {
 
 void mb_rec_init(MBRecorder *r) { memset(r, 0, sizeof(*r)); }
 
+/// Brings every page of the ring into memory (an idle ring may have been compressed or paged out),
+/// so the IO thread does not fault on its first pass. Not real-time.
+static void touch_pages(const MBRecorder *r) {
+    const size_t bytes = (size_t)MB_REC_CHANNELS * r->capacity * sizeof(float);
+    volatile const char *p = (volatile const char *)r->storage;
+    char sink = 0;
+    for (size_t i = 0; i < bytes; i += 4096) sink ^= p[i];
+    (void)sink;
+}
+
 void mb_rec_deallocate(MBRecorder *r) {
+    // Refused while a take is running: the IO thread would write through a freed pointer.
+    if (__atomic_load_n(&r->state, __ATOMIC_ACQUIRE) != MBRecIdle) return;
+    if (r->storage) munlock(r->storage, (size_t)MB_REC_CHANNELS * r->capacity * sizeof(float));
     free(r->storage);
     r->storage = NULL;
     r->capacity = 0;
@@ -43,10 +57,11 @@ bool mb_rec_allocate(MBRecorder *r, uint32_t capacityFrames) {
     const size_t bytes = (size_t)MB_REC_CHANNELS * cap * sizeof(float);
     float *p = (float *)calloc(1, bytes);
     if (!p) return false;
-    // Touch every page now: calloc memory is mapped lazily, and the first write to a page must not
-    // happen on the IO thread.
+    // Write to every page now: calloc memory is mapped lazily, and the first write to a page must not
+    // happen on the IO thread. Then pin the pages (best effort; mb_rec_arm re-touches them anyway).
     volatile char *touch = (volatile char *)p;
     for (size_t i = 0; i < bytes; i += 4096) touch[i] = 0;
+    (void)mlock(p, bytes);
     r->storage = p;
     r->capacity = cap;
     return mb_rec_arm(r, 0, MBRecTapProcessed);
@@ -64,11 +79,14 @@ bool mb_rec_arm(MBRecorder *r, uint32_t channelMask, int32_t tap) {
     __atomic_store_n(&r->droppedCycles, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&r->tapMismatches, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&r->unwrittenCycles, 0, __ATOMIC_RELAXED);
-    r->cycOpen = 0;
+    // cycOpen is NOT written here: an attached IO thread reads it at every tap even while Idle, and
+    // it is already 0 on every route to Idle (init, the stop acknowledgement, halt). The other cycle
+    // fields are only read by the IO thread inside a cycle it opened, i.e. after the next start.
     r->cycFrames = r->cycMask = 0;
     r->cycTap = r->cycMismatch = 0;
     memset(r->cycFilled, 0, sizeof(r->cycFilled));
     r->pendingGapPos = r->pendingGapLen = 0;
+    touch_pages(r);
     return true;
 }
 

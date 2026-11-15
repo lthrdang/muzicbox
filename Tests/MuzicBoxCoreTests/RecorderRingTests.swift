@@ -115,7 +115,7 @@ private func ramp(_ start: Int, _ count: Int, scale: Float = 1) -> [Float] {
         let rec = TestRecorder(capacity: 64)
         rec.start([0, 17])
         var written = 0
-        for _ in 0..<20 {
+        for _ in 0..<21 {
             rec.cycle(48, [(0, ramp(written, 48)), (17, ramp(written, 48, scale: -0.5))])
             #expect(mb_rec_available(rec.r) == 48)
             #expect(rec.read(0, 48) == ramp(written, 48))
@@ -126,7 +126,9 @@ private func ramp(_ start: Int, _ count: Int, scale: Float = 1) -> [Float] {
         #expect(mb_rec_write_pos(rec.r) == UInt64(written) && mb_rec_read_pos(rec.r) == UInt64(written))
         #expect(mb_rec_dropped_cycles(rec.r) == 0)
 
-        // A tap that delivers its block in two slices is appended, also across the wrap.
+        // A tap that delivers its block in two slices is appended, also across the wrap: 21 × 48 frames
+        // leave the write position at ring offset 48, so the first slice (20 frames) crosses the end.
+        #expect(written % 64 == 48)
         mb_rec_begin(rec.r, 48)
         let block = ramp(written, 48)
         block.withUnsafeBufferPointer {
@@ -322,10 +324,10 @@ private func ramp(_ start: Int, _ count: Int, scale: Float = 1) -> [Float] {
         let frames = 64, cycles = 4000
         let done = DispatchSemaphore(value: 0)
 
-        let producer = Thread {
+        func produce(_ range: Range<Int>) {
             var block = [Float](repeating: 0, count: frames)
             var negated = [Float](repeating: 0, count: frames)
-            for c in 0..<cycles {
+            for c in range {
                 for i in 0..<frames {
                     block[i] = Float(c * frames + i)
                     negated[i] = -block[i]
@@ -336,6 +338,13 @@ private func ramp(_ start: Int, _ count: Int, scale: Float = 1) -> [Float] {
                 mb_rec_commit(r, true)
                 if c % 16 == 0 { usleep(50) }
             }
+        }
+        // The first 20 cycles run before the consumer exists: 16 fill the ring, 4 are dropped. So the
+        // gap path is exercised however the two threads are scheduled afterwards.
+        produce(0..<20)
+        #expect(mb_rec_dropped_cycles(r) == 4)
+        let producer = Thread {
+            produce(20..<cycles)
             done.signal()
         }
 
@@ -391,6 +400,7 @@ private func ramp(_ start: Int, _ count: Int, scale: Float = 1) -> [Float] {
         #expect(mb_rec_available(r) == 0)
         #expect(end + gapTotal == UInt64(frames * cycles), "audio + gaps = everything produced")
         #expect(gapTotal == mb_rec_dropped_frames(r))
+        #expect(gapTotal >= UInt64(4 * frames), "the overrun path was exercised")
         #expect(mb_rec_tap_mismatches(r) == 0 && mb_rec_unwritten_cycles(r) == 0)
     }
 }
