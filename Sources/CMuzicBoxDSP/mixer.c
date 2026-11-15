@@ -114,7 +114,18 @@ static bool fs_ramping(const MBFSStage *fs) {
     return false;
 }
 
-static void strip_process(MBMixer *m, MBStrip *s, uint32_t nch, const AudioBufferList *cap, uint32_t frames) {
+_Static_assert(MB_REC_STRIPS == MB_MIXER_STRIPS, "the recorder channel map covers every strip");
+
+/// Copies the strip's working buffers into its recorder channels (mono: left channel only).
+static inline void strip_record(MBRecorder *rec, const MBMixer *m, const MBStrip *s, uint32_t nch, uint32_t frames) {
+    const uint32_t i = (uint32_t)(s - m->strip);
+    mb_rec_write(rec, mb_rec_strip_channel(i, 0), s->buf[0], frames);
+    if (nch > 1) mb_rec_write(rec, mb_rec_strip_channel(i, 1), s->buf[1], frames);
+}
+
+/// `rec` is the recorder with an open cycle whose strip tap is `recTap`, or NULL.
+static void strip_process(MBMixer *m, MBStrip *s, uint32_t nch, const AudioBufferList *cap, uint32_t frames,
+                          MBRecorder *rec, int32_t recTap) {
     const double sr = m->sampleRate;
     const float k = m->coef;
     const StripTargets t = strip_targets(s, nch);
@@ -152,6 +163,8 @@ static void strip_process(MBMixer *m, MBStrip *s, uint32_t nch, const AudioBuffe
         if (nch > 1) for (uint32_t i = 0; i < frames; i++) mix[i] += 0.5f * (x0[i] + x1[i]);
         else for (uint32_t i = 0; i < frames; i++) mix[i] += x0[i];
     }
+    // 1c. Recorder raw tap: the same point, each channel on its own.
+    if (rec && recTap == MBRecTapRaw) strip_record(rec, m, s, nch, frames);
 
     // 2. Kernels, in place on the strip buffers.
     AudioBufferList *abl = s->abl;
@@ -175,6 +188,8 @@ static void strip_process(MBMixer *m, MBStrip *s, uint32_t nch, const AudioBuffe
         else if (s->compRan) mb_store_f(&s->comp.reductionDb, 0.0f);
         s->compRan = comp;
     }
+    // 2b. Recorder processed tap: after every kernel, before balance/pan, fader and mute.
+    if (rec && recTap == MBRecTapProcessed) strip_record(rec, m, s, nch, frames);
 
     // 3. Balance/pan → pre tap → fader/mute → post tap → sends and meter.
     const bool stereo = nch > 1;
@@ -389,15 +404,25 @@ void mb_mixer_process(MBMixer *m, const AudioBufferList *capture, uint32_t frame
         m->soloMix = snap(sm, soloTarget);
     }
 
+    // Recorder: resolved once per block. No recorder, or no open cycle (idle, or the cycle was
+    // dropped) → the strips skip their taps.
+    MBRecorder *rec = __atomic_load_n(&m->recorder, __ATOMIC_RELAXED);
+    const int32_t recTap = rec ? mb_rec_cycle_tap(rec) : -1;
+    if (recTap < 0) rec = NULL;
+
     memset(m->keyTap.mix, 0, frames * sizeof(float));
     for (int i = 0; i < MB_MIXER_STRIPS; i++) {
         MBStrip *s = &m->strip[i];
         uint32_t nch = load_u32(&s->channels);
         if (nch == 0) continue;   // inactive: zero CPU (meters were silenced by set_source)
-        strip_process(m, s, nch > 2 ? 2 : nch, capture, frames);
+        strip_process(m, s, nch > 2 ? 2 : nch, capture, frames, rec, recTap);
     }
     key_tap_commit(m, frames);
     for (int b = 0; b < MB_MIXER_BUSES; b++) bus_meter(m, b, frames);
+}
+
+void mb_mixer_set_recorder(MBMixer *m, MBRecorder *recorder) {
+    __atomic_store_n(&m->recorder, recorder, __ATOMIC_RELAXED);
 }
 
 const float *mb_mixer_bus(const MBMixer *m, int32_t bus, int32_t channel) {

@@ -15,6 +15,9 @@
 /// inputs, the other members' inputs and up to 8 stereo taps. Only buffer pointers scale with it.
 #define MB_MAX_CAPTURE_CHANNELS 256
 
+/// Recorder ring (MBRecorder.h). Declared here because the output stage and the mixer hold a pointer.
+typedef struct MBRecorder MBRecorder;
+
 // MARK: - Atomics
 
 static inline float mb_load_f(const float *p) { float v; __atomic_load(p, &v, __ATOMIC_RELAXED); return v; }
@@ -113,6 +116,8 @@ typedef struct {
     float cpuLoad;      // smoothed fraction of the buffer period spent rendering the chain
     float cpuPeak;      // decaying peak of the same
     uint64_t overBudget; // render cycles that took longer than the buffer period
+    // Recorder MIX tap (NULL = none): records the stage's input, before volume and mute.
+    MBRecorder *recorder;
 } MBOutputStage;
 
 void mb_output_init(MBOutputStage *s);
@@ -124,6 +129,11 @@ void mb_output_process(MBOutputStage *s, const AudioBufferList *in, AudioBufferL
 
 void mb_output_set_volume_db(MBOutputStage *s, float db);
 void mb_output_set_muted(MBOutputStage *s, bool muted);
+/// Attaches the recorder whose MIX channels this stage feeds (NULL detaches): mb_output_process copies
+/// its input (post-limiter; before master volume, mute, the restart fade-in and the safety clamp) into
+/// the recorder's open cycle. The stage must then be processed only on the IO thread, between
+/// mb_rec_begin and mb_rec_commit. The recorder must outlive the attachment. mb_output_init clears it.
+void mb_output_set_recorder(MBOutputStage *s, MBRecorder *recorder);
 float mb_output_peak(const MBOutputStage *s);
 float mb_output_rms(const MBOutputStage *s);
 uint64_t mb_output_clips(const MBOutputStage *s);
@@ -468,6 +478,9 @@ float mb_yin_ex(const float *x, double rate, float minHz, float maxHz, float thr
                 float minEnergy, float *scratchD);
 /// Nearest allowed MIDI note for `midi` (with hysteresis around `current`, −1 = none).
 float mb_tune_snap(float midi, int32_t key, int32_t scaleMask, float current);
+
+// Recorder ring (real-time side of audio recording).
+#include "MBRecorder.h"
 
 // 8-input mixer core (strips, buses, monitor stage).
 #include "MBMixer.h"

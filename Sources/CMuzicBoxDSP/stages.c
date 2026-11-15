@@ -203,6 +203,15 @@ void mb_output_process(MBOutputStage *s, const AudioBufferList *in, AudioBufferL
     uint32_t outCh = out->mNumberBuffers;
     if (inCh == 0 || outCh == 0) return;
 
+    // Recorder MIX tap: the input as it arrives (post-limiter), before volume, mute, the start fade
+    // and the clamp. Taken before the gain loop because `out` may alias `in`. No-op without an open
+    // recorder cycle.
+    MBRecorder *rec = __atomic_load_n(&s->recorder, __ATOMIC_RELAXED);
+    if (rec) {
+        mb_rec_write(rec, mb_rec_mix_channel(0), (const float *)in->mBuffers[0].mData, frames);
+        mb_rec_write(rec, mb_rec_mix_channel(1), (const float *)in->mBuffers[inCh > 1 ? 1 : 0].mData, frames);
+    }
+
     float target = db_to_lin(mb_load_f(&s->volumeDb));
     float muteTarget = mb_load_i32(&s->muted) ? 0.0f : 1.0f;
     const float coef = s->volumeCoef, step = s->muteStep;
@@ -248,6 +257,9 @@ void mb_output_process(MBOutputStage *s, const AudioBufferList *in, AudioBufferL
 
 void mb_output_set_volume_db(MBOutputStage *s, float db) { mb_store_f(&s->volumeDb, db); }
 void mb_output_set_muted(MBOutputStage *s, bool muted) { mb_store_i32(&s->muted, muted ? 1 : 0); }
+void mb_output_set_recorder(MBOutputStage *s, MBRecorder *recorder) {
+    __atomic_store_n(&s->recorder, recorder, __ATOMIC_RELAXED);
+}
 float mb_output_peak(const MBOutputStage *s) { return mb_load_f(&s->meter.peak); }
 float mb_output_rms(const MBOutputStage *s) { return mb_load_f(&s->meter.rms); }
 uint64_t mb_output_clips(const MBOutputStage *s) { return mb_load_u64(&s->meter.clips); }

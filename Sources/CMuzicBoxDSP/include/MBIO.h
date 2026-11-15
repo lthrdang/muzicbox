@@ -53,6 +53,9 @@ typedef struct {
 
     int32_t testCapture;       // mb_io_test_inject_capture: the capture holds injected samples
 
+    // Recorder (NULL = none): every IO cycle is bracketed by mb_rec_begin / mb_rec_commit.
+    MBRecorder *recorder;
+
     double sampleRate;
     double secondsPerTick;
     double expectedSampleTime;
@@ -84,6 +87,13 @@ void mb_io_set_sub(MBIO *io, MBSubStage *sub, uint32_t subOffset, uint32_t subCh
 bool mb_io_set_mixer(MBIO *io, MBMixer *mixer);
 /// Attaches the monitor stage and its device outputs (0 channels = none). Not real-time.
 void mb_io_set_monitor(MBIO *io, MBMonitorStage *monitor, uint32_t monOffset, uint32_t monChannels);
+/// Attaches the recorder (NULL detaches): mb_io_render then calls mb_rec_begin at the start of every
+/// cycle and mb_rec_commit at its end, so the taps of the mixer (mb_mixer_set_recorder) and of the
+/// output stage (mb_output_set_recorder) write into the same cycle. A cycle that only outputs silence
+/// (engine not bound, buffers not ready) still records `frames` of silence, so a take keeps its
+/// wall-clock length. The recorder must outlive the attachment; mb_io_init clears it, mb_io_allocate
+/// keeps it. Detach only while the recorder is Idle or the AUHAL is stopped.
+void mb_io_set_recorder(MBIO *io, MBRecorder *recorder);
 /// Stable pointer (valid while allocated) for mb_app_set_source.
 const AudioBufferList *mb_io_app_view(const MBIO *io);
 /// The FX bus view (2 buffers, valid while a mixer is attached) for mb_app_set_source of the FX source.
