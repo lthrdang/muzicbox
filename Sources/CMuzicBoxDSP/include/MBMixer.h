@@ -13,11 +13,14 @@
 //
 // Key tap (music analysis, off the buses): every active strip with `keySource` set adds its signal right
 // after trim/polarity (mono as is, stereo as (L+R)/2) and BEFORE the clean stage, FS, tune, PEQ, comp,
-// fader and mute. The recorder's strip taps (MBRecorder.h) read at the same point ("raw") or after the
-// compressor and before balance/pan ("processed"). So mute, fader and EQ never change what the tap hears. After all strips the mix is
+// fader and mute. So mute, fader and EQ never change what the tap hears. After all strips the mix is
 // low-passed (4th-order Butterworth ≈ 4.5 kHz), decimated by MB_KEY_DECIMATION and pushed into a
 // lock-free single-producer ring read by a non-real-time analysis thread (mb_mixer_key_*). With no key
 // source the ring still advances with zeros, so the reader sees silence and time keeps moving.
+//
+// Recorder taps (MBRecorder.h, mb_mixer_set_recorder): each active strip copies its own channels into
+// the recorder either at the key tap's point ("raw": post trim/polarity, before every kernel) or after
+// the compressor and before balance/pan ("processed": EQ and dynamics are in, fader, mute and pan are not).
 //
 // Choices:
 // - Mono strip → stereo with constant-power pan (sin/cos, −3 dB at centre). Stereo strip → balance

@@ -34,6 +34,14 @@
 // mb_rec_arm only while the recorder is Idle and reach the IO thread through the release store of
 // state = Active; the IO thread's last writes reach control through its release CAS back to Idle.
 //
+// Attachment pointers (MBIO.recorder, MBMixer.recorder, MBOutputStage.recorder; set with
+// mb_io_set_recorder, mb_mixer_set_recorder, mb_output_set_recorder): relaxed store by control, relaxed
+// load by the IO thread, once per cycle or block. Relaxed is enough because the pointer itself carries
+// no data: everything the IO thread reads through it is published by the recorder's own `state`
+// (release/acquire), and the taps only act inside a cycle the IO thread opened itself. The pointee must
+// outlive the attachment. Attach before the take starts; detach only while the recorder is Idle or the
+// AUHAL is stopped (a pointer swapped mid-take would leave that tap's channels zero-filled).
+//
 // State machine and quiescence:
 //   Idle ──mb_rec_start──▶ Active ──mb_rec_stop──▶ Stopping ──(IO thread, next cycle)──▶ Idle
 // The IO thread acknowledges a stop at the start of its next cycle: it opens no cycle, flushes a

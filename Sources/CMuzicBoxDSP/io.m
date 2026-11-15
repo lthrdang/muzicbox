@@ -106,7 +106,7 @@ OSStatus mb_io_render(void *refCon, AudioUnitRenderActionFlags *flags, const Aud
     MBRecorder *rec = __atomic_load_n(&io->recorder, __ATOMIC_RELAXED);
     if (rec) mb_rec_begin(rec, frames);
 
-    if (ts &&(ts->mFlags & kAudioTimeStampSampleTimeValid)) {
+    if (ts && (ts->mFlags & kAudioTimeStampSampleTimeValid)) {
         if (io->hasExpected && fabs(ts->mSampleTime - io->expectedSampleTime) > 0.5) {
             mb_add_u64(&io->discontinuities, 1);
         }
