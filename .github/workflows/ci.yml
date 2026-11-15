@@ -1,0 +1,92 @@
+# Builds and tests every pull request and every push to main.
+# Free-tier budget: everything that does not need macOS runs on Linux, and there is exactly one macOS
+# job per run. Set the repository variable MACOS_RUNNER to a self-hosted runner label to run it there.
+name: CI
+
+on:
+  pull_request:
+    # `edited` re-runs the title check when the PR title changes; the macOS job skips those runs.
+    types: [opened, synchronize, reopened, edited]
+    paths-ignore: ["**.md", "docs/**", "LICENSE"]
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**", "LICENSE"]
+
+permissions: {}
+
+concurrency:
+  # A new push to a PR cancels its superseded run. Title edits use their own group so that editing
+  # the title never cancels a build in progress.
+  group: ci-${{ github.event.pull_request.number || github.ref }}-${{ github.event.action == 'edited' && 'title' || 'code' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Independent of the other jobs: a bad title never skips the tests, and fixing the title (an
+  # `edited` run) re-runs only this job.
+  title:
+    name: PR title (Conventional Commits)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 5
+    steps:
+      - name: Check the PR title
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          re='^(feat|fix|perf|docs|chore|ci|test|refactor|style|build)(\([a-z0-9][a-z0-9._/-]*\))?!?: [^ ].*$'
+          if [[ "$TITLE" =~ $re ]]; then
+            echo "PR title OK: $TITLE"
+          else
+            echo "::error::The PR title must follow Conventional Commits, e.g. 'fix(remote): reject an empty PIN'. Types: feat, fix, perf (these release), docs, chore, ci, test, refactor, style, build. Add '!' before ':' for a breaking change. Got: $TITLE"
+            exit 1
+          fi
+
+  version-rules:
+    name: next-version.sh fixture test
+    if: github.event.action != 'edited'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Fixture test
+        run: bash scripts/tests/next-version-test.sh
+
+  macos:
+    name: Test and build (macOS)
+    if: github.event.action != 'edited'
+    # macos-26: the code uses macOS 26 SDK APIs (CATapDescription.bundleIDs), absent from the
+    # Xcode 16 toolchain on macos-15.
+    runs-on: ${{ vars.MACOS_RUNNER || 'macos-26' }}
+    permissions:
+      contents: read
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Toolchain
+        id: toolchain
+        run: |
+          swift --version
+          echo "key=$(swift --version 2>&1 | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache SwiftPM build products
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build
+          key: spm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.key }}-${{ hashFiles('Package.swift', 'Package.resolved', 'Sources/**', 'Tests/**') }}
+          restore-keys: |
+            spm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.key }}-
+
+      - name: Unit tests
+        run: scripts/test.sh
+
+      - name: Build the app
+        run: scripts/build-app.sh release

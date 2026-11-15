@@ -108,6 +108,48 @@ scripts/test.sh
 The script loads the swift-testing macro plugin, which `swift test` does not load by itself when only
 the Command Line Tools are installed. There are currently **123 tests** in 26 suites.
 
+## Releases
+
+Releases are cut by GitHub Actions ([.github/workflows/release.yml](.github/workflows/release.yml));
+nobody bumps a version by hand.
+
+- **How the version is computed.** On every push to `main`, `scripts/next-version.sh` reads the
+  commits since the last `vX.Y.Z` tag (Conventional Commits, see [CLAUDE.md](CLAUDE.md)): `feat` →
+  minor, `fix` / `perf` → patch, `type!:` or a `BREAKING CHANGE:` footer → major (minor while the
+  version is `0.x`). If only `docs` / `chore` / `ci` / `test` / `refactor` / `style` / `build` (or
+  non-conventional) commits landed, nothing is released. With no tag yet the base is `0.0.3`.
+  `scripts/next-version.sh --base` prints the version it starts from.
+- **Merge setting.** CI checks the PR title, and the version is computed from the commit subjects on
+  `main`. They match only with **squash merge, defaulting to the PR title** (Settings → General →
+  Pull Requests: allow squash merging only, default message "Pull request title"). With merge
+  commits, every commit of the branch counts and its subjects are not checked.
+- **Re-runs.** Only the commit at the tip of `main` is released: re-running an old release run fails
+  instead of publishing an older version. If publishing failed, use "Re-run failed jobs".
+- **What a release contains.** The tag `vX.Y.Z`, a GitHub release with generated notes, and the
+  assets `MuzicBox-X.Y.Z.pkg`, `MuzicBox-X.Y.Z.zip` (the ad-hoc signed app) and `SHA256SUMS.txt`.
+  The version is stamped into the bundle only (`MUZICBOX_VERSION` / `MUZICBOX_BUILD` in
+  `scripts/build-app.sh`); `Support/Info.plist` keeps the value for local builds.
+- **Dry run.** Actions → Release → Run workflow, pick a branch, leave **dry_run** ticked (the
+  default), or from a terminal:
+
+  ```bash
+  gh workflow run release.yml --ref <branch> -f dry_run=true
+  ```
+
+  It runs the tests, builds and packages exactly like a release and uploads the assets as a workflow
+  artifact kept for 3 days, with no tag and no release. When no commit warrants a release, the dry
+  run builds the current version. A manual run with dry_run off publishes from `main` only.
+- **Pull requests.** [.github/workflows/ci.yml](.github/workflows/ci.yml) checks the PR title, runs
+  the `next-version.sh` fixture test (`bash scripts/tests/next-version-test.sh`) on Linux, and the unit
+  tests plus a release build on macOS. Changes that only touch Markdown or `docs/` skip CI.
+- **Optional self-hosted runner.** GitHub-hosted macOS minutes count ×10 against the free monthly
+  allowance of a private repository. To run the macOS jobs on your own Mac instead (free, unlimited,
+  real audio devices): Settings → Actions → Runners → New self-hosted runner, follow the steps on the
+  Mac, then add the repository variable `MACOS_RUNNER` (Settings → Secrets and variables → Actions →
+  Variables) set to the runner's label, e.g. `self-hosted`. Without the variable the jobs use
+  `macos-26` (the code needs the macOS 26 SDK). The runner executes the code of every pull request in the repository, so use it only
+  while you are the only one who can open pull requests, ideally as a separate macOS user account.
+
 ## MIC ON / OFF (releasing the mic)
 
 The **MIC ON/OFF** button is in the mixer window's top bar and in the menu-bar panel. It is manual

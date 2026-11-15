@@ -21,6 +21,17 @@
   `open -n -W --stdout out.txt build/MuzicBox.app --args --selftest N [--in DGM20] [--app all]`.
   Run from a shell directly, mic/app-audio permission is attributed to the shell and taps stay silent.
 
+## Commits and releases
+
+- Commit messages and PR titles follow Conventional Commits: `type(scope)?!?: subject`, lowercase
+  type, e.g. `fix(remote): reject an empty PIN`. CI rejects a PR whose title does not match.
+- Types that release (on merge to `main`, computed by `scripts/next-version.sh`): `feat` → minor,
+  `fix` / `perf` → patch, `!` after the type or a `BREAKING CHANGE:` footer → major (minor while the
+  version is `0.x`). Types that do not: `docs`, `chore`, `ci`, `test`, `refactor`, `style`, `build`.
+- With squash merge only the PR title reaches `main`, so the PR title is what counts. With merge
+  commits every commit of the branch counts.
+- The version lives in git tags `vX.Y.Z`; never bump `Support/Info.plist` by hand for a release.
+
 ## Audio rules
 
 - Nothing on the render thread allocates, locks, or uses heavy Swift runtime.
