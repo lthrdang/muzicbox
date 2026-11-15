@@ -15,8 +15,9 @@ public enum RecordingNaming {
         cal.timeZone = timeZone
         let c = cal.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
         func two(_ v: Int?) -> String { String(format: "%02ld", v ?? 0) }
-        return String(format: "%04ld", c.year ?? 0) + "-" + two(c.month) + "-" + two(c.day)
-            + "_" + two(c.hour) + "-" + two(c.minute) + "-" + two(c.second)
+        let day = [String(format: "%04ld", c.year ?? 0), two(c.month), two(c.day)].joined(separator: "-")
+        let time = [two(c.hour), two(c.minute), two(c.second)].joined(separator: "-")
+        return day + "_" + time
     }
 
     /// Makes a channel name safe as part of a file name on macOS and on drives later read by other

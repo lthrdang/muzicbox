@@ -41,11 +41,11 @@ public final class AACFileWriter: RecordingFileWriter {
             mSampleRate: sampleRate, mFormatID: kAudioFormatMPEG4AAC, mFormatFlags: 0,
             mBytesPerPacket: 0, mFramesPerPacket: 1024, mBytesPerFrame: 0,
             mChannelsPerFrame: UInt32(channelCount), mBitsPerChannel: 0, mReserved: 0)
-        var ref: ExtAudioFileRef?
+        var created: ExtAudioFileRef?
         // No kAudioFileFlags_EraseFile: never overwrite.
-        try check(ExtAudioFileCreateWithURL(url as CFURL, kAudioFileM4AType, &fileFormat, nil, 0, &ref),
+        try check(ExtAudioFileCreateWithURL(url as CFURL, kAudioFileM4AType, &fileFormat, nil, 0, &created),
                   "ExtAudioFileCreateWithURL")
-        guard let ref else { throw RecordingFileError.encoder(step: "ExtAudioFileCreateWithURL", status: -1) }
+        guard let ref = created else { throw RecordingFileError.encoder(step: "ExtAudioFileCreateWithURL", status: -1) }
         file = ref
 
         do {
@@ -76,10 +76,10 @@ public final class AACFileWriter: RecordingFileWriter {
     /// Sets the AAC bit rate on the file's converter. If the encoder rejects it (an unusual
     /// sample rate), its own default stays: a take at another bit rate beats no take.
     private func configureBitRate(_ ref: ExtAudioFileRef, wanted: Int) {
-        var converter: AudioConverterRef?
+        var rawConverter: AudioConverterRef?
         var size = UInt32(MemoryLayout<AudioConverterRef?>.size)
-        guard ExtAudioFileGetProperty(ref, kExtAudioFileProperty_AudioConverter, &size, &converter) == noErr,
-              let converter else { return }
+        guard ExtAudioFileGetProperty(ref, kExtAudioFileProperty_AudioConverter, &size, &rawConverter) == noErr,
+              let converter = rawConverter else { return }
         var rate = UInt32(wanted)
         if AudioConverterSetProperty(converter, kAudioConverterEncodeBitRate,
                                      UInt32(MemoryLayout<UInt32>.size), &rate) == noErr {
