@@ -38,6 +38,14 @@ struct RecordingNamingTests {
         let spaced = String(repeating: "a", count: 39) + " tail"
         #expect(RecordingNaming.sanitize(spaced) == String(repeating: "a", count: 39))
         #expect(RecordingNaming.sanitize("abcdef", maxLength: 3) == "abc")
+        // A reserved scalar inside a multi-scalar character is still replaced.
+        #expect(!RecordingNaming.sanitize("a/\u{0301}b").contains("/"))
+        #expect(!RecordingNaming.sanitize("\u{0D4E}/x").unicodeScalars.contains("/"))
+        // Characters with no size bound are capped in bytes too.
+        let flags = RecordingNaming.sanitize(String(repeating: "🇻🇳", count: 40))
+        #expect(flags.utf8.count <= RecordingNaming.maxNameBytes && !flags.isEmpty)
+        let stacked = RecordingNaming.sanitize(String(repeating: "a" + String(repeating: "\u{0301}", count: 15), count: 16))
+        #expect(stacked.utf8.count <= RecordingNaming.maxNameBytes)
     }
 
     @Test func stemsAndFileNames() {

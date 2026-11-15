@@ -86,6 +86,18 @@ public enum RecordingFileError: Error, Equatable, CustomStringConvertible {
         case .notWritable: return "writer is closed or failed"
         }
     }
+
+    /// User-facing (Vietnamese) message for the UI. `description` stays English for the log.
+    public var userMessage: String {
+        switch self {
+        case .diskFull: return "Ổ đĩa đã đầy — đã dừng ghi."
+        case .fileExists, .openFailed: return "Không ghi được vào thư mục đã chọn."
+        case .writeFailed: return "Lỗi khi ghi file — đã dừng ghi."
+        case .encoder: return "Lỗi khi mã hoá M4A — hãy thử WAV."
+        case .invalidSampleRate: return "Định dạng này không hỗ trợ tần số lấy mẫu hiện tại — hãy chọn WAV."
+        case .unsupportedChannelCount, .invalidArgument, .notWritable: return "Không ghi âm được."
+        }
+    }
 }
 
 /// One output file of a recording (the mix or one channel), possibly split over several files.

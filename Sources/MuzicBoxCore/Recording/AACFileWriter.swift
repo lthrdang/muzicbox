@@ -25,7 +25,9 @@ public final class AACFileWriter: RecordingFileWriter {
         guard channelCount == 1 || channelCount == 2 else {
             throw RecordingFileError.unsupportedChannelCount(channelCount)
         }
-        guard sampleRate.isFinite, sampleRate >= 8_000, sampleRate <= 96_000 else {
+        // Core Audio's AAC-LC encoder does not take rates above 48 kHz, and nothing is resampled:
+        // a faster engine must record WAV.
+        guard AACFileWriter.supports(sampleRate: sampleRate) else {
             throw RecordingFileError.invalidSampleRate(sampleRate)
         }
         if FileManager.default.fileExists(atPath: url.path) {
@@ -66,6 +68,11 @@ public final class AACFileWriter: RecordingFileWriter {
             try? FileManager.default.removeItem(at: url)
             throw error
         }
+    }
+
+    /// True when M4A can be recorded at this engine rate (8–48 kHz).
+    public static func supports(sampleRate: Double) -> Bool {
+        sampleRate.isFinite && sampleRate >= 8_000 && sampleRate <= 48_000
     }
 
     deinit {

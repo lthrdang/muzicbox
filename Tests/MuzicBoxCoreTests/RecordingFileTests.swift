@@ -280,6 +280,32 @@ struct WAVWriterTests {
         #expect(w.bytesWritten == bytes)
     }
 
+    /// Criterion 4: odd-sized parts get their pad byte, and a stale part file of an earlier take
+    /// is skipped instead of ending the take.
+    @Test func splitWithOddPartsAndStalePart() throws {
+        let tmp = try RecordingTempFolder()
+        defer { tmp.cleanup() }
+        let url = tmp.file("odd.wav")
+        try Data([7]).write(to: tmp.file("odd_part2.wav"))
+        let w = try WAVFileWriter(url: url, format: .wav24, channelCount: 1, sampleRate: 48_000,
+                                  maxFileBytes: 44 + 1 + 3 * 7)
+        #expect(w.framesPerFile == 7)
+        let src = (0..<20).map { pattern($0, channel: 0) }
+        try w.append(planar: [src])
+        try w.close()
+        #expect(w.urls == [url, tmp.file("odd_part3.wav"), tmp.file("odd_part4.wav")])
+        #expect(try Data(contentsOf: tmp.file("odd_part2.wav")) == Data([7]))
+        var joined: [Float] = []
+        for part in w.urls {
+            let bytes = [UInt8](try Data(contentsOf: part))
+            let dataBytes = Int(u32(bytes, 40))
+            #expect(bytes.count == 44 + dataBytes + dataBytes % 2)
+            #expect(Int(u32(bytes, 4)) == 36 + dataBytes + dataBytes % 2)
+            joined += try RecordingReadBack(part).samples[0]
+        }
+        #expect(joined == src)
+    }
+
     @Test func refusesExistingFileAndBadArguments() throws {
         let tmp = try RecordingTempFolder()
         defer { tmp.cleanup() }
@@ -362,5 +388,10 @@ struct AACWriterTests {
             _ = try AACFileWriter(url: url, channelCount: 2, sampleRate: 48_000)
         }
         #expect(try Data(contentsOf: url) == Data([9]))
+        #expect(throws: RecordingFileError.invalidSampleRate(96_000)) {
+            _ = try AACFileWriter(url: tmp.file("y.m4a"), channelCount: 2, sampleRate: 96_000)
+        }
+        #expect(AACFileWriter.supports(sampleRate: 44_100) && !AACFileWriter.supports(sampleRate: 88_200))
+        #expect(!FileManager.default.fileExists(atPath: tmp.file("y.m4a").path))
     }
 }

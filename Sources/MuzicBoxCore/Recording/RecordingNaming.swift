@@ -5,9 +5,11 @@ import Foundation
 public enum RecordingNaming {
     /// Stem of the mix file.
     public static let mixStem = "Mix"
-    /// Longest sanitized channel name kept, in characters. Vietnamese letters take up to 3 UTF-8
-    /// bytes each in NFC, so this keeps a whole name far below the 255-byte file-name limit.
+    /// Longest sanitized channel name kept, in characters.
     public static let maxNameLength = 40
+    /// Longest sanitized channel name kept, in UTF-8 bytes, so prefix + stem + suffixes stay far
+    /// below the 255-byte file-name limit whatever the characters are.
+    public static let maxNameBytes = 120
 
     /// `yyyy-MM-dd_HH-mm-ss` in the given time zone (Gregorian calendar, ASCII digits).
     public static func prefix(for date: Date, timeZone: TimeZone = .current) -> String {
@@ -23,14 +25,17 @@ public enum RecordingNaming {
     /// Makes a channel name safe as part of a file name on macOS and on drives later read by other
     /// systems: path separators and reserved characters become `-`, control and format characters
     /// are dropped, whitespace runs become one space, leading dots and surrounding spaces, dots and
-    /// dashes are trimmed, and the result is cut to `maxLength` characters. Letters with diacritics
+    /// dashes are trimmed, and the result is cut to `maxLength` characters and `maxNameBytes`
+    /// UTF-8 bytes. Letters with diacritics
     /// (Vietnamese) are kept, in precomposed (NFC) form. May return an empty string.
     public static func sanitize(_ name: String, maxLength: Int = maxNameLength) -> String {
-        let reserved: Set<Character> = ["/", "\\", ":", "*", "?", "\"", "<", ">", "|"]
-        // Scalar pass first, so dropping an invisible scalar never drops the letter it clings to.
+        let reserved: Set<Unicode.Scalar> = ["/", "\\", ":", "*", "?", "\"", "<", ">", "|"]
+        // Scalar pass first, so dropping an invisible scalar never drops the letter it clings to,
+        // and a reserved scalar is caught even inside a multi-scalar character ("/" + accent).
         var scalars = String.UnicodeScalarView()
         for s in name.precomposedStringWithCanonicalMapping.unicodeScalars {
             if s.properties.isWhitespace { scalars.append(" "); continue }
+            if reserved.contains(s) { scalars.append("-"); continue }
             switch s.properties.generalCategory {
             case .control, .format, .surrogate, .unassigned, .privateUse: continue
             default: scalars.append(s)
@@ -42,7 +47,7 @@ public enum RecordingNaming {
             if ch.isWhitespace { pendingSpace = true; continue }
             if pendingSpace && !out.isEmpty { out.append(" ") }
             pendingSpace = false
-            out.append(reserved.contains(ch) ? "-" : ch)
+            out.append(ch)
         }
         let edge: Set<Character> = [" ", ".", "-"]
         func trimmed(_ s: Substring) -> String {
@@ -52,7 +57,10 @@ public enum RecordingNaming {
             return String(s)
         }
         let first = trimmed(Substring(out))
-        return trimmed(first.prefix(max(0, maxLength)))
+        var cut = first.prefix(max(0, maxLength))
+        // A character has no size bound (flags, stacked accents): also cap the UTF-8 bytes.
+        while cut.utf8.count > maxNameBytes { cut.removeLast() }
+        return trimmed(cut)
     }
 
     /// Stem of a channel file: `CH<n>-<sanitized name>`, or `CH<n>` when the name sanitizes to

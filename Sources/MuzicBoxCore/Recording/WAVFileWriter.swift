@@ -3,9 +3,10 @@ import Foundation
 /// Crash-tolerant RIFF/WAVE writer: a 44-byte header followed by interleaved little-endian samples,
 /// written with POSIX `write`.
 ///
-/// - The header's RIFF and data sizes are rewritten (`pwrite` + `fsync`) right after opening, every
-///   `headerRefreshSeconds` of audio and at close, so a crash or power loss leaves a valid file
-///   that is missing at most the audio since the last refresh.
+/// - The header's RIFF and data sizes are rewritten (`fsync`, `pwrite`, `fsync`) right after
+///   opening, every `headerRefreshSeconds` of audio and at close, so a crash leaves a valid file
+///   that is missing at most the audio since the last refresh. The audio is synced before the
+///   header that claims it; on power loss the drive cache may still cost a little more (see `sync`).
 /// - A file is split just under 4 GB at a frame boundary: `Take.wav`, `Take_part2.wav`, ….
 /// - Files are created exclusively (`O_EXCL`): an existing file is never overwritten.
 /// - Not thread-safe; call from one non-real-time thread.
@@ -57,13 +58,13 @@ public final class WAVFileWriter: RecordingFileWriter {
               sampleRate == sampleRate.rounded() else {
             throw RecordingFileError.invalidSampleRate(sampleRate)
         }
-        guard headerRefreshSeconds.isFinite, headerRefreshSeconds > 0 else {
-            throw RecordingFileError.invalidArgument("headerRefreshSeconds must be > 0")
+        guard headerRefreshSeconds.isFinite, headerRefreshSeconds > 0, headerRefreshSeconds <= 3_600 else {
+            throw RecordingFileError.invalidArgument("headerRefreshSeconds must be in (0, 3600]")
         }
         let bps = format == .wav24 ? 3 : 4
         let align = bps * channelCount
         // The +1 leaves room for the RIFF pad byte after an odd-sized data chunk.
-        let limit = min(maxFileBytes, WAVFileWriter.defaultMaxFileBytes)
+        let limit = min(max(maxFileBytes, 0), WAVFileWriter.defaultMaxFileBytes)
         let perFile = (limit - Int64(WAVFileWriter.headerSize) - 1) / Int64(align)
         guard perFile >= 1 else {
             throw RecordingFileError.invalidArgument("maxFileBytes \(maxFileBytes) holds no frame")
@@ -183,6 +184,8 @@ public final class WAVFileWriter: RecordingFileWriter {
 
     // MARK: - Files
 
+    /// Creates `url` exclusively and writes an empty, valid header. On failure after the file was
+    /// created, the file is closed and removed again so no stray file takes the name.
     private func openPart(_ url: URL) throws {
         let path = url.path
         let fd = url.withUnsafeFileSystemRepresentation { rep -> Int32 in
@@ -193,11 +196,11 @@ public final class WAVFileWriter: RecordingFileWriter {
             let e = errno
             writable = false
             if e == EEXIST { throw RecordingFileError.fileExists(path: path) }
+            if e == ENOSPC || e == EDQUOT { throw RecordingFileError.diskFull(path: path) }
             throw RecordingFileError.openFailed(path: path, errno: e)
         }
         self.fd = fd
         currentURL = url
-        urls.append(url)
         fileFrames = 0
         framesSinceRefresh = 0
         framesInHeader = 0
@@ -205,38 +208,65 @@ public final class WAVFileWriter: RecordingFileWriter {
                                  dataBytes: 0)
         do {
             try header.withUnsafeBytes { try writeAll($0.baseAddress!, $0.count) }
-            if fsync(fd) != 0 { throw ioError(errno) }
+            try sync(full: false)
         } catch {
             writable = false
+            Darwin.close(fd)
+            self.fd = -1
+            _ = url.withUnsafeFileSystemRepresentation { rep in rep.map { unlink($0) } }
             throw error
         }
+        urls.append(url)
         bytesWritten += Int64(header.count)
     }
 
+    /// Opens the next part. A stale part file of an earlier take with the same name is skipped
+    /// (the next free part number is used) rather than losing the rest of this take.
     private func startNextPart() throws {
         try finishPart()
-        try openPart(Self.partURL(baseURL, part: urls.count + 1))
+        var part = urls.count + 1
+        while true {
+            do {
+                writable = true
+                try openPart(Self.partURL(baseURL, part: part))
+                return
+            } catch RecordingFileError.fileExists where part < urls.count + 1_000 {
+                part += 1
+            }
+        }
     }
 
-    /// Pads an odd data chunk, writes the final header and closes the current part. The file
-    /// descriptor is closed even when the header update fails.
+    /// Pads an odd data chunk, writes the final header, flushes to the media and closes the
+    /// current part. The final header is attempted even when the pad byte fails, and the file
+    /// descriptor is always closed.
     private func finishPart() throws {
         guard fd >= 0 else { return }
         defer {
             Darwin.close(fd)
             fd = -1
         }
-        let dataBytes = fileFrames * Int64(blockAlign)
-        do {
-            if dataBytes % 2 == 1 && writable {
+        let odd = (fileFrames * Int64(blockAlign)) % 2 == 1
+        var padded = false
+        var firstError: Error?
+        if odd && writable {
+            do {
                 var pad: UInt8 = 0
                 try writeAll(&pad, 1)
                 bytesWritten += 1
+                padded = true
+            } catch {
+                firstError = error
             }
-            try writeHeader(padded: dataBytes % 2 == 1 && writable)
+        }
+        do {
+            try writeHeader(padded: padded)
+            try sync(full: true)
         } catch {
+            firstError = firstError ?? error
+        }
+        if let firstError {
             writable = false
-            throw error
+            throw firstError
         }
     }
 
@@ -249,16 +279,34 @@ public final class WAVFileWriter: RecordingFileWriter {
         }
     }
 
+    /// Makes the audio written so far durable before the header claims it, then rewrites the
+    /// header and makes that durable too.
     private func writeHeader(padded: Bool) throws {
+        try sync(full: false)
         let dataBytes = fileFrames * Int64(blockAlign)
         let header = Self.header(format: format, channelCount: channelCount, sampleRate: sampleRate,
                                  dataBytes: UInt32(dataBytes), padByte: padded)
-        let n = header.withUnsafeBytes { pwrite(fd, $0.baseAddress!, $0.count, 0) }
+        var n = -1
+        repeat {
+            n = header.withUnsafeBytes { pwrite(fd, $0.baseAddress!, $0.count, 0) }
+        } while n < 0 && errno == EINTR
         if n < 0 { throw ioError(errno) }
         if n != header.count { throw RecordingFileError.writeFailed(path: currentURL.path, errno: EIO) }
-        if fsync(fd) != 0 { throw ioError(errno) }
+        try sync(full: false)
         framesInHeader = fileFrames
         framesSinceRefresh = 0
+    }
+
+    /// `fsync`, retried on EINTR. `full` additionally asks the drive to flush its cache
+    /// (`F_FULLFSYNC`, falling back to `fsync` where the file system does not support it).
+    /// Plain `fsync` on macOS does not flush the drive cache, so a power loss can still cost the
+    /// last refresh interval or so; a process crash costs at most the audio since the last refresh.
+    private func sync(full: Bool) throws {
+        if full && fcntl(fd, F_FULLFSYNC) == 0 { return }
+        while fsync(fd) != 0 {
+            let e = errno
+            if e != EINTR { throw ioError(e) }
+        }
     }
 
     private func writeAll(_ p: UnsafeRawPointer, _ count: Int) throws {

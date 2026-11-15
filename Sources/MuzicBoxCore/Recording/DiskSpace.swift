@@ -2,7 +2,8 @@ import Foundation
 
 /// Free space on the recording destination and how long a take can still run.
 public enum DiskSpace {
-    /// Below this many free bytes a take is finalized (checked before start and every ~5 s).
+    /// Below this many free bytes a take should be finalized. Nothing here polls it; the recording
+    /// session is meant to check it before start and every ~5 s.
     public static let minimumFreeBytes: Int64 = 500_000_000
 
     /// Default destination: `~/Music/MuzicBox/` (not created here).
