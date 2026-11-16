@@ -84,9 +84,17 @@ jobs:
             echo "publish=$publish"
           } >> "$GITHUB_OUTPUT"
 
+  security:
+    name: Security checks
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    uses: ./.github/workflows/security.yml
+    permissions:
+      contents: read
+
   build:
     name: Test, build and package (macOS)
-    needs: plan
+    needs: [plan, security]
     if: needs.plan.outputs.build == 'true'
     # macos-26: the code needs the macOS 26 SDK (see ci.yml).
     runs-on: ${{ vars.MACOS_RUNNER || 'macos-26' }}
@@ -119,15 +127,47 @@ jobs:
             exit 1
           fi
 
+      - name: Check the signed app has exactly the entitlements in the repository
+        run: |
+          work="$(mktemp -d)"
+          codesign -d --entitlements :- build/MuzicBox.app > "$work/actual.raw"
+          plutil -convert xml1 -o "$work/actual.plist" "$work/actual.raw"
+          plutil -convert xml1 -o "$work/expected.plist" Support/MuzicBox.entitlements
+          if ! diff -u "$work/expected.plist" "$work/actual.plist"; then
+            echo "::error::The entitlements of build/MuzicBox.app differ from Support/MuzicBox.entitlements"
+            exit 1
+          fi
+          echo "Entitlements match Support/MuzicBox.entitlements"
+
+      - name: Generate the CycloneDX SBOM with a checksum-verified syft
+        env:
+          SYFT_VERSION: "1.18.1"
+          SYFT_CHECK_FOR_APP_UPDATE: "false"
+        run: |
+          arch="$(uname -m)"; [[ "$arch" == x86_64 ]] && arch=amd64
+          base="https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}"
+          tgz="syft_${SYFT_VERSION}_darwin_${arch}.tar.gz"
+          tools="$(mktemp -d)"
+          (
+            cd "$tools"
+            curl -fsSL --retry 3 -O "$base/$tgz" -O "$base/syft_${SYFT_VERSION}_checksums.txt"
+            grep " $tgz\$" "syft_${SYFT_VERSION}_checksums.txt" | shasum -a 256 -c -
+            tar -xzf "$tgz" syft
+          )
+          mkdir -p build
+          "$tools/syft" scan "dir:build/MuzicBox.app" -o "cyclonedx-json=build/MuzicBox-$VERSION.cdx.json"
+          test -s "build/MuzicBox-$VERSION.cdx.json"
+
       - name: Package the assets
         run: |
           scripts/make-installer.sh --no-build
           rm -rf dist
           mkdir dist
           mv "build/MuzicBox-$VERSION.pkg" dist/
+          mv "build/MuzicBox-$VERSION.cdx.json" dist/
           ditto -c -k --keepParent build/MuzicBox.app "dist/MuzicBox-$VERSION.zip"
           cd dist
-          shasum -a 256 "MuzicBox-$VERSION.pkg" "MuzicBox-$VERSION.zip" > SHA256SUMS.txt
+          shasum -a 256 "MuzicBox-$VERSION.pkg" "MuzicBox-$VERSION.zip" "MuzicBox-$VERSION.cdx.json" > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -196,7 +236,8 @@ jobs:
           **System Settings → Privacy & Security**, scroll down to the message about MuzicBox, click
           **Open Anyway**, and open the package again.
 
-          Check the downloads with `shasum -a 256 -c SHA256SUMS.txt`.
+          Check the downloads with `shasum -a 256 -c SHA256SUMS.txt`. `MuzicBox-<version>.cdx.json`
+          is the CycloneDX software bill of materials of the app.
           EOF
           gh release create "v$VERSION" \
             --target "$SHA" \
@@ -206,4 +247,5 @@ jobs:
             --generate-notes \
             "dist/MuzicBox-$VERSION.pkg" \
             "dist/MuzicBox-$VERSION.zip" \
+            "dist/MuzicBox-$VERSION.cdx.json" \
             dist/SHA256SUMS.txt

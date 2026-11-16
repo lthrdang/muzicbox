@@ -1,0 +1,175 @@
+name: Security
+
+on:
+  pull_request:
+    paths-ignore: ["docs/**", "LICENSE"]
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      sanitizers:
+        description: Also run the macOS sanitizer jobs (address, undefined, thread)
+        type: boolean
+        default: false
+  workflow_call:
+
+permissions: {}
+
+concurrency:
+  group: security-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  GITLEAKS_VERSION: "8.21.2"
+  ACTIONLINT_VERSION: "1.7.7"
+  SEMGREP_VERSION: "1.100.0"
+  ZIZMOR_VERSION: "1.5.2"
+
+jobs:
+  gitleaks:
+    name: Secret scan over the full history (gitleaks)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install gitleaks and verify its checksum
+        run: |
+          base="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
+          tgz="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          mkdir -p "$RUNNER_TEMP/gitleaks"
+          cd "$RUNNER_TEMP/gitleaks"
+          curl -fsSL --retry 3 -O "$base/$tgz" -O "$base/gitleaks_${GITLEAKS_VERSION}_checksums.txt"
+          grep " $tgz\$" "gitleaks_${GITLEAKS_VERSION}_checksums.txt" | sha256sum -c -
+          tar -xzf "$tgz" gitleaks
+          echo "$RUNNER_TEMP/gitleaks" >> "$GITHUB_PATH"
+
+      - name: Scan every commit for secrets
+        run: gitleaks git --config .gitleaks.toml --redact --verbose --no-banner .
+
+  semgrep:
+    name: Static analysis (Semgrep Community Edition)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 15
+    env:
+      SEMGREP_ENABLE_VERSION_CHECK: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Semgrep
+        run: python3 -m pip install --user "semgrep==${SEMGREP_VERSION}"
+
+      - name: Scan with the C, Swift, security-audit and GitHub Actions rule packs
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          semgrep scan --metrics=off \
+            --config p/c --config p/swift --config p/security-audit --config p/github-actions \
+            --severity ERROR --error .
+
+  shellcheck:
+    name: Lint shell scripts (shellcheck)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run shellcheck on scripts, the pre-commit hook and the installer scripts
+        run: |
+          shopt -s globstar nullglob
+          files=(scripts/**/*.sh scripts/hooks/pre-commit Support/installer/*)
+          printf 'Checking %s\n' "${files[@]}"
+          shellcheck --severity=warning "${files[@]}"
+
+  workflows:
+    name: Lint workflows (actionlint, zizmor)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install actionlint and verify its checksum
+        run: |
+          base="https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}"
+          tgz="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          mkdir -p "$RUNNER_TEMP/actionlint"
+          cd "$RUNNER_TEMP/actionlint"
+          curl -fsSL --retry 3 -O "$base/$tgz" -O "$base/actionlint_${ACTIONLINT_VERSION}_checksums.txt"
+          grep " $tgz\$" "actionlint_${ACTIONLINT_VERSION}_checksums.txt" | sha256sum -c -
+          tar -xzf "$tgz" actionlint
+          echo "$RUNNER_TEMP/actionlint" >> "$GITHUB_PATH"
+
+      - name: Run actionlint
+        run: actionlint -color
+
+      - name: Install zizmor
+        run: python3 -m pip install --user "zizmor==${ZIZMOR_VERSION}"
+
+      - name: Run zizmor offline
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          zizmor --offline --format plain .github/workflows/
+
+  clang-analyze:
+    name: Analyze the C DSP code with clang (macOS, weekly or manual)
+    if: github.workflow == 'Security' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ${{ vars.MACOS_RUNNER || 'macos-26' }}
+    permissions:
+      contents: read
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run clang --analyze and fail on any warning
+        run: |
+          shopt -s nullglob
+          status=0
+          for f in Sources/CMuzicBoxDSP/*.c Sources/CMuzicBoxDSP/*.m; do
+            echo "== $f"
+            out="$(clang --analyze -Xanalyzer -analyzer-output=text -ISources/CMuzicBoxDSP/include \
+              -fobjc-arc -o /dev/null "$f" 2>&1)" || status=1
+            printf '%s\n' "$out"
+            if grep -q 'warning:' <<<"$out"; then status=1; fi
+          done
+          exit "$status"
+
+  sanitizers:
+    name: Tests under the ${{ matrix.sanitizer }} sanitizer (macOS, manual)
+    if: github.workflow == 'Security' && github.event_name == 'workflow_dispatch' && inputs.sanitizers
+    runs-on: ${{ vars.MACOS_RUNNER || 'macos-26' }}
+    permissions:
+      contents: read
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: [address, undefined, thread]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run swift test with the sanitizer
+        env:
+          SANITIZER: ${{ matrix.sanitizer }}
+        run: swift test --sanitize="$SANITIZER"

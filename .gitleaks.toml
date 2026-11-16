@@ -1,0 +1,4 @@
+title = "MuzicBox gitleaks config"
+
+[extend]
+useDefault = true
