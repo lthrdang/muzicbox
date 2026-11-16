@@ -72,7 +72,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install Semgrep
-        run: python -m pip install "semgrep==${SEMGREP_VERSION}"
+        run: python -m pip install "semgrep==${SEMGREP_VERSION}" "setuptools<81"
 
       - name: Scan with the C, Swift, security-audit and GitHub Actions rule packs
         run: |
