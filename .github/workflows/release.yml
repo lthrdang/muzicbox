@@ -1,0 +1,209 @@
+# Cuts a release on every push to main whose commits since the last vX.Y.Z tag warrant one
+# (scripts/next-version.sh: feat → minor, fix/perf → patch, breaking → major, minor while 0.x).
+#
+# Jobs: plan (Linux, read-only) decides the version → build (macOS, read-only) tests, builds and
+# packages the assets → publish (Linux, the only job with write access) tags the commit and creates
+# the GitHub release. Run it by hand with dry_run (the default) to build the assets as a 3-day
+# workflow artifact without a tag or a release; a manual run with dry_run off publishes from main only.
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build the assets only (no tag, no release)
+        type: boolean
+        default: true
+
+permissions: {}
+
+# Publishing runs go one at a time and are never cancelled while running, so each sees the tags of
+# the previous one (a newer pending push still replaces an older pending one, which is harmless: it
+# contains those commits). Dry runs use their own group per branch so they never displace a pending
+# release run.
+concurrency:
+  group: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run != false && format('release-dry-run-{0}', github.ref) || 'release' }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Compute the version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      build: ${{ steps.plan.outputs.build }}
+      publish: ${{ steps.plan.outputs.publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # full history and all tags
+          persist-credentials: false
+
+      - name: Decide what to do
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          next="$(bash scripts/next-version.sh)"
+          base="$(bash scripts/next-version.sh --base)"
+          version="$next" build=false publish=false
+          # Publishing is the explicit case: a push, or a manual run with dry_run exactly false.
+          # Anything else is a dry run.
+          if [[ "$EVENT" != push && ! ( "$EVENT" == workflow_dispatch && "$DRY_RUN" == false ) ]]; then
+            build=true
+            if [[ -z "$version" ]]; then
+              version="$base"
+              echo "::notice::No commit since $base warrants a release; the dry run builds $base."
+            fi
+          elif [[ -z "$next" ]]; then
+            echo "::notice::No commit since $base warrants a release (only docs/chore/ci/test/refactor/style/build or non-conventional commits)."
+          elif [[ "$REF" != refs/heads/main ]]; then
+            echo "::error::Releases are published from main only. Use dry_run on other branches."
+            exit 1
+          elif git rev-parse -q --verify "refs/tags/v$next" >/dev/null; then
+            echo "::error::Tag v$next already exists but is not reachable from this commit."
+            exit 1
+          else
+            build=true publish=true
+          fi
+          if [[ "$build" == true && ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid version '$version'"
+            exit 1
+          fi
+          echo "version=$version build=$build publish=$publish"
+          {
+            echo "version=$version"
+            echo "build=$build"
+            echo "publish=$publish"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Test, build and package (macOS)
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    # macos-26: the code needs the macOS 26 SDK (see ci.yml).
+    runs-on: ${{ vars.MACOS_RUNNER || 'macos-26' }}
+    permissions:
+      contents: read
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      # No build cache here: release assets are always built from a clean tree.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Unit tests
+        run: scripts/test.sh
+
+      - name: Build the app with the version stamped
+        env:
+          MUZICBOX_VERSION: ${{ needs.plan.outputs.version }}
+          MUZICBOX_BUILD: ${{ github.run_number }}
+        run: scripts/build-app.sh release
+
+      - name: Check the stamped version
+        run: |
+          actual="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' build/MuzicBox.app/Contents/Info.plist)"
+          echo "Info.plist CFBundleShortVersionString = $actual"
+          if [[ "$actual" != "$VERSION" ]]; then
+            echo "::error::Expected $VERSION in the bundle, found $actual"
+            exit 1
+          fi
+
+      - name: Package the assets
+        run: |
+          scripts/make-installer.sh --no-build
+          rm -rf dist
+          mkdir dist
+          mv "build/MuzicBox-$VERSION.pkg" dist/
+          ditto -c -k --keepParent build/MuzicBox.app "dist/MuzicBox-$VERSION.zip"
+          cd dist
+          shasum -a 256 "MuzicBox-$VERSION.pkg" "MuzicBox-$VERSION.zip" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: MuzicBox-${{ needs.plan.outputs.version }}
+          path: dist/
+          retention-days: 3
+          if-no-files-found: error
+
+  publish:
+    name: Tag and publish the release
+    needs: [plan, build]
+    # Only reached when plan decided to publish: a push to main (or a manual run on main with dry_run
+    # off) with a non-empty version. The event, branch and dry_run are checked here again so that a
+    # mistake in the plan script alone cannot publish.
+    if: >-
+      needs.plan.outputs.publish == 'true' && needs.plan.outputs.version != '' &&
+      needs.build.result == 'success' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the tag and the release
+      actions: read # download this run's artifact
+    timeout-minutes: 10
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SHA: ${{ github.sha }}
+      RUN_ID: ${{ github.run_id }}
+    steps:
+      - name: Download and verify the assets
+        run: |
+          gh run download "$RUN_ID" --name "MuzicBox-$VERSION" --dir dist
+          cd dist
+          sha256sum -c SHA256SUMS.txt
+
+      - name: Check that this commit is still the tip of main
+        run: |
+          # A re-run of an old push, or a push that landed meanwhile: never release a commit that is
+          # no longer the tip of main (the newer run releases these commits too).
+          tip="$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)"
+          if [[ "$tip" != "$SHA" ]]; then
+            echo "::error::main is at $tip, not $SHA; not releasing an outdated commit."
+            exit 1
+          fi
+          # matching-refs answers [] when the tag does not exist; any API error fails the step.
+          existing="$(gh api "repos/$GH_REPO/git/matching-refs/tags/v$VERSION" \
+            --jq '.[] | select(.ref == "refs/tags/v" + env.VERSION) | .object.sha')"
+          if [[ -n "$existing" && "$existing" != "$SHA" ]]; then
+            echo "::error::Tag v$VERSION already exists at $existing, not $SHA"
+            exit 1
+          fi
+
+      # gh creates the tag v$VERSION at $SHA together with the release (or reuses the tag when a
+      # re-run finds it already at $SHA), so a failure never leaves a tag without a release.
+      - name: Tag the commit and create the GitHub release
+        run: |
+          cat > notes.md <<'EOF'
+          ## Install
+
+          Download the `.pkg` below and open it (an admin password is required). MuzicBox is installed
+          to `/Applications/MuzicBox.app`. The `.zip` holds the same app for a manual install.
+
+          **First install:** the package is not notarized, so macOS blocks it the first time. Open
+          **System Settings → Privacy & Security**, scroll down to the message about MuzicBox, click
+          **Open Anyway**, and open the package again.
+
+          Check the downloads with `shasum -a 256 -c SHA256SUMS.txt`.
+          EOF
+          gh release create "v$VERSION" \
+            --target "$SHA" \
+            --latest \
+            --title "MuzicBox $VERSION" \
+            --notes-file notes.md \
+            --generate-notes \
+            "dist/MuzicBox-$VERSION.pkg" \
+            "dist/MuzicBox-$VERSION.zip" \
+            dist/SHA256SUMS.txt
