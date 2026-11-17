@@ -8,7 +8,7 @@ import Foundation
 //   POST /api/cmd          → header `X-PIN`, JSON body with any of:
 //        {"settings": {…partial ChainSettings…}, "masterDb": −60…0, "muted": bool,
 //         "channelDb": −90…10, "channelMuted": bool, "preset": "name",
-//         "action": "panic" | "start" | "stop" | "learn" | "stopLearn" | "resetNotches",
+//         "action": "panic" | "start" | "stop" | "learn" | "stopLearn" | "resetNotches" | "recStart" | "recStop",
 //         "appSource": "off" | "all" | "bundle:<id>", "appDb": −90…10, "appMuted": bool,
 //         "sub": {…partial SubOutSettings…}, "subDevice": "<device UID>" | "",
 //         "mainEQ": {…partial PEQ…}, "mainOutMuted": bool,
@@ -100,6 +100,19 @@ public struct RemoteState: Codable, Equatable, Sendable {
             lockedName = s.lockedKey.map { KeySnapshot.noteName($0) } ?? ""
         }
     }
+    /// Recording status; nil from an older MuzicBox. The remote only starts and stops a take.
+    public var rec: Rec?
+    public struct Rec: Codable, Equatable, Sendable {
+        public var recording = false
+        public var busy = false
+        public var canStart = false
+        /// Whole seconds of the running take.
+        public var elapsed = 0
+        public var sources: [String] = []
+        public var format = ""
+        public var error: String?
+        public init() {}
+    }
     /// Feedback suppressor / autotune: at most this many channels each.
     public var fbMax = MixerSettings.maxFeedbackChannels
     public var tuneMax = MixerSettings.maxTuneChannels
@@ -158,7 +171,7 @@ public struct RemoteCommand: Equatable {
     /// Channel of `learn` / `stopLearn` / `resetNotches` (nil = CH 1).
     public var actionChannel: Int?
 
-    public static let actions: Set<String> = ["panic", "start", "stop", "learn", "stopLearn", "resetNotches"]
+    public static let actions: Set<String> = ["panic", "start", "stop", "learn", "stopLearn", "resetNotches", "recStart", "recStop"]
     public static let masterRange: ClosedRange<Float> = -60...0
     /// Same as AudioEngineManager.faderRange (that one is main-actor isolated).
     public static let channelRange: ClosedRange<Float> = -90...10

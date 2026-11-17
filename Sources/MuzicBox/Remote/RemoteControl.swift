@@ -210,7 +210,20 @@ final class RemoteControl {
         st.sub.choices = [["", "Không dùng"]] + outputChoices(m)
         st.sub.active = e.subActive
         st.sub.status = e.subStatus
+        st.rec = recState(m)
         return st
+    }
+
+    private func recState(_ m: AppModel) -> RemoteState.Rec {
+        var r = RemoteState.Rec()
+        r.recording = m.isRecording
+        r.busy = m.recordingBusy
+        r.canStart = m.canStartRecording
+        r.elapsed = m.isRecording ? Int(m.recordingElapsed) : 0
+        r.sources = m.recordableSources.filter { m.recordingSettings.contains($0.source) }.map(\.label)
+        r.format = m.recordingSettings.format.label
+        r.error = m.recordingErrorMessage
+        return r
     }
 
     /// Output devices other than the main output (for the sub and monitor pickers).
@@ -322,6 +335,8 @@ final class RemoteControl {
         case "learn": if e.isRunning { e.learning[ch] = true }
         case "stopLearn": e.learning[ch] = false
         case "resetNotches": e.resetNotches(channel: ch, includeFixed: false)
+        case "recStart": _ = model.startRecording()
+        case "recStop": model.stopRecording()
         default: break
         }
         if !refused.isEmpty { throw RemoteCommand.Invalid(description: refused.joined(separator: "\n")) }

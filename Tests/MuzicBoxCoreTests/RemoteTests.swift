@@ -32,6 +32,38 @@ import Testing
         #expect(throws: RemoteCommand.Invalid.self) { try RemoteCommand.decode(Data("[]".utf8)) }
     }
 
+    @Test func recordingActionsDecode() throws {
+        #expect(try RemoteCommand.decode(Data(#"{"action": "recStart"}"#.utf8)).action == "recStart")
+        #expect(try RemoteCommand.decode(Data(#"{"action": "recStop"}"#.utf8)).action == "recStop")
+    }
+
+    @Test func recBlockEncodesAndOldStateStillDecodes() throws {
+        var state = RemoteState(run: "running", runError: nil, muted: false, masterDb: -20, channelDb: 0, channelMuted: false,
+                                learning: false, latencyMs: nil, input: "", output: "", preset: "", presets: [],
+                                modified: false, settings: ChainSettings())
+        var rec = RemoteState.Rec()
+        rec.recording = true
+        rec.elapsed = 75
+        rec.sources = ["MIX"]
+        rec.format = "WAV 24-bit"
+        rec.error = "Đĩa đầy"
+        state.rec = rec
+
+        let data = try JSONEncoder().encode(state)
+        let json = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let block = try #require(json["rec"] as? [String: Any])
+        #expect(block["recording"] as? Bool == true)
+        #expect(block["elapsed"] as? Int == 75)
+        #expect(block["sources"] as? [String] == ["MIX"])
+        #expect(block["error"] as? String == "Đĩa đầy")
+        #expect(try JSONDecoder().decode(RemoteState.self, from: data) == state)
+
+        var old = json
+        old["rec"] = nil
+        let decoded = try JSONDecoder().decode(RemoteState.self, from: JSONSerialization.data(withJSONObject: old))
+        #expect(decoded.rec == nil)
+    }
+
     @Test func pinLockout() {
         var a = RemoteAuth(pin: "1234")
         let t0 = Date()
