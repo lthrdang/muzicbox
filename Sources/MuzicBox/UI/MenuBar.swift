@@ -4,10 +4,28 @@ import SwiftUI
 
 /// Menu-bar icon: muted / running / stopped at a glance.
 struct MenuBarIcon: View {
+    @Environment(AppModel.self) private var model
     @Environment(AudioEngineManager.self) private var engine
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         Image(systemName: engine.isMuted ? "speaker.slash.fill" : (engine.isRunning ? "slider.vertical.3" : "slider.horizontal.below.rectangle"))
+            .onAppear { model.openWindow = openWindow }
+    }
+}
+
+extension NSView {
+    func firstDescendant<T: NSView>(of type: T.Type) -> T? {
+        if let match = self as? T { return match }
+        return subviews.lazy.compactMap { $0.firstDescendant(of: type) }.first
+    }
+}
+
+extension AppModel {
+    func openMixerFromMenuBarPanel(_ openWindow: OpenWindowAction) {
+        let statusButton = NSApp.windows.lazy.compactMap { $0.contentView?.firstDescendant(of: NSStatusBarButton.self) }.first
+        statusButton?.performClick(nil)
+        showMainWindow(openWindow)
     }
 }
 
@@ -109,7 +127,7 @@ struct QuickMixerView: View {
             }
             rule
             HStack(spacing: 8) {
-                ConsoleKey("Mở mixer") { model.showMainWindow(openWindow) }
+                ConsoleKey("Mở mixer") { model.openMixerFromMenuBarPanel(openWindow) }
                 ConsoleMenu {
                     ForEach(model.presets.all) { p in
                         Button((p.name == model.currentPresetName ? "✓ " : "") + p.name) { model.loadPreset(p.name) }

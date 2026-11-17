@@ -116,22 +116,29 @@ private func mediaKeyTapCallback(proxy: CGEventTapProxy, type: CGEventType, even
 // MARK: - On-screen level (like the macOS volume HUD)
 
 @MainActor
-private final class VolumeHUD {
+final class VolumeHUD {
     private var panel: NSPanel?
     private var host: NSHostingView<HUDView>?
     private var hideWork: DispatchWorkItem?
 
+    static func makePanel() -> NSPanel {
+        let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 220, height: 96),
+                        styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+        p.isOpaque = false
+        p.backgroundColor = .clear
+        p.hasShadow = true
+        p.level = .screenSaver
+        p.hidesOnDeactivate = false
+        p.canHide = false
+        p.ignoresMouseEvents = true
+        p.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
+        return p
+    }
+
     func show(db: Float, muted: Bool) {
         let view = HUDView(db: db, muted: muted)
         if panel == nil {
-            let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 220, height: 96),
-                            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
-            p.isOpaque = false
-            p.backgroundColor = .clear
-            p.hasShadow = true
-            p.level = .statusBar
-            p.ignoresMouseEvents = true
-            p.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
+            let p = Self.makePanel()
             let h = NSHostingView(rootView: view)
             h.frame = p.contentView!.bounds
             h.autoresizingMask = [.width, .height]

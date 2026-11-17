@@ -35,7 +35,7 @@ struct MuzicBoxApp: App {
                 .environment(appDelegate.model.remote)
                 .onAppear { appDelegate.model.remote.refreshAddresses() }
         } label: {
-            MenuBarIcon().environment(appDelegate.model.engine)
+            MenuBarIcon().environment(appDelegate.model).environment(appDelegate.model.engine)
         }
         .menuBarExtraStyle(.window)
     }
@@ -365,7 +365,8 @@ final class AppModel {
 
     // MARK: - Main window / menu bar
 
-    static let mixerWindowID = "mixer"
+    nonisolated static let mixerWindowID = "mixer"
+    @ObservationIgnored var openWindow: OpenWindowAction?
 
     /// Fast meters only while someone can see them: an on-screen MuzicBox window (mixer or the menu-bar
     /// panel) or a connected web client. Otherwise the engine polls meters at 2 Hz.
@@ -398,12 +399,12 @@ final class AppModel {
     }
 
     /// Brings the mixer window back (re-creating it if it was closed) with the Dock icon.
-    func showMainWindow(_ openWindow: OpenWindowAction) {
+    func showMainWindow(_ openWindow: OpenWindowAction? = nil) {
         NSApp.setActivationPolicy(.regular)
         if let w = mixerWindows.first {
             w.makeKeyAndOrderFront(nil)
         } else {
-            openWindow(id: Self.mixerWindowID)
+            (openWindow ?? self.openWindow)?.callAsFunction(id: Self.mixerWindowID)
         }
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -464,6 +465,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Closing the mixer window doesn't quit: MuzicBox keeps playing from the menu bar (Thoát there, or ⌘Q).
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        model.showMainWindow()
+        return false
+    }
 
     private func watchVisibility() {
         let nc = NotificationCenter.default
