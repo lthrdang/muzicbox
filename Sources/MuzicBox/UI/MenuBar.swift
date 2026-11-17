@@ -134,7 +134,7 @@ struct QuickMixerView: View {
         let live = model.isRecording || model.recordingBusy
         let usable = live || model.canStartRecording
         VStack(spacing: 4) {
-            LitButton(title: model.isRecording ? "● REC " + Fmt.duration(model.recordingElapsed) : "● REC",
+            LitButton(title: model.isRecording ? String(format: "● REC %d:%02d", Int(model.recordingElapsed) / 60, Int(model.recordingElapsed) % 60) : "● REC",
                       lit: live, color: Console.mute, height: 28) {
                 model.toggleRecording()
             }
