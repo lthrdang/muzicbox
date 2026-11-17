@@ -78,9 +78,12 @@ restarts.
   IO thread acknowledged `mb_rec_stop`, or after `mb_rec_halt`. PR1 replaced the planned rule ("after
   `mb_io_cycles` advanced by two") with this acknowledgement.
 - **REC never starts the engine.** `start()` without a running engine gives `engineNotRunning`.
-- **`teardown()`.** The take is finalized synchronously right after `hardware.dispose()`. The AUHAL
-  is then stopped, so `mb_rec_halt` is legal. This happens before the IO, the output stage and the mixer
-  buffers are freed.
+- **`teardown()`.** The take is finalized synchronously right after `hardware.dispose()`, which
+  calls `AudioOutputUnitStop`, disposes the AUHAL and releases the IO buffers. No IO cycle can run
+  after that, so `mb_rec_halt` is legal. The ring is permanent, so no recorded audio is lost. The
+  `MBIO` struct, the output stage and the mixer buffers are freed after that. The header asks to stop
+  the take "before the AUHAL is disposed". The order here is equivalent, because the halt needs only a
+  stopped AUHAL.
 - **Restart.** A source change, MIC ON/OFF, a device or rate change, or `applyRouting` goes through
   teardown and `startEngine`. `engineDidStart` then starts a new take with the same settings, a new
   timestamp and the new rate. This is logged.

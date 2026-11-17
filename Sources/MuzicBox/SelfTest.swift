@@ -222,7 +222,12 @@ enum RecordingCheck {
                          take.progress.droppedCycles, take.error.map { " — ERROR \($0)" } ?? ""))
             if let e = take.error { failures.append("take \(take.id): \(e)") }
             if take.progress.droppedFrames > 0 { warnings.append("take \(take.id) dropped \(take.progress.droppedFrames) frames") }
-            for (stem, url) in zip(take.stems, take.files) {
+            let missing = Set(settings.sources).subtracting(take.stems.map(\.source))
+            if !missing.isEmpty {
+                failures.append("take \(take.id): no file for \(missing.sorted().map(\.key).joined(separator: ", ")) (no active input)")
+            }
+            for (stem, files) in zip(take.stems, take.stemFiles) {
+                guard let url = files.first else { continue }
                 guard let file = FileReport(url) else {
                     failures.append("\(url.lastPathComponent): cannot open")
                     print("  \(url.lastPathComponent): CANNOT OPEN")

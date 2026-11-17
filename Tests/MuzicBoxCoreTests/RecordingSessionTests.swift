@@ -112,6 +112,7 @@ struct RecordingSessionTests {
         c.session.pump()
         let after: [UInt32: Float] = [0: 0.5, 16: 0.5, 17: 0.5]
         cycle(r, 32, after)
+        c.cancelAutoRestart("test")
         c.engineDidStopIO()
 
         let take = try #require(c.lastTakes.first)

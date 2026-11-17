@@ -188,6 +188,8 @@ public struct RecordingTake: Equatable, Identifiable {
     public var stems: [RecordingStem]
     /// Every file of the take (a split WAV adds `_part2` files).
     public var files: [URL]
+    /// The files of each stem, in `stems` order.
+    public var stemFiles: [[URL]] = []
     public var progress = RecordingProgress()
     /// Uptime between the ring start and the stop request.
     public var wallSeconds: Double = 0
@@ -266,7 +268,7 @@ public final class RecordingSession {
 
     /// Asks the IO thread to end the take; the next tick after its acknowledgement finalizes the files.
     func requestStop() {
-        queue.sync {
+        queue.async { [self] in
             guard let t = take, !t.stopping else { return }
             t.stopping = true
             t.stopUptime = clock.uptime()
@@ -320,7 +322,7 @@ public final class RecordingSession {
         }
 
         var info = RecordingTake(id: id, startedAt: date, sampleRate: sampleRate, format: settings.format, tap: settings.tap,
-                                 stems: plan.stems, files: urls)
+                                 stems: plan.stems, files: urls, stemFiles: urls.map { [$0] })
         info.progress.freeBytes = free
         let now = clock.uptime()
         let t = ActiveTake(info: info, writers: writers, destination: settings.destination,
@@ -494,7 +496,8 @@ public final class RecordingSession {
             }
         }
         refreshProgress(t)
-        t.info.files = t.writers.flatMap(\.urls)
+        t.info.stemFiles = t.writers.map(\.urls)
+        t.info.files = t.info.stemFiles.flatMap { $0 }
         t.info.wallSeconds = (t.stopUptime ?? clock.uptime()) - t.startUptime
         take = nil
         timer?.cancel()
@@ -605,6 +608,8 @@ public final class RecordingController {
     @ObservationIgnored public var log: @MainActor (String) -> Void = { _ in }
     /// The IO thread never acknowledged a stop: the engine restarts so its teardown finalizes the take.
     @ObservationIgnored public var onStopStalled: (@MainActor () -> Void)?
+    /// Current channel names (a rename or preset load does not restart the engine).
+    @ObservationIgnored public var channelNames: (@MainActor () -> [String])?
     let session: RecordingSession
     private let fileSystem: RecordingFileSystem
     @ObservationIgnored private var context: RecordingEngineContext?
@@ -639,8 +644,12 @@ public final class RecordingController {
     }
 
     private func connectSession() {
-        session.onEvent = { [weak self] event in
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.handle(event) } }
+        session.onEvent = Self.mainThreadForwarder(to: self)
+    }
+
+    private nonisolated static func mainThreadForwarder(to controller: RecordingController) -> (RecordingSession.Event) -> Void {
+        { [weak controller] event in
+            DispatchQueue.main.async { MainActor.assumeIsolated { controller?.handle(event) } }
         }
     }
 
@@ -728,7 +737,8 @@ public final class RecordingController {
         if settings.format == .m4a && !AACFileWriter.supports(sampleRate: ctx.sampleRate) {
             return failStart(.unsupportedSampleRate(ctx.sampleRate))
         }
-        let plan = RecordingPlan(sources: settings.sources, channelWidths: ctx.channelWidths, channelNames: ctx.channelNames,
+        let plan = RecordingPlan(sources: settings.sources, channelWidths: ctx.channelWidths,
+                                 channelNames: channelNames?() ?? ctx.channelNames,
                                  mixTrimFrames: ctx.mixLatencyFrames)
         if !plan.skipped.isEmpty { log("Recording: skipped (no active input): \(plan.skipped.map(\.key).joined(separator: ", "))") }
         guard !plan.stems.isEmpty else { return failStart(.noSources) }
@@ -745,6 +755,9 @@ public final class RecordingController {
             lastError = nil
             state = .recording
             beginActivity()
+            if take.progress.freeBytes == nil {
+                log("Recording: free space on \(settings.destination.path) is unknown — the low-disk check is inactive")
+            }
             if settings.tap == .raw && plan.stems.contains(where: { $0.source == .mix }) {
                 log("Recording: raw stems run ahead of MIX by each strip's autotune latency (not compensated)")
             }

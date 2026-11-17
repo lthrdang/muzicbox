@@ -363,6 +363,7 @@ public final class AudioEngineManager {
         }
         self.recording.log = { [weak self] in self?.record($0) }
         self.recording.onStopStalled = { [weak self] in self?.restartForStalledRecording() }
+        self.recording.channelNames = { [weak self] in self?.mixer.channels.map(\.name) ?? [] }
         self.recording.attachMixer(mixerKernel)
         // The kernels are permanent: give them the defaults now so a start only has to allocate.
         pushMixer(old: nil)
