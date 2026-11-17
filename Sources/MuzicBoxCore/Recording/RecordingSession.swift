@@ -4,7 +4,9 @@ import Observation
 
 // MARK: - Errors
 
-public enum RecordingError: Error, Equatable, CustomStringConvertible {
+extension RecordingFileError: @unchecked Sendable {}
+
+public enum RecordingError: Error, Equatable, CustomStringConvertible, Sendable {
     case engineNotRunning
     case noSources
     case unsupportedSampleRate(Double)
@@ -48,7 +50,7 @@ public enum RecordingError: Error, Equatable, CustomStringConvertible {
 
 // MARK: - Plan
 
-public struct RecordingStem: Equatable {
+public struct RecordingStem: Equatable, Sendable {
     public var source: RecordingSource
     public var name: String
     public var ringChannels: [UInt32]
@@ -168,7 +170,7 @@ public struct LocalRecordingFileSystem: RecordingFileSystem {
 
 // MARK: - Take results
 
-public struct RecordingProgress: Equatable {
+public struct RecordingProgress: Equatable, Sendable {
     /// Frames of the file timeline (audio plus inserted silence).
     public var frames: Int64 = 0
     public var bytes: Int64 = 0
@@ -179,7 +181,7 @@ public struct RecordingProgress: Equatable {
     public init() {}
 }
 
-public struct RecordingTake: Equatable, Identifiable {
+public struct RecordingTake: Equatable, Identifiable, Sendable {
     public var id: Int
     public var startedAt: Date
     public var sampleRate: Double
@@ -205,7 +207,7 @@ public struct RecordingTake: Equatable, Identifiable {
 /// 50 ms; the render thread never signals it. Every method is called from the main thread, and all
 /// take state lives on `queue`.
 public final class RecordingSession {
-    public enum Event {
+    public enum Event: Sendable {
         case progress(takeID: Int, RecordingProgress)
         case stopping(takeID: Int, RecordingError)
         /// The IO thread has not acknowledged the stop for `stallSeconds`.
