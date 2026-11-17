@@ -18,6 +18,10 @@
 // lock-free single-producer ring read by a non-real-time analysis thread (mb_mixer_key_*). With no key
 // source the ring still advances with zeros, so the reader sees silence and time keeps moving.
 //
+// Recorder taps (MBRecorder.h, mb_mixer_set_recorder): each active strip copies its own channels into
+// the recorder either at the key tap's point ("raw": post trim/polarity, before every kernel) or after
+// the compressor and before balance/pan ("processed": EQ and dynamics are in, fader, mute and pan are not).
+//
 // Choices:
 // - Mono strip → stereo with constant-power pan (sin/cos, −3 dB at centre). Stereo strip → balance
 //   (0 dB both sides at centre; turning right fades the left side linearly to −∞ at full right).
@@ -156,6 +160,8 @@ typedef struct {
     float soloMix;
     // Meters (audio → UI)
     MBMeter busMeter[MB_MIXER_BUSES];
+    // Recorder strip taps (NULL = none)
+    MBRecorder *recorder;
 } MBMixer;
 
 void mb_mixer_init(MBMixer *m);
@@ -174,6 +180,13 @@ float mb_mixer_bus_rms(const MBMixer *m, int32_t bus);
 uint64_t mb_mixer_bus_clips(const MBMixer *m, int32_t bus);
 /// True when any active strip is soloed (MON = PFL).
 bool mb_mixer_solo_active(const MBMixer *m);
+/// Attaches the recorder the strips feed (NULL detaches). Each active strip i then copies its signal
+/// into ring channels 2i (left or mono) and 2i+1 (right, stereo strips) of the recorder's open cycle:
+/// MBRecTapRaw = right after trim/polarity (where the key tap reads), MBRecTapProcessed = after the
+/// compressor and before balance/pan, fader and mute. mb_mixer_process must then run only on the IO
+/// thread, between mb_rec_begin and mb_rec_commit. The recorder must outlive the attachment.
+/// mb_mixer_init clears it; mb_mixer_allocate keeps it.
+void mb_mixer_set_recorder(MBMixer *m, MBRecorder *recorder);
 
 // Key tap (analysis thread). The ring holds the key-source mix at mb_mixer_key_rate().
 /// Absolute count of decimated samples written (acquire).

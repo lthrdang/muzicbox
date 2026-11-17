@@ -101,6 +101,11 @@ OSStatus mb_io_render(void *refCon, AudioUnitRenderActionFlags *flags, const Aud
     uint64_t start = mb_now();
     mb_add_u64(&io->cycles, 1);
 
+    // Recorder: one cycle per IO cycle, opened before anything can return early. With an idle
+    // recorder this is a single atomic load of its state.
+    MBRecorder *rec = __atomic_load_n(&io->recorder, __ATOMIC_ACQUIRE);
+    if (rec) mb_rec_begin(rec, frames);
+
     if (ts && (ts->mFlags & kAudioTimeStampSampleTimeValid)) {
         if (io->hasExpected && fabs(ts->mSampleTime - io->expectedSampleTime) > 0.5) {
             mb_add_u64(&io->discontinuities, 1);
@@ -120,6 +125,7 @@ OSStatus mb_io_render(void *refCon, AudioUnitRenderActionFlags *flags, const Aud
     if (mixer) ready = ready && io->mainView && io->fxView && frames <= mixer->maxFrames;
     else ready = ready && io->micView && (io->micFromDevice ? capture != NULL : silence != NULL);
     if (!ready) {
+        if (rec) mb_rec_commit(rec, false);   // no tap ran: the take gets `frames` of silence
         zero_abl(ioData, frames);
         return noErr;
     }
@@ -204,6 +210,9 @@ OSStatus mb_io_render(void *refCon, AudioUnitRenderActionFlags *flags, const Aud
         mb_monitor_process(io->monitor, monL, monR, frames);
     }
 
+    // Recorder: zero-fill what no tap wrote (e.g. MIX after a failed engine render) and publish.
+    if (rec) mb_rec_commit(rec, true);
+
     double elapsed = (double)(mb_now() - start) * io->secondsPerTick;
     float load = (float)(elapsed * io->sampleRate / (double)frames);
     if (load > 1.0f) mb_add_u64(&io->overBudget, 1);
@@ -263,6 +272,10 @@ bool mb_io_test_inject_capture(MBIO *io, const float *samples, uint32_t channels
     }
     io->testCapture = 1;
     return true;
+}
+
+void mb_io_set_recorder(MBIO *io, MBRecorder *recorder) {
+    __atomic_store_n(&io->recorder, recorder, __ATOMIC_RELEASE);
 }
 
 void mb_io_set_sub(MBIO *io, MBSubStage *sub, uint32_t subOffset, uint32_t subChannels) {
