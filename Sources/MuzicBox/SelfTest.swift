@@ -1,3 +1,4 @@
+import AVFoundation
 import AppKit
 import Foundation
 import MuzicBoxCore
@@ -65,6 +66,23 @@ enum SelfTest {
             engine.mixer.channels[0].preampComp.enabled = true
             engine.mixer.channels[0].preampComp.amountPercent = 80
         }
+        var recordSettings: RecordingSettings?
+        if let list = value(after: "--record") {
+            guard let sources = RecordingSource.list(list) else {
+                print("REC: FAIL — bad --record list \"\(list)\" (expected e.g. mix,ch1,ch2)")
+                exit(1)
+            }
+            let formatName = value(after: "--recformat") ?? "wav24"
+            guard let format = RecordingFormat(cliName: formatName) else {
+                print("REC: FAIL — bad --recformat \"\(formatName)\" (wav24, wavf32 or m4a)")
+                exit(1)
+            }
+            let folder = FileManager.default.temporaryDirectory
+                .appendingPathComponent("MuzicBoxSelfTest-\(UUID().uuidString)", isDirectory: true)
+            recordSettings = RecordingSettings(sources: sources, format: format, destination: folder)
+            engine.recording.updateSettings(recordSettings!)
+            print("REC: \(sources.map(\.key).joined(separator: ",")) as \(format.rawValue) → \(folder.path)")
+        }
         let ch1 = engine.mixer.channels[0]
         print("preset: \(presetName)\(ch1.preampComp.enabled ? " + preamp comp" : "")\(ch1.autotune.enabled ? " + autotune" : "")\(ch1.autotune.hardTune ? " (hard)" : "")")
 
@@ -89,6 +107,13 @@ enum SelfTest {
             // `--restart-at N`: at second N toggle MIC (a restart), at N + 2 toggle it back — checks that
             // app taps are kept (the tapped app must stay muted through the gap).
             let restartAt = value(after: "--restart-at").flatMap(Int.init)
+            let bufferFrames = engine.session?.bufferFrames ?? engine.bufferSize
+            var inputPeakDb = MeterReading.floorDb
+            if recordSettings != nil, let e = engine.recording.start() {
+                print("REC: FAIL — cannot start: \(e) (\(e.userMessage))")
+                engine.stop()
+                exit(1)
+            }
             for t in 1...seconds {
                 try? await Task.sleep(for: .seconds(1))
                 if let r = restartAt, t == r || t == r + 2 {
@@ -101,6 +126,12 @@ enum SelfTest {
                 let s = engine.stats
                 // CH 1 = the mic strip, CH 2 = the app strip (the defaults; `--app` sets CH 2's source).
                 let in1 = engine.live.channels[0].input, in2 = engine.live.channels[1].input
+                inputPeakDb = max(inputPeakDb, in1.peakDb, in2.peakDb)
+                if engine.recording.isLocked {
+                    print(String(format: "       REC %@ %.1f s, %lld bytes, dropped %llu frames, remaining %@",
+                                 String(describing: engine.recording.state), engine.recording.elapsed, engine.recording.bytesWritten,
+                                 engine.recording.droppedFrames, engine.recording.remainingSeconds.map { String(format: "%.0f s", $0) } ?? "?"))
+                }
                 let d = engine.stripDynamics[0], fb = engine.channelFeedback[0]
                 let app = engine.channelRouting[1].source
                 print(String(format: "t=%3ds in pk %6.1f rms %6.1f | out pk %6.1f | gate %@ comp GR %5.1f | cpu %5.2f%% pk %5.2f%% | disc %llu ovl %llu over %llu io-err %llu | cycles %llu | restarts %d | fs: %d notch, %d det, spectrum max %.0f dB @ %.0f Hz | tune %.1f Hz → %@ %+.0f¢",
@@ -125,10 +156,18 @@ enum SelfTest {
                          k.lockedKey.map { KeySnapshot.logName(key: $0, minor: k.lockedMinor) } ?? "none",
                          k.confidence, KeySnapshot.noteName(engine.mixer.channels[0].autotune.key),
                          engine.mixer.channels[0].autotune.scale.rawValue))
+            var recordingPassed = true
+            if let settings = recordSettings {
+                engine.recording.stop()
+                for _ in 0..<100 where engine.recording.isLocked { try? await Task.sleep(for: .milliseconds(50)) }
+                print("")
+                recordingPassed = RecordingCheck.verify(engine.recording, settings: settings, bufferFrames: bufferFrames,
+                                                        inputPeakDb: inputPeakDb)
+            }
             print("")
             print(engine.debugReport())
             engine.stop()
-            exit(0)
+            exit(recordingPassed ? 0 : 1)
         }
         RunLoop.main.run()
         exit(0)
@@ -158,5 +197,107 @@ enum SelfTest {
     static func peakHz(_ s: [Float]) -> Double {
         guard let i = s.indices.max(by: { s[$0] < s[$1] }) else { return 0 }
         return FeedbackSnapshot.frequency(ofPoint: i)
+    }
+}
+
+/// Reopens every file of every take and prints one line per file, then `REC: PASS` or `REC: FAIL`.
+@MainActor
+enum RecordingCheck {
+    static let aacPriming: Int64 = 2_112
+
+    static func verify(_ recording: RecordingController, settings: RecordingSettings, bufferFrames: UInt32,
+                       inputPeakDb: Float) -> Bool {
+        var failures: [String] = []
+        var warnings: [String] = []
+        if recording.isLocked { failures.append("still \(recording.state) 5 s after STOP") }
+        let takes = Array(recording.lastTakes.reversed())
+        if takes.isEmpty { failures.append("no take was recorded (\(recording.lastError.map { "\($0)" } ?? "no error"))") }
+        for take in takes {
+            let rate = take.sampleRate
+            let expected = Int64((take.wallSeconds * rate).rounded())
+            var tolerance = Int64(2 * bufferFrames) + Int64(rate / 1000)
+            if take.format == .m4a { tolerance += aacPriming }
+            print(String(format: "REC take %ld: %.0f Hz, %.2f s wall, %lld timeline frames, dropped %llu frames (%llu cycles)%@",
+                         take.id, rate, take.wallSeconds, take.progress.frames, take.progress.droppedFrames,
+                         take.progress.droppedCycles, take.error.map { " — ERROR \($0)" } ?? ""))
+            if let e = take.error { failures.append("take \(take.id): \(e)") }
+            if take.progress.droppedFrames > 0 { warnings.append("take \(take.id) dropped \(take.progress.droppedFrames) frames") }
+            let missing = Set(settings.sources).subtracting(take.stems.map(\.source))
+            if !missing.isEmpty {
+                failures.append("take \(take.id): no file for \(missing.sorted().map(\.key).joined(separator: ", ")) (no active input)")
+            }
+            for (stem, files) in zip(take.stems, take.stemFiles) {
+                guard let url = files.first else { continue }
+                guard let file = FileReport(url) else {
+                    failures.append("\(url.lastPathComponent): cannot open")
+                    print("  \(url.lastPathComponent): CANNOT OPEN")
+                    continue
+                }
+                let formatOK = file.matches(take.format) && file.channels == stem.channelCount && file.sampleRate == rate
+                let timelineSlack = take.format == .m4a ? aacPriming : 0
+                let lengthOK = abs(file.frames - expected) <= tolerance && abs(file.frames - take.progress.frames) <= timelineSlack
+                print(String(format: "  %@: %@ %ld ch %.0f Hz | frames %lld, expected %lld ± %lld | peak %.1f dB | %@",
+                             url.lastPathComponent, file.formatName, file.channels, file.sampleRate, file.frames, expected, tolerance,
+                             file.peakDb, formatOK && lengthOK ? "ok" : "MISMATCH"))
+                if !formatOK { failures.append("\(url.lastPathComponent): format \(file.formatName) \(file.channels) ch \(file.sampleRate) Hz") }
+                if !lengthOK { failures.append("\(url.lastPathComponent): \(file.frames) frames, expected \(expected) ± \(tolerance)") }
+                if stem.source == .mix && file.peakDb == -.infinity {
+                    let message = "\(url.lastPathComponent) is digital silence"
+                    if MicPermission.current == .granted && inputPeakDb > -80 {
+                        failures.append(message + " although the inputs peaked at \(Int(inputPeakDb)) dB")
+                    } else {
+                        warnings.append(message + " (no input signal: play audio or grant mic permission to prove record-while-muted)")
+                    }
+                }
+            }
+        }
+        warnings.forEach { print("REC WARNING: \($0)") }
+        failures.forEach { print("REC FAILURE: \($0)") }
+        print(failures.isEmpty ? "REC: PASS" : "REC: FAIL")
+        return failures.isEmpty
+    }
+
+    struct FileReport {
+        let formatID: UInt32
+        let bits: Int
+        let isFloat: Bool
+        let channels: Int
+        let sampleRate: Double
+        let frames: Int64
+        let peakDb: Float
+
+        init?(_ url: URL) {
+            guard let file = try? AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false),
+                  let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 65_536) else { return nil }
+            let s = file.fileFormat.settings
+            formatID = (s[AVFormatIDKey] as? NSNumber)?.uint32Value ?? 0
+            bits = (s[AVLinearPCMBitDepthKey] as? NSNumber)?.intValue ?? 0
+            isFloat = (s[AVLinearPCMIsFloatKey] as? NSNumber)?.boolValue ?? false
+            channels = Int(file.fileFormat.channelCount)
+            sampleRate = file.fileFormat.sampleRate
+            frames = file.length
+            var peak: Float = 0
+            while file.framePosition < file.length {
+                guard (try? file.read(into: buffer)) != nil, buffer.frameLength > 0, let data = buffer.floatChannelData else { break }
+                for c in 0..<Int(buffer.format.channelCount) {
+                    for i in 0..<Int(buffer.frameLength) { peak = max(peak, abs(data[c][i])) }
+                }
+            }
+            peakDb = peak > 0 ? 20 * log10f(peak) : -.infinity
+        }
+
+        var formatName: String {
+            if formatID == kAudioFormatMPEG4AAC { return "AAC" }
+            if formatID == kAudioFormatLinearPCM { return "PCM \(bits)-bit" + (isFloat ? " float" : "") }
+            return "format \(formatID)"
+        }
+
+        func matches(_ format: RecordingFormat) -> Bool {
+            switch format {
+            case .wav24: return formatID == kAudioFormatLinearPCM && bits == 24 && !isFloat
+            case .wavFloat32: return formatID == kAudioFormatLinearPCM && bits == 32 && isFloat
+            case .m4a: return formatID == kAudioFormatMPEG4AAC
+            }
+        }
     }
 }

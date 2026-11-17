@@ -66,6 +66,15 @@ cat /tmp/selftest.txt
 - `--preset "Karaoke"` runs it with a given preset.
 - `--app all` (or `--app <bundle id>`) puts an app source on CH 2; `--micoff` runs with MIC OFF;
   `--restart-at N` toggles MIC at second N and N + 2 to check that app taps survive restarts.
+- `--record mix,ch1,ch2 --recformat wav24|wavf32|m4a` also records, still muted, into a temporary
+  folder. At the end it stops and reopens every file. Per file it prints the format, the frames written
+  against the expected count, the peak level and the dropped frames, then `REC: PASS` or `REC: FAIL`.
+  A non-silent Mix file proves that recording works while muted (play some audio, or speak into the
+  mic). See `docs/design/recording.md`.
+
+  ```bash
+  open -n -W --stdout out.txt build/MuzicBox.app --args --selftest 15 --in DGM20 --app all --record mix,ch1,ch2 --recformat wav24
+  ```
 - Run it through the app bundle with `open` as above. Run directly from a shell, macOS attributes the
   microphone and system-audio permissions to the shell, and app taps stay silent.
 

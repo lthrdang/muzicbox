@@ -91,9 +91,9 @@ public final class AACFileWriter: RecordingFileWriter {
         if AudioConverterSetProperty(converter, kAudioConverterEncodeBitRate,
                                      UInt32(MemoryLayout<UInt32>.size), &rate) == noErr {
             // A NULL converter config makes ExtAudioFile pick up the changed converter settings.
-            var config: CFPropertyList? = nil
+            var config: UnsafeRawPointer? = nil
             _ = ExtAudioFileSetProperty(ref, kExtAudioFileProperty_ConverterConfig,
-                                        UInt32(MemoryLayout<CFPropertyList?>.size), &config)
+                                        UInt32(MemoryLayout<UnsafeRawPointer?>.size), &config)
         }
         var actual: UInt32 = 0
         var actualSize = UInt32(MemoryLayout<UInt32>.size)

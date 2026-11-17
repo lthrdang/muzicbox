@@ -175,6 +175,10 @@ public final class AudioEngineManager {
     @ObservationIgnored public var onRoutingChange: (([ChannelRouting]) -> Void)?
     /// Strip is part of the running I/O (has a source that resolved to capture channels).
     public private(set) var channelActive = [Bool](repeating: false, count: AudioEngineManager.channelCount)
+    /// Capture channels of each running strip: 0 inactive, 1 mono, 2 stereo.
+    public private(set) var channelWidths = [Int](repeating: 0, count: AudioEngineManager.channelCount)
+    /// Recording (takes follow the engine: a restart ends the take and starts a new one).
+    public let recording: RecordingController
     /// Why a channel isn't delivering audio (tap failed, interface channel missing, MIC OFF…), nil when fine.
     public private(set) var channelStatus = [String?](repeating: nil, count: AudioEngineManager.channelCount)
     /// Per-strip dynamics (gate, GR, tune readouts) at ~10 Hz.
@@ -351,11 +355,16 @@ public final class AudioEngineManager {
         }
     }
 
-    public init(devices: DeviceManager) {
+    public init(devices: DeviceManager, recording: RecordingController? = nil) {
         self.devices = devices
+        self.recording = recording ?? RecordingController()
         devices.onDevicesChanged = { [weak self] in
             MainActor.assumeIsolated { self?.devicesChanged() }
         }
+        self.recording.log = { [weak self] in self?.record($0) }
+        self.recording.onStopStalled = { [weak self] in self?.restartForStalledRecording() }
+        self.recording.channelNames = { [weak self] in self?.mixer.channels.map(\.name) ?? [] }
+        self.recording.attachMixer(mixerKernel)
         // The kernels are permanent: give them the defaults now so a start only has to allocate.
         pushMixer(old: nil)
         pushAllRouting()
@@ -391,6 +400,7 @@ public final class AudioEngineManager {
         learning = [Bool](repeating: false, count: Self.channelCount)
         restartTask?.cancel()
         generation += 1
+        recording.cancelAutoRestart("engine STOP")
         teardown()
         runState = .stopped
         record("Stopped")
@@ -623,6 +633,7 @@ public final class AudioEngineManager {
                 _ = mb_mixer_set_source(mixerKernel, Int32(i), UInt32(p.offset), UInt32(p.channels))
             }
             channelActive = plans.map { $0.channels > 0 }
+            channelWidths = plans.map { min($0.channels, 2) }
             channelStatus = plans.map(\.status)
             for (i, p) in plans.enumerated() where !routing[i].source.isOff {
                 record("CH \(i + 1) [\(mixer.channels[i].name)] \(routing[i].source.label): "
@@ -724,6 +735,11 @@ public final class AudioEngineManager {
             }
             runningSince = Date()
             runState = .running
+            let mixLatency = fx.mainLatency + mainEQ.auAudioUnit.latency
+            recording.engineDidStart(RecordingEngineContext(
+                io: hardware.io, output: outStage.kernel, sampleRate: hardware.sampleRate,
+                bufferFrames: session?.bufferFrames ?? bufferSize, channelWidths: channelWidths,
+                channelNames: mixer.channels.map(\.name), mixLatencyFrames: Int((mixLatency * hardware.sampleRate).rounded())))
             // The HAL starts some IO a moment after AudioOutputUnitStart returns: check the mic after ~1 s.
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(1))
@@ -734,7 +750,10 @@ public final class AudioEngineManager {
             let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             record("ERROR: \(message)")
             teardown(keepTaps: true)   // tapped apps stay muted until START works or the user presses STOP
-            if myGeneration == generation { runState = .failed(message) }
+            if myGeneration == generation {
+                recording.cancelAutoRestart("engine failed")
+                runState = .failed(message)
+            }
         }
     }
 
@@ -752,6 +771,7 @@ public final class AudioEngineManager {
         stopAnalysis()   // detector threads off before anything they read can change
         stopKeyTracking()   // the key tracker reads the mixer's key ring: off before the mixer is freed
         hardware?.dispose()  // stop the hardware callback before tearing down the engine
+        recording.engineDidStopIO()
         hardware = nil
         engine?.stop()
         engine = nil
@@ -762,6 +782,7 @@ public final class AudioEngineManager {
         busFX = nil
         mainEQNode = nil
         channelActive = [Bool](repeating: false, count: Self.channelCount)
+        channelWidths = [Int](repeating: 0, count: Self.channelCount)
         subActive = false
         subMeter = .silent
         monitorActive = false
@@ -1093,6 +1114,7 @@ public final class AudioEngineManager {
         restartTask?.cancel()
         generation += 1
         isMuted = true
+        recording.cancelAutoRestart("device lost")
         teardown(keepTaps: true)   // apps on CH taps stay muted: no burst from the default output
         let message = "Mất thiết bị (\(lost.joined(separator: " + "))) — đã dừng và MUTE."
         record(message)
@@ -1111,12 +1133,23 @@ public final class AudioEngineManager {
             self.recentRestarts = self.recentRestarts.filter { now.timeIntervalSince($0) < 10 } + [now]
             if self.recentRestarts.count > 5 {
                 self.generation += 1
+                self.recording.cancelAutoRestart("too many restarts")
                 self.teardown(keepTaps: true)
                 self.runState = .failed("Thiết bị liên tục đổi cấu hình — đã dừng. Bấm START để thử lại.")
                 self.record("Too many restarts within 10 s — stopping")
                 return
             }
             self.carried.restarts += 1
+            self.teardown(keepTaps: true)
+            await self.startEngine()
+        }
+    }
+
+    private func restartForStalledRecording() {
+        guard runState == .running else { return }
+        restartTask?.cancel()
+        restartTask = Task { [weak self] in
+            guard let self else { return }
             self.teardown(keepTaps: true)
             await self.startEngine()
         }
@@ -1467,6 +1500,10 @@ public final class AudioEngineManager {
                             f.reverb.preset.rawValue, f.returnDb, f.returnsSilence ? " (silent)" : ""))
         lines.append(contentsOf: channelSummary())
         lines.append(keySummary())
+        let rec = recording
+        lines.append(String(format: "Recording: %@, %@ %@ → %@, take %.1f s, %lld bytes, dropped %llu frames, %ld takes this session",
+                            String(describing: rec.state), rec.settings.format.rawValue, rec.settings.sources.map(\.key).joined(separator: ","),
+                            rec.settings.destination.path, rec.elapsed, rec.bytesWritten, rec.droppedFrames, rec.lastTakes.count))
         // Full JSON only for channels that have a source (8 × a full strip would drown the report).
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
