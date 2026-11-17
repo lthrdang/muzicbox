@@ -44,6 +44,7 @@ enum RecordText {
 
 struct RecordKey: View {
     let tier: TopBarTier
+    let keyCap: Bool
     @Environment(AppModel.self) private var model
 
     var body: some View {
@@ -62,11 +63,11 @@ struct RecordKey: View {
                 } else {
                     Text(finalizing ? "LƯU…" : "GHI").font(Console.labelFont(13, weight: .bold)).tracking(tier == .narrow ? 0.6 : 1.2)
                 }
-                if tier == .wide { KeyCap(text: "⌘R", lit: active) }
+                if keyCap { KeyCap(text: "⌘R", lit: active) }
             }
             .lineLimit(1).minimumScaleFactor(0.7)
             .foregroundStyle(!enabled ? Console.disabled : active ? Console.keyText : Console.value)
-            .frame(width: TopBarMetrics.recordKeyWidth(tier), height: 28)
+            .frame(width: TopBarMetrics.recordKeyWidth(tier, keyCap: keyCap), height: 28)
             .background(KeyFace(lit: active, color: Console.mute))
             .contentShape(Rectangle())
         }
