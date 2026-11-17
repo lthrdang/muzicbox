@@ -106,6 +106,7 @@ final class AppModel {
     init() {
         devices = DeviceManager()
         engine = AudioEngineManager(devices: devices)
+        engine.recording.updateSettings(recordingStore.load())
         if let p = presets.preset(named: currentPresetName) { engine.mixer = p.mixer }
         remote.attach(self)
         mediaKeys.engine = engine
@@ -312,6 +313,56 @@ final class AppModel {
 
     func refreshPermission() { permission = MicPermission.current }
 
+    // MARK: - Recording
+
+    private let recordingStore = RecordingSettingsStore()
+
+    var recording: RecordingController { engine.recording }
+    var recordingState: RecordingState { recording.state }
+    var isRecording: Bool { recording.isRecording }
+    /// A take runs, is being finalized, or waits for the engine to restart.
+    var recordingBusy: Bool { recording.isLocked }
+    /// REC never starts the engine: false while it is stopped.
+    var canStartRecording: Bool { recording.canStart }
+    var recordingElapsed: TimeInterval { recording.elapsed }
+    var recordingBytesWritten: Int64 { recording.bytesWritten }
+    var recordingRemainingSeconds: Double? { recording.remainingSeconds }
+    var recordingDroppedFrames: UInt64 { recording.droppedFrames }
+    var recordingDroppedMilliseconds: Double { recording.droppedMilliseconds }
+    var recordingError: RecordingError? { recording.lastError }
+    /// Vietnamese text for the UI, nil without an error.
+    var recordingErrorMessage: String? { recording.lastError?.userMessage }
+    var lastTakes: [RecordingTake] { recording.lastTakes }
+    var lastTakeFiles: [URL] { recording.lastTakes.first?.files ?? [] }
+    var recordableSources: [RecordableSource] {
+        RecordingController.recordableSources(routing: engine.channelRouting, names: engine.mixer.channels.map(\.name))
+    }
+
+    /// Changes are ignored while `recordingBusy`; saved to UserDefaults otherwise.
+    var recordingSettings: RecordingSettings {
+        get { recording.settings }
+        set {
+            guard recording.updateSettings(newValue) else { return }
+            recordingStore.save(newValue)
+        }
+    }
+
+    func setRecordingSource(_ source: RecordingSource, enabled: Bool) {
+        var s = recordingSettings
+        s.set(source, enabled: enabled)
+        recordingSettings = s
+    }
+
+    func setRecordingTap(_ tap: RecordingTapMode) { recordingSettings.tap = tap }
+    func setRecordingFormat(_ format: RecordingFormat) { recordingSettings.format = format }
+    func setRecordingDestination(_ url: URL) { recordingSettings.destination = url }
+
+    @discardableResult
+    func startRecording() -> RecordingError? { recording.start() }
+    func stopRecording() { recording.stop() }
+    func toggleRecording() { if recording.wantsRecording || recordingBusy { stopRecording() } else { startRecording() } }
+    func clearRecordingError() { recording.clearError() }
+
     // MARK: - Main window / menu bar
 
     static let mixerWindowID = "mixer"
@@ -407,7 +458,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        // Stops the engine and destroys the private aggregate device.
+        // Stops the engine and destroys the private aggregate device; the teardown finalizes a take.
         model.engine.stop()
     }
 
