@@ -72,4 +72,23 @@ import MuzicBoxCore
         #expect(TopBarTier(width: 1100) == .regular)
         #expect(TopBarTier(width: 1440) == .wide)
     }
+
+    @Test func topBarTiersFitWithTheRecordKey() {
+        for tier in [TopBarTier.narrow, .regular, .wide] {
+            let required = TopBarMetrics.requiredWidth(tier)
+            #expect(required <= TopBarTier.minWidth(tier), "\(tier) needs \(required) pt")
+            #expect(TopBarTier(width: TopBarTier.minWidth(tier)) == tier)
+        }
+        #expect(TopBarMetrics.windowMinWidth == 900)
+        #expect(TopBarTier.minWidth(.narrow) < TopBarTier.minWidth(.regular))
+        #expect(TopBarTier.minWidth(.regular) < TopBarTier.minWidth(.wide))
+    }
+
+    @Test func recordKeyFitsALongTake() {
+        for tier in [TopBarTier.narrow, .regular, .wide] {
+            let inner = TopBarMetrics.recordKeyWidth(tier) - (tier == .wide ? 6 + TopBarMetrics.keyCap("⌘R") : 0)
+            let dot: CGFloat = tier == .narrow ? 0 : 13
+            #expect(TopBarMetrics.mono("99:59", size: 12) + dot <= inner, "\(tier)")
+        }
+    }
 }

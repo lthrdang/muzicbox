@@ -1,3 +1,4 @@
+import AppKit
 import MuzicBoxCore
 import SwiftUI
 
@@ -41,10 +42,92 @@ enum TopBarTier: Int, Comparable {
     case wide
 
     init(width: CGFloat) {
-        self = width >= 1300 ? .wide : width >= 1060 ? .regular : .narrow
+        self = width >= Self.minWidth(.wide) ? .wide : width >= Self.minWidth(.regular) ? .regular : .narrow
+    }
+
+    private static let regularMin = max(1060, TopBarMetrics.requiredWidth(.regular).rounded(.up))
+    private static let wideMin = max(1300, TopBarMetrics.requiredWidth(.wide).rounded(.up))
+
+    static func minWidth(_ tier: TopBarTier) -> CGFloat {
+        switch tier {
+        case .narrow: return TopBarMetrics.windowMinWidth
+        case .regular: return regularMin
+        case .wide: return wideMin
+        }
     }
 
     static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }
+}
+
+/// Worst-case content width of the top bar per tier, measured with the bar's own fonts: STOP and
+/// "ĐANG MỞ…", MUTED ALL, a take running, an unsaved scene, the remote on, the scene picker and the
+/// route at their minimum.
+enum TopBarMetrics {
+    static let windowMinWidth: CGFloat = 900
+    static let trafficLights: CGFloat = 70
+    static let iconKey: CGFloat = 30
+    static let sceneMin: CGFloat = 84
+
+    static func startKeyWidth(_ tier: TopBarTier) -> CGFloat { tier == .narrow ? 56 : 80 }
+    static func micWidth(_ tier: TopBarTier) -> CGFloat { tier == .narrow ? 68 : 84 }
+    static func cpuWidth(_ tier: TopBarTier) -> CGFloat { tier == .narrow ? 50 : 58 }
+    static func recordKeyWidth(_ tier: TopBarTier) -> CGFloat {
+        switch tier {
+        case .narrow: return 46
+        case .regular: return 76
+        case .wide: return 104
+        }
+    }
+
+    static func label(_ text: String, size: CGFloat, weight: NSFont.Weight = .bold, tracking: CGFloat = 0) -> CGFloat {
+        measure(text, NSFont.systemFont(ofSize: size, weight: weight, width: .condensed), tracking: tracking)
+    }
+
+    static func mono(_ text: String, size: CGFloat) -> CGFloat {
+        measure(text, NSFont.monospacedSystemFont(ofSize: size, weight: .medium), tracking: 0)
+    }
+
+    private static func measure(_ text: String, _ font: NSFont, tracking: CGFloat) -> CGFloat {
+        ((text as NSString).size(withAttributes: [.font: font]).width + tracking * CGFloat(text.count)).rounded(.up)
+    }
+
+    static func keyCap(_ text: String) -> CGFloat { label(text.uppercased(), size: 10, tracking: 0.8) + 8 }
+
+    static func requiredWidth(_ tier: TopBarTier) -> CGFloat {
+        let narrow = tier == .narrow, wide = tier == .wide
+        let separator: CGFloat = 5
+        let keyPadding: CGFloat = narrow ? 14 : 20
+        func safetyKey(_ title: String, cap: String) -> CGFloat {
+            label(title, size: 13, tracking: narrow ? 0.6 : 1.2) + (wide ? 7 + keyCap(cap) : 0) + keyPadding
+        }
+        var items: [CGFloat] = []
+        if !narrow { items.append(label("MUZICBOX", size: 18, tracking: 2.2) + 2) }
+        items.append(startKeyWidth(tier))
+        items.append(micWidth(tier))
+        if wide { items.append(separator) }
+        items.append(7 + (narrow ? 5 : 7) + label("ĐANG MỞ…", size: narrow ? 12 : 13, tracking: narrow ? 0.6 : 1.5) + keyPadding)
+        items.append(safetyKey("MUTED ALL", cap: "Space"))
+        items.append(safetyKey("PANIC", cap: "Esc"))
+        items.append(recordKeyWidth(tier))
+        items.append(0)
+        if !narrow { items.append(label("SCENE", size: 10, weight: .semibold, tracking: 0.9)) }
+        items.append(sceneMin)
+        items.append(wide ? label("ĐÃ SỬA", size: 10, tracking: 0.8) + 8 : 7)
+        items.append(narrow ? iconKey : max(18, label("LƯU…", size: 12, tracking: 0.8) + 6) + 10)
+        if wide { items.append(separator) }
+        let caption = { (text: String) in label(text, size: 10, weight: .semibold, tracking: 0.9) }
+        let latency: CGFloat = max(caption("TRỄ"), mono("99.9 ms", size: 11))
+        let drops: CGFloat = max(caption("DROP"), mono("9999", size: 11))
+        let healthGaps: CGFloat = narrow ? 12 : 20
+        items.append(latency + cpuWidth(tier) + drops + healthGaps)
+        if wide { items.append(caption("IN → OUT")) }
+        items.append(16 + 5 + mono(narrow ? "8" : "8 máy", size: 10) + 12)
+        items.append(iconKey)
+        items.append(iconKey)
+        let spacing: CGFloat = narrow ? 5 : 8
+        let padding = trafficLights + (narrow ? 4 : 8) + (narrow ? 8 : 12)
+        return items.reduce(0, +) + spacing * CGFloat(items.count - 1) + padding
+    }
 }
 
 /// Sizes of the screen / console split and of the strips for a given area.

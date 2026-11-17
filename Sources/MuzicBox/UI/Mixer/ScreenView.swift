@@ -40,6 +40,7 @@ struct ScreenView: View {
         case .mainEQ: MainEQPage()
         case .main: VScroll { MainPage() }
         case .presets: VScroll { PresetPage() }
+        case .record: VScroll { RecordPage() }
         case .debug: DebugView().padding(12)
         }
     }
