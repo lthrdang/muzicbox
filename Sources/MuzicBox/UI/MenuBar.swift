@@ -65,6 +65,8 @@ struct QuickMixerView: View {
                     .help("Mute ngay mọi đường ra (Esc)")
             }
 
+            recRow
+
             effectRow
 
             // MAIN master + one mini row per channel that has a source (+ SUB / MON when a device is set)
@@ -144,6 +146,22 @@ struct QuickMixerView: View {
         .frame(width: 360)
         .background(Console.background)
         .environment(\.colorScheme, .dark)
+    }
+
+    @ViewBuilder private var recRow: some View {
+        let live = model.isRecording || model.recordingBusy
+        let usable = live || model.canStartRecording
+        VStack(spacing: 4) {
+            LitButton(title: model.isRecording ? String(format: "● REC %d:%02d", Int(model.recordingElapsed) / 60, Int(model.recordingElapsed) % 60) : "● REC",
+                      lit: live, color: Console.mute, height: 28) {
+                model.toggleRecording()
+            }
+            .opacity(usable ? 1 : 0.45).disabled(!usable)
+            .help(usable ? "Bắt đầu / dừng ghi âm" : "Bấm START để chạy âm thanh trước khi ghi âm")
+            if let err = model.recordingErrorMessage {
+                Hint(err, color: Console.warn).frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
     }
 
     /// Channels on an interface input (mics): the candidates of the EFFECT row.

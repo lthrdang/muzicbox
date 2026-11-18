@@ -212,6 +212,7 @@ button{font:inherit;color:inherit;border:0;cursor:pointer;touch-action:manipulat
   <span class="sdot" id="dot"></span><span class="logo">MUZICBOX</span>
   <button class="run" id="run">START</button>
   <button class="btn" id="topMute" style="--c:#f33;padding:8px 8px">MUTE</button>
+  <button class="btn" id="topRec" style="--c:#f33;padding:8px 8px">● REC</button>
   <button class="btn" id="topMic" style="--c:var(--input);padding:8px 8px" title="MIC OFF: MuzicBox không mở thiết bị micro (app, sub, loa vẫn chạy)">MIC ON</button>
   <div class="ind grow tap" id="sceneBtn" title="Chạm để chọn scene (preset)"><b id="stLab">TRẠNG THÁI</b><span id="status">Đang kết nối…</span></div>
   <div class="ind opt"><b>TRỄ</b><span id="lat">—</span></div>
@@ -923,6 +924,20 @@ $("topMute").onclick = () => send({muted: !(S && S.muted)});
 controls.push({apply: s => { $("topMute").classList.toggle("lit", s.muted); $("topMute").textContent = s.muted ? "MUTED" : "MUTE"; }});
 $("topMic").onclick = () => send({micEnabled: !(S && S.micEnabled !== false)});
 controls.push({apply: s => { const on = s.micEnabled !== false; $("topMic").classList.toggle("lit", on); $("topMic").textContent = on ? "MIC ON" : "MIC OFF"; $("topMic").title = s.micStatus || (on ? "MIC ON" : "Mic không được mở — các kênh In im lặng"); }});
+$("topRec").onclick = () => {
+  if (!S || !S.rec) return;
+  send({action: S.rec.recording || S.rec.busy ? "recStop" : "recStart"});
+};
+controls.push({apply: s => {
+  const r = s.rec, b = $("topRec");
+  b.style.display = r ? "" : "none";
+  if (!r) return;
+  const live = r.recording || r.busy;
+  b.classList.toggle("lit", live);
+  b.disabled = !live && !r.canStart;
+  b.textContent = r.recording ? "● " + Math.floor(r.elapsed / 60) + ":" + String(r.elapsed % 60).padStart(2, "0") : "● REC";
+  b.title = r.error || (live ? "Bấm để dừng ghi âm" : r.canStart ? "Ghi âm: " + (r.sources.join(", ") || "—") + " · " + r.format : "Bấm START để chạy âm thanh trước khi ghi âm");
+}});
 $("run").onclick = () => {
   if (!S || (runPending && Date.now() < runPending.until)) return;
   const stopping = S.run === "running" || S.run === "starting";
@@ -943,7 +958,7 @@ function applyState(s) {
   $("run").textContent = runPending ? "…" : busy ? "ĐANG BẬT…" : running ? "STOP" : "START";
   $("run").classList.toggle("stop", running || busy);
   $("stLab").textContent = {running: "ĐANG CHẠY", starting: "ĐANG KHỞI ĐỘNG", stopped: "ĐÃ DỪNG", failed: "LỖI"}[s.run] + (s.muted ? " · MUTED" : "");
-  $("status").textContent = s.run === "failed" ? (s.runError || "") : ("▾ " + s.preset + (s.modified ? " *" : ""));
+  $("status").textContent = s.run === "failed" ? (s.runError || "") : s.rec && s.rec.error ? "● " + s.rec.error : ("▾ " + s.preset + (s.modified ? " *" : ""));
   $("dot").className = "sdot " + (running ? "on" : s.run === "failed" ? "err" : "warn");
   $("lat").textContent = s.latencyMs ? s.latencyMs.toFixed(1) + " ms" : "—";
 }
