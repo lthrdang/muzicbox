@@ -1,3 +1,4 @@
+import AppKit
 import MuzicBoxCore
 import SwiftUI
 
@@ -45,6 +46,139 @@ enum TopBarTier: Int, Comparable {
     }
 
     static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }
+}
+
+/// What the top bar shows at a width: the tier's items, minus optional ones (dropped in
+/// `dropOrder`) until the measured content fits.
+struct TopBarContent: Equatable {
+    var tier: TopBarTier
+    var remoteShown: Bool
+    var wordmark: Bool
+    var sceneCaption: Bool
+    var saveLabel: Bool
+    var remoteLabel: Bool
+    var modifiedTag: Bool
+    var keyCaps: Bool
+    var separators: Bool
+    var route: Bool
+
+    static let dropOrder: [WritableKeyPath<TopBarContent, Bool>] =
+        [\.route, \.separators, \.keyCaps, \.modifiedTag, \.sceneCaption, \.remoteLabel, \.saveLabel, \.wordmark]
+
+    static func full(_ tier: TopBarTier, remoteShown: Bool) -> TopBarContent {
+        let regular = tier != .narrow, wide = tier == .wide
+        return TopBarContent(tier: tier, remoteShown: remoteShown, wordmark: regular, sceneCaption: regular, saveLabel: regular,
+                             remoteLabel: regular, modifiedTag: wide, keyCaps: wide, separators: wide, route: wide)
+    }
+
+    init(tier: TopBarTier, remoteShown: Bool, wordmark: Bool, sceneCaption: Bool, saveLabel: Bool, remoteLabel: Bool,
+         modifiedTag: Bool, keyCaps: Bool, separators: Bool, route: Bool) {
+        self.tier = tier
+        self.remoteShown = remoteShown
+        self.wordmark = wordmark
+        self.sceneCaption = sceneCaption
+        self.saveLabel = saveLabel
+        self.remoteLabel = remoteLabel
+        self.modifiedTag = modifiedTag
+        self.keyCaps = keyCaps
+        self.separators = separators
+        self.route = route
+    }
+
+    init(width: CGFloat, remoteShown: Bool) {
+        self = Self.full(TopBarTier(width: width), remoteShown: remoteShown)
+        for item in Self.dropOrder where TopBarMetrics.requiredWidth(self) > width {
+            self[keyPath: item] = false
+        }
+    }
+}
+
+/// Content width of the top bar, measured with the bar's own fonts, in the widest state of the
+/// fixed items: STOP and "ĐANG MỞ…", MUTED ALL, a take running, an unsaved scene, the scene picker
+/// and the route at their minimum.
+enum TopBarMetrics {
+    static let windowMinWidth: CGFloat = 900
+    static let trafficLights: CGFloat = 70
+    static let iconKey: CGFloat = 30
+    static let sceneMin: CGFloat = 84
+
+    static func startKeyWidth(_ tier: TopBarTier) -> CGFloat { tier == .narrow ? 56 : 80 }
+    static func micWidth(_ tier: TopBarTier) -> CGFloat { tier == .narrow ? 68 : 84 }
+    static func cpuWidth(_ tier: TopBarTier) -> CGFloat { tier == .narrow ? 50 : 58 }
+    static func spacing(_ tier: TopBarTier) -> CGFloat { tier == .narrow ? 5 : 8 }
+    static func recordKeyWidth(_ tier: TopBarTier, keyCap: Bool) -> CGFloat {
+        switch tier {
+        case .narrow: return 46
+        case .regular, .wide: return keyCap ? 92 : 62
+        }
+    }
+
+    static func label(_ text: String, size: CGFloat, weight: NSFont.Weight = .bold, tracking: CGFloat = 0) -> CGFloat {
+        measure(text, NSFont.systemFont(ofSize: size, weight: weight, width: .condensed), tracking: tracking)
+    }
+
+    static func mono(_ text: String, size: CGFloat) -> CGFloat {
+        measure(text, NSFont.monospacedSystemFont(ofSize: size, weight: .medium), tracking: 0)
+    }
+
+    private static func measure(_ text: String, _ font: NSFont, tracking: CGFloat) -> CGFloat {
+        ((text as NSString).size(withAttributes: [.font: font]).width + tracking * CGFloat(text.count)).rounded(.up)
+    }
+
+    static func keyCap(_ text: String) -> CGFloat { label(text.uppercased(), size: 10, tracking: 0.8) + 8 }
+
+    private typealias M = TopBarMetrics
+
+    private struct Texts {
+        let wordmark = M.label("MUZICBOX", size: 18, tracking: 2.2)
+        let stateNarrow = M.label("ĐANG MỞ…", size: 12, tracking: 0.6)
+        let state = M.label("ĐANG MỞ…", size: 13, tracking: 1.5)
+        let muteNarrow = M.label("MUTED ALL", size: 13, tracking: 0.6)
+        let mute = M.label("MUTED ALL", size: 13, tracking: 1.2)
+        let panicNarrow = M.label("PANIC", size: 13, tracking: 0.6)
+        let panic = M.label("PANIC", size: 13, tracking: 1.2)
+        let spaceCap = M.keyCap("Space")
+        let escCap = M.keyCap("Esc")
+        let scene = M.label("SCENE", size: 10, weight: .semibold, tracking: 0.9)
+        let modified = M.label("ĐÃ SỬA", size: 10, tracking: 0.8)
+        let save = M.label("LƯU…", size: 12, tracking: 0.8)
+        let latency = max(M.label("TRỄ", size: 10, weight: .semibold, tracking: 0.9), M.mono("99.9 ms", size: 11))
+        let drops = max(M.label("DROP", size: 10, weight: .semibold, tracking: 0.9), M.mono("9999", size: 11))
+        let route = M.label("IN → OUT", size: 10, weight: .semibold, tracking: 0.9)
+        let remoteShort = M.mono("8", size: 10)
+        let remoteLong = M.mono("8 máy", size: 10)
+    }
+
+    private static let texts = Texts()
+
+    static func requiredWidth(_ c: TopBarContent) -> CGFloat {
+        let t = texts
+        let narrow = c.tier == .narrow
+        let separator: CGFloat = 5
+        let keyPadding: CGFloat = narrow ? 14 : 20
+        var items: [CGFloat] = []
+        if c.wordmark { items.append(t.wordmark + 2) }
+        items.append(startKeyWidth(c.tier))
+        items.append(micWidth(c.tier))
+        if c.separators { items.append(separator) }
+        items.append(7 + (narrow ? 5 : 7) + (narrow ? t.stateNarrow : t.state) + keyPadding)
+        items.append((narrow ? t.muteNarrow : t.mute) + (c.keyCaps ? 7 + t.spaceCap : 0) + keyPadding)
+        items.append((narrow ? t.panicNarrow : t.panic) + (c.keyCaps ? 7 + t.escCap : 0) + keyPadding)
+        items.append(recordKeyWidth(c.tier, keyCap: c.keyCaps))
+        items.append(0)
+        if c.sceneCaption { items.append(t.scene) }
+        items.append(sceneMin)
+        items.append(c.modifiedTag ? t.modified + 8 : 7)
+        items.append(c.saveLabel ? max(18, t.save + 6) + 10 : iconKey)
+        if c.separators { items.append(separator) }
+        items.append(t.latency + cpuWidth(c.tier) + t.drops + (narrow ? 12 : 20))
+        if c.route { items.append(t.route) }
+        if c.remoteShown { items.append(16 + 5 + (c.remoteLabel ? t.remoteLong : t.remoteShort) + 12) }
+        items.append(iconKey)
+        items.append(iconKey)
+        let padding = trafficLights + (narrow ? 4 : 8) + (narrow ? 8 : 12)
+        return items.reduce(0, +) + spacing(c.tier) * CGFloat(items.count - 1) + padding
+    }
 }
 
 /// Sizes of the screen / console split and of the strips for a given area.

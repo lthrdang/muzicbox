@@ -112,7 +112,7 @@ struct EditorHeader: View {
             }
         } else {
             title("THIẾT LẬP")
-            SegmentedKeys(items: [("Thiết bị & kết nối", MixerPage.setup), ("Chẩn đoán", MixerPage.debug)],
+            SegmentedKeys(items: [("Thiết bị & kết nối", MixerPage.setup), ("Ghi âm", MixerPage.record), ("Chẩn đoán", MixerPage.debug)],
                           selection: Binding(get: { model.page }, set: { model.page = $0 }))
                 .fixedSize()
         }

@@ -72,4 +72,39 @@ import MuzicBoxCore
         #expect(TopBarTier(width: 1100) == .regular)
         #expect(TopBarTier(width: 1440) == .wide)
     }
+
+    @Test func topBarFitsWithTheRecordKeyAtEveryWidth() {
+        #expect(TopBarMetrics.windowMinWidth == 900)
+        for width in stride(from: TopBarMetrics.windowMinWidth, through: 2600, by: 20) {
+            for remote in [false, true] {
+                let content = TopBarContent(width: width, remoteShown: remote)
+                let required = TopBarMetrics.requiredWidth(content)
+                #expect(required <= width, "\(width) pt, remote \(remote): needs \(required) pt, \(content)")
+                #expect(content.tier == TopBarTier(width: width))
+            }
+        }
+    }
+
+    @Test func topBarDropsOptionalItemsInOrder() {
+        for tier in [TopBarTier.regular, .wide] {
+            var content = TopBarContent.full(tier, remoteShown: true)
+            var last = TopBarMetrics.requiredWidth(content)
+            for item in TopBarContent.dropOrder where content[keyPath: item] {
+                content[keyPath: item] = false
+                let next = TopBarMetrics.requiredWidth(content)
+                #expect(next < last, "\(tier) \(item)")
+                last = next
+            }
+        }
+        let narrow = TopBarContent.full(.narrow, remoteShown: true)
+        #expect(TopBarContent.dropOrder.allSatisfy { !narrow[keyPath: $0] })
+    }
+
+    @Test func recordKeyFitsALongTake() {
+        for (tier, cap) in [(TopBarTier.narrow, false), (.regular, false), (.regular, true), (.wide, false), (.wide, true)] {
+            let inner = TopBarMetrics.recordKeyWidth(tier, keyCap: cap) - (cap ? 6 + TopBarMetrics.keyCap("⌘R") : 0)
+            let dot: CGFloat = tier == .narrow ? 0 : 13
+            #expect(TopBarMetrics.mono("99:59", size: 12) + dot <= inner, "\(tier) cap \(cap)")
+        }
+    }
 }

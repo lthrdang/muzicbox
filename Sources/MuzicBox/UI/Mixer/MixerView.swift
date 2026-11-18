@@ -4,7 +4,7 @@ import SwiftUI
 
 /// Pages of the console's screen. Channel pages edit the selected channel (`AppModel.selectedChannel`).
 enum MixerPage: String, CaseIterable, Identifiable {
-    case setup, input, preamp, feedback, tune, eq, comp, fx, monitor, sub, mainEQ, main, presets, debug
+    case setup, input, preamp, feedback, tune, eq, comp, fx, monitor, sub, mainEQ, main, presets, record, debug
     var id: String { rawValue }
 
     /// Edits one channel strip (the selected one).
@@ -25,6 +25,7 @@ enum MixerPage: String, CaseIterable, Identifiable {
         case .mainEQ: return "MAIN EQ"
         case .main: return "MAIN"
         case .presets: return "PRESET"
+        case .record: return "GHI ÂM"
         case .debug: return "DEBUG"
         }
     }
@@ -44,6 +45,7 @@ enum MixerPage: String, CaseIterable, Identifiable {
         case .mainEQ: return Console.eq
         case .main: return Console.comp
         case .presets: return Console.lcd
+        case .record: return Console.mute
         case .debug: return Console.label
         }
     }
@@ -56,7 +58,7 @@ enum MixerPage: String, CaseIterable, Identifiable {
         case .monitor: return .monitor
         case .sub: return .sub
         case .mainEQ, .main: return .main
-        case .setup, .presets, .debug: return .system
+        case .setup, .presets, .record, .debug: return .system
         }
     }
 }
@@ -94,7 +96,7 @@ struct MixerView: View {
     var body: some View {
         GeometryReader { outer in
             VStack(spacing: 0) {
-                TopBar(tier: TopBarTier(width: outer.size.width))
+                TopBar(width: outer.size.width)
                 if case .failed(let message) = engine.runState {
                     Banner(tag: "LỖI", message: message, color: Console.mute) {
                         BannerKey(title: "THIẾT LẬP") { model.page = .setup }
@@ -204,10 +206,8 @@ private struct SplitHandle: View {
 /// Left: wordmark · START / STOP · MIC · state light · MUTE ALL · PANIC. Right: scene · health
 /// (TRỄ, CPU, DROP → DEBUG page) · IN → OUT route (→ SETUP page) · remote · Thiết lập · minimise.
 private struct TopBar: View {
-    let tier: TopBarTier
+    let width: CGFloat
     static let height: CGFloat = 52
-    /// Room for the traffic lights (none in full screen).
-    static let trafficLights: CGFloat = 70
 
     @Environment(AppModel.self) private var model
     @Environment(AudioEngineManager.self) private var engine
@@ -215,26 +215,29 @@ private struct TopBar: View {
     @Environment(PresetStore.self) private var store
     @Environment(RemoteControl.self) private var remote
 
+    private var tier: TopBarTier { TopBarTier(width: width) }
+
     var body: some View {
+        let content = TopBarContent(width: width, remoteShown: remote.isEnabled)
         let narrow = tier == .narrow
-        let wide = tier == .wide
-        HStack(spacing: narrow ? 5 : 8) {
-            if !narrow { wordmark.padding(.trailing, 2) }
+        HStack(spacing: TopBarMetrics.spacing(tier)) {
+            if content.wordmark { wordmark.padding(.trailing, 2) }
             startKey
-            MicSwitch(width: narrow ? 68 : 84, showIcon: !narrow)
-            if wide { separator }
+            MicSwitch(width: TopBarMetrics.micWidth(tier), showIcon: !narrow)
+            if content.separators { separator }
             stateLight
-            safetyKey(engine.isMuted ? "MUTED ALL" : "MUTE ALL", cap: "Space", lit: engine.isMuted) { engine.toggleMute() }
+            safetyKey(engine.isMuted ? "MUTED ALL" : "MUTE ALL", cap: content.keyCaps ? "Space" : nil, lit: engine.isMuted) { engine.toggleMute() }
                 .help("Tắt tất cả: loa chính, sub và monitor (Space)")
-            safetyKey("PANIC", cap: "Esc", lit: false) { engine.panicMute() }
+            safetyKey("PANIC", cap: content.keyCaps ? "Esc" : nil, lit: false) { engine.panicMute() }
                 .help("Mute ngay lập tức (Esc)")
+            RecordKey(tier: tier, keyCap: content.keyCaps)
 
             Spacer(minLength: 0)
 
-            if !narrow { caption("SCENE") }
+            if content.sceneCaption { caption("SCENE") }
             scenePicker
             if model.presetModified {
-                if wide {
+                if content.modifiedTag {
                     Text("đã sửa").font(Console.labelFont(10, weight: .bold)).tracking(0.8).textCase(.uppercase)
                         .foregroundStyle(Console.warn).fixedSize()
                         .padding(.horizontal, 4).frame(height: 15)
@@ -245,7 +248,7 @@ private struct TopBar: View {
                     Circle().fill(Console.warn).frame(width: 7, height: 7).help("Scene đã sửa (chưa lưu)")
                 }
             }
-            if narrow {
+            if !content.saveLabel {
                 BarKey(lit: model.page == .presets, help: "Lưu scene…") { model.page = .presets } label: {
                     Image(systemName: "square.and.arrow.down").font(.system(size: 12, weight: .semibold))
                 }
@@ -255,12 +258,12 @@ private struct TopBar: View {
                         .padding(.horizontal, 3)
                 }
             }
-            if wide { separator }
+            if content.separators { separator }
 
             health
-            if wide { route }
-            if remote.isEnabled { remoteIndicator }
-            BarKey(lit: model.page == .setup || model.page == .debug, help: "Thiết lập: thiết bị, kết nối và chẩn đoán") { model.page = .setup } label: {
+            if content.route { route }
+            if remote.isEnabled { remoteIndicator(label: content.remoteLabel) }
+            BarKey(lit: model.page.context == .system && model.page != .presets, help: "Thiết lập: thiết bị, kết nối và chẩn đoán") { model.page = .setup } label: {
                 Image(systemName: "slider.horizontal.3").font(.system(size: 12, weight: .semibold))
             }
             BarKey(lit: false, help: "Thu nhỏ vào thanh menu — âm thanh vẫn chạy, điều chỉnh nhanh từ icon trên thanh menu") {
@@ -269,7 +272,7 @@ private struct TopBar: View {
                 Image(systemName: "menubar.arrow.up.rectangle").font(.system(size: 12, weight: .semibold))
             }
         }
-        .padding(.leading, model.fullScreen ? 12 : Self.trafficLights + (narrow ? 4 : 8))
+        .padding(.leading, model.fullScreen ? 12 : TopBarMetrics.trafficLights + (narrow ? 4 : 8))
         .padding(.trailing, narrow ? 8 : 12)
         .frame(height: Self.height)
         .frame(maxWidth: .infinity)
@@ -313,7 +316,7 @@ private struct TopBar: View {
                 Text(active ? "STOP" : "START").font(Console.labelFont(13, weight: .bold)).tracking(1.2)
             }
             .foregroundStyle(active ? Console.text2 : Console.keyText)
-            .frame(width: narrow ? 56 : 80, height: 28)
+            .frame(width: TopBarMetrics.startKeyWidth(tier), height: 28)
             .background {
                 if active {
                     RoundedRectangle(cornerRadius: 3).fill(Console.strip)
@@ -348,11 +351,11 @@ private struct TopBar: View {
     }
 
     /// MUTE ALL / PANIC: a large key with its keyboard key-cap (the cap is dropped below `wide`).
-    private func safetyKey(_ title: String, cap: String, lit: Bool, action: @escaping () -> Void) -> some View {
+    private func safetyKey(_ title: String, cap: String?, lit: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 7) {
                 Text(title).font(Console.labelFont(13, weight: .bold)).tracking(tier == .narrow ? 0.6 : 1.2).fixedSize()
-                if tier == .wide { KeyCap(text: cap, lit: lit) }
+                if let cap { KeyCap(text: cap, lit: lit) }
             }
             .foregroundStyle(lit ? Console.keyText : Console.value)
             .padding(.horizontal, tier == .narrow ? 7 : 10)
@@ -392,7 +395,7 @@ private struct TopBar: View {
             }
             .buttonStyle(.plain).focusable(false)
             Button { model.page = .debug } label: {
-                Live { CPUMeter(load: engine.stats.cpuLoad, live: { (engine.live.cpuLoad, engine.live.cpuPeak) }, width: tier == .narrow ? 50 : 58) }
+                Live { CPUMeter(load: engine.stats.cpuLoad, live: { (engine.live.cpuLoad, engine.live.cpuPeak) }, width: TopBarMetrics.cpuWidth(tier)) }
             }
             .buttonStyle(.plain).focusable(false)
             Button { model.page = .debug } label: {
@@ -429,13 +432,13 @@ private struct TopBar: View {
         name.count > limit ? String(name.prefix(limit - 1)).trimmingCharacters(in: .whitespaces) + "…" : name
     }
 
-    private var remoteIndicator: some View {
+    private func remoteIndicator(label: Bool) -> some View {
         let connected = remote.clients > 0
         return Button { model.page = .setup } label: {
             HStack(spacing: 5) {
                 Image(systemName: "iphone").font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(connected ? Console.ok : Console.text2)
-                Text(connected ? (tier == .narrow ? "\(remote.clients)" : "\(remote.clients) máy") : (tier == .narrow ? "–" : "chờ"))
+                Text(connected ? (label ? "\(remote.clients) máy" : "\(remote.clients)") : (label ? "chờ" : "–"))
                     .font(Console.monoFont(10)).foregroundStyle(connected ? Console.value : Console.label).fixedSize()
             }
             .padding(.horizontal, 6)
