@@ -3,57 +3,28 @@ import Foundation
 import Testing
 @testable import MuzicBoxCore
 
-/// Real `HTTPServer` and `RemoteAuth`; the routes mirror the app-private `RemoteControl.handle`.
+/// Real `HTTPServer`, `RemoteRouter` and `RemoteAuth`, with a stub backend behind the router.
 @Suite(.serialized) struct RemoteSecurityTests {
     static let pin = "4821"
 
+    final class StubBackend: RemoteBackend, @unchecked Sendable {
+        func remoteStateJSON() async -> String { "{}" }
+        func remoteApply(_ command: RemoteCommand) async throws -> String { "{}" }
+        func remoteDebugReport() async -> String { "debug" }
+    }
+
     final class Fixture: @unchecked Sendable {
-        private let lock = NSLock()
-        private var auth = RemoteAuth(pin: RemoteSecurityTests.pin)
         let server: HTTPServer
         let port: UInt16
+        private let backend: StubBackend
 
-        init() async throws {
-            let box = Box()
-            let s = HTTPServer { req in await box.handle(req) }
-            let p = try await s.start(ports: [0])
+        init(requestTimeout: TimeInterval = HTTPServer.defaultRequestTimeout) async throws {
+            let backend = StubBackend()
+            self.backend = backend
+            let router = RemoteRouter(pin: RemoteSecurityTests.pin, page: "<html>page</html>", backend: backend)
+            let s = HTTPServer(requestTimeout: requestTimeout) { req in await router.handle(req) }
+            port = try await s.start(ports: [0])
             server = s
-            port = p
-            box.fixture = self
-        }
-
-        func check(_ candidate: String?, remote: String) -> HTTPReply? {
-            lock.lock(); defer { lock.unlock() }
-            switch auth.check(candidate, from: remote) {
-            case .ok: return nil
-            case .wrong: return .text("Sai PIN", status: 401)
-            case .locked: return .text("Locked", status: 429)
-            }
-        }
-
-        final class Box: @unchecked Sendable {
-            weak var fixture: Fixture?
-            func handle(_ req: HTTPRequest) async -> HTTPReply {
-                guard let f = fixture else { return .text("Gone", status: 404) }
-                switch (req.method, req.path) {
-                case ("GET", "/"), ("GET", "/index.html"):
-                    return .response(status: 200, contentType: "text/html; charset=utf-8", body: Data("<html>page</html>".utf8))
-                case ("GET", "/api/auth"):
-                    if let deny = f.check(req.query["pin"], remote: req.remote) { return deny }
-                    return .response(status: 204, contentType: "text/plain", body: Data())
-                case ("GET", "/api/state"), ("GET", "/api/debug"):
-                    if let deny = f.check(req.headers["x-pin"] ?? req.query["pin"], remote: req.remote) { return deny }
-                    return .json(Data("{}".utf8))
-                case ("POST", "/api/cmd"):
-                    if let deny = f.check(req.headers["x-pin"], remote: req.remote) { return deny }
-                    do { _ = try RemoteCommand.decode(req.body); return .json(Data("{}".utf8)) }
-                    catch { return .text("\(error)", status: 400) }
-                case (_, "/"), (_, "/api/cmd"), (_, "/api/debug"), (_, "/api/events"), (_, "/api/auth"), (_, "/api/state"):
-                    return .text("Method not allowed", status: 405)
-                default:
-                    return .text("Not found", status: 404)
-                }
-            }
         }
     }
 
@@ -224,11 +195,34 @@ import Testing
         #expect(Self.request(port: f.port, "GET", "/").status == 200)
     }
 
-    @Test(.disabled("follow-up: HTTPServer has no idle/read timeout; a half-sent request is held open indefinitely (slowloris). Add a per-connection deadline, then enable this test."))
-    func stalledPartialRequestIsClosedByTheServer() async throws {
+    @Test func authorizedRoutesReachTheBackend() async throws {
         let f = try await Fixture()
         defer { f.server.stop() }
-        let r = Self.raw(port: f.port, Data("GET / HTT".utf8), timeout: 20)
+        let page = Self.request(port: f.port, "GET", "/")
+        #expect(page.text.contains("<html>page</html>"))
+        #expect(Self.request(port: f.port, "GET", "/api/state", headers: ["X-PIN": Self.pin]).text.hasSuffix("{}"))
+        #expect(Self.request(port: f.port, "GET", "/api/debug?pin=\(Self.pin)").text.hasSuffix("debug"))
+        let cmd = Self.request(port: f.port, "POST", "/api/cmd", headers: ["X-PIN": Self.pin], body: Data(#"{"action":"panic"}"#.utf8))
+        #expect(cmd.status == 200)
+        #expect(Self.request(port: f.port, "GET", "/api/events").status == 401, "the event stream needs the PIN too")
+    }
+
+    @Test func changingThePINInvalidatesTheOldOne() async {
+        let backend = StubBackend()
+        let router = RemoteRouter(pin: "1111", page: "", backend: backend)
+        let req = HTTPRequest(method: "GET", path: "/api/auth", query: ["pin": "1111"], headers: [:], body: Data(), remote: "t")
+        guard case .response(let before, _, _) = await router.handle(req) else { return Issue.record("not a response") }
+        #expect(before == 204)
+        router.setPIN("2222")
+        guard case .response(let after, _, _) = await router.handle(req) else { return Issue.record("not a response") }
+        #expect(after == 401)
+        withExtendedLifetime(backend) {}
+    }
+
+    @Test func stalledPartialRequestIsClosedByTheServer() async throws {
+        let f = try await Fixture(requestTimeout: 1)
+        defer { f.server.stop() }
+        let r = Self.raw(port: f.port, Data("GET / HTT".utf8), timeout: 8)
         #expect(r.closedByServer, "the server must close a connection that stays silent mid-request")
     }
 }

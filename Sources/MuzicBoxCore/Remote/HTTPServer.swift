@@ -44,7 +44,13 @@ public final class HTTPServer: @unchecked Sendable {
     static let maxBodyBytes = 256 * 1024
     static let maxPendingPerStream = 20
 
-    public init(handler: @escaping Handler) {
+    public static let defaultRequestTimeout: TimeInterval = 10
+
+    private let requestTimeout: TimeInterval
+    private var awaitingRequest: Set<ObjectIdentifier> = []
+
+    public init(requestTimeout: TimeInterval = HTTPServer.defaultRequestTimeout, handler: @escaping Handler) {
+        self.requestTimeout = requestTimeout
         self.handler = handler
     }
 
@@ -109,8 +115,7 @@ public final class HTTPServer: @unchecked Sendable {
             for (id, s) in self.streams {
                 if droppable && s.pending > Self.maxPendingPerStream { continue }
                 self.streams[id]?.pending += 1
-                s.connection.send(content: payload, completion: .contentProcessed { [weak self] error in
-                    guard let self else { return }
+                s.connection.send(content: payload, completion: .contentProcessed { error in
                     self.streams[id]?.pending -= 1
                     if error != nil { self.dropStream(id) }
                 })
@@ -124,11 +129,19 @@ public final class HTTPServer: @unchecked Sendable {
         c.stateUpdateHandler = { [weak self, weak c] state in
             guard let self, let c else { return }
             switch state {
-            case .failed, .cancelled: self.dropStream(ObjectIdentifier(c))
+            case .failed, .cancelled:
+                self.awaitingRequest.remove(ObjectIdentifier(c))
+                self.dropStream(ObjectIdentifier(c))
             default: break
             }
         }
         c.start(queue: queue)
+        let id = ObjectIdentifier(c)
+        awaitingRequest.insert(id)
+        queue.asyncAfter(deadline: .now() + requestTimeout) { [weak self, weak c] in
+            guard let self, let c, self.awaitingRequest.remove(ObjectIdentifier(c)) != nil else { return }
+            self.reply(.text("Request timeout", status: 408), on: c)
+        }
         receive(c, buffer: Data())
     }
 
@@ -139,8 +152,10 @@ public final class HTTPServer: @unchecked Sendable {
             if let data { buf.append(data) }
             switch Self.parse(buf, remote: Self.host(of: c)) {
             case .complete(let req):
+                self.awaitingRequest.remove(ObjectIdentifier(c))
                 self.dispatch(req, on: c)
             case .invalid(let status):
+                self.awaitingRequest.remove(ObjectIdentifier(c))
                 self.reply(.text("Bad request", status: status), on: c)
             case .needMore:
                 if isComplete || error != nil { c.cancel() } else { self.receive(c, buffer: buf) }
@@ -241,6 +256,7 @@ public final class HTTPServer: @unchecked Sendable {
         case 401: return "Unauthorized"
         case 404: return "Not Found"
         case 405: return "Method Not Allowed"
+        case 408: return "Request Timeout"
         case 413: return "Payload Too Large"
         case 429: return "Too Many Requests"
         case 431: return "Request Header Fields Too Large"
