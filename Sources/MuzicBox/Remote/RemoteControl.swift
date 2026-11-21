@@ -25,7 +25,7 @@ final class RemoteControl {
     @ObservationIgnored private weak var model: AppModel?
     @ObservationIgnored private var server: HTTPServer?
     @ObservationIgnored private var timer: Timer?
-    @ObservationIgnored private var auth: RemoteAuth
+    @ObservationIgnored private var router: RemoteRouter?
     @ObservationIgnored private var lastState: RemoteState?
     @ObservationIgnored private var lastStateJSON = "{}"
     @ObservationIgnored private var tick = 0
@@ -40,7 +40,6 @@ final class RemoteControl {
         let stored = UserDefaults.standard.string(forKey: Self.pinKey)
         let p = stored.flatMap { $0.count == 4 && Int($0) != nil ? $0 : nil } ?? RemoteAuth.randomPIN()
         pin = p
-        auth = RemoteAuth(pin: p)
         UserDefaults.standard.set(p, forKey: Self.pinKey)
     }
 
@@ -58,7 +57,7 @@ final class RemoteControl {
 
     func newPIN() {
         pin = RemoteAuth.randomPIN()
-        auth = RemoteAuth(pin: pin)
+        router?.setPIN(pin)
         UserDefaults.standard.set(pin, forKey: Self.pinKey)
         // Open pages must log in again.
         server?.broadcast(event: "auth", data: "\"pin\"")
@@ -67,15 +66,15 @@ final class RemoteControl {
 
     private func start() async {
         guard server == nil else { return }
-        let s = HTTPServer { [weak self] req in
-            await MainActor.run { self?.handle(req) ?? .text("Gone", status: 404) }
-        }
+        let router = self.router ?? RemoteRouter(pin: pin, page: RemotePage.html, backend: self)
+        let s = HTTPServer { req in await router.handle(req) }
         s.onClientCountChange { [weak self] n in
             Task { @MainActor in self?.clients = n }
         }
         do {
             let p = try await s.start(ports: Self.ports)
             server = s
+            self.router = router
             port = p
             isEnabled = true
             lastError = nil
@@ -235,46 +234,18 @@ final class RemoteControl {
 
     // MARK: - Requests
 
-    private func handle(_ req: HTTPRequest) -> HTTPReply {
-        switch (req.method, req.path) {
-        case ("GET", "/"), ("GET", "/index.html"):
-            return .response(status: 200, contentType: "text/html; charset=utf-8", body: Data(RemotePage.html.utf8))
-        case ("GET", "/api/auth"):
-            if let deny = checkPIN(req.query["pin"], req) { return deny }
-            return .response(status: 204, contentType: "text/plain", body: Data())
-        case ("GET", "/api/events"):
-            if let deny = checkPIN(req.query["pin"], req) { return deny }
-            _ = current()
-            return .eventStream(initial: "event: s\ndata: \(lastStateJSON)\n\n")
-        case ("GET", "/api/state"):
-            if let deny = checkPIN(req.headers["x-pin"] ?? req.query["pin"], req) { return deny }
-            _ = current()
-            return .json(Data(lastStateJSON.utf8))
-        case ("GET", "/api/debug"):
-            if let deny = checkPIN(req.headers["x-pin"] ?? req.query["pin"], req) { return deny }
-            return .text(model?.engine.debugReport() ?? "", status: 200)
-        case ("POST", "/api/cmd"):
-            if let deny = checkPIN(req.headers["x-pin"], req) { return deny }
-            do {
-                try apply(RemoteCommand.decode(req.body))
-                _ = current()
-                return .json(Data(lastStateJSON.utf8))
-            } catch {
-                return .text("\(error)", status: 400)
-            }
-        case (_, "/"), (_, "/api/cmd"), (_, "/api/debug"), (_, "/api/events"), (_, "/api/auth"), (_, "/api/state"):
-            return .text("Method not allowed", status: 405)
-        default:
-            return .text("Not found", status: 404)
-        }
+    func remoteStateJSON() -> String {
+        _ = current()
+        return lastStateJSON
     }
 
-    private func checkPIN(_ candidate: String?, _ req: HTTPRequest) -> HTTPReply? {
-        switch auth.check(candidate, from: req.remote) {
-        case .ok: return nil
-        case .wrong: return .text("Sai PIN", status: 401)
-        case .locked: return .text("Nhập sai quá nhiều lần, thử lại sau 1 phút", status: 429)
-        }
+    func remoteApply(_ command: RemoteCommand) throws -> String {
+        try apply(command)
+        return remoteStateJSON()
+    }
+
+    func remoteDebugReport() -> String {
+        model?.engine.debugReport() ?? ""
     }
 
     /// Applies a command through the engine's mixer API. Values are validated at decode time; the
@@ -379,3 +350,5 @@ final class RemoteControl {
         return NSImage(cgImage: cg, size: NSSize(width: img.extent.width / 2, height: img.extent.height / 2))
     }
 }
+
+extension RemoteControl: RemoteBackend {}
