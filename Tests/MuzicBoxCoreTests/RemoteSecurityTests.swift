@@ -211,10 +211,10 @@ import Testing
         let backend = StubBackend()
         let router = RemoteRouter(pin: "1111", page: "", backend: backend)
         let req = HTTPRequest(method: "GET", path: "/api/auth", query: ["pin": "1111"], headers: [:], body: Data(), remote: "t")
-        guard case .response(let before, _, _) = await router.handle(req) else { return Issue.record("not a response") }
+        guard case .response(let before, _, _) = await router.handle(req) else { Issue.record("not a response"); return }
         #expect(before == 204)
         router.setPIN("2222")
-        guard case .response(let after, _, _) = await router.handle(req) else { return Issue.record("not a response") }
+        guard case .response(let after, _, _) = await router.handle(req) else { Issue.record("not a response"); return }
         #expect(after == 401)
         withExtendedLifetime(backend) {}
     }
