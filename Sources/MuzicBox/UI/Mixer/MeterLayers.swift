@@ -3,58 +3,126 @@ import MuzicBoxCore
 import QuartzCore
 import SwiftUI
 
-// Meters drawn with Core Animation layers and animated by one shared 30 Hz timer, outside SwiftUI.
+// Meters drawn with Core Animation layers and animated by one shared display link, outside SwiftUI.
 // A SwiftUI-drawn meter makes the whole window re-run layout on every frame (~30 % of a core);
-// these only move a few layer frames.
+// these only move a few layer frames, and only when a drawn value changes.
 
-/// Drives every visible meter layer from one timer.
+/// Instant attack, linear release in units per second.
+struct MeterRelease {
+    var value: Double
+    var perSecond: Double
+
+    mutating func step(to target: Double, dt: Double) -> Double {
+        value = target >= value ? target : max(target, value - perSecond * max(0, dt))
+        return value
+    }
+}
+
+/// Instant attack, held for `holdSeconds`, then a linear fall in units per second.
+struct MeterPeakHold {
+    var value: Double
+    var perSecond: Double
+    var holdSeconds: Double
+    private var held = 0.0
+
+    init(value: Double, perSecond: Double, holdSeconds: Double = 1.5) {
+        self.value = value
+        self.perSecond = perSecond
+        self.holdSeconds = holdSeconds
+    }
+
+    mutating func step(to target: Double, dt: Double) -> Double {
+        if target >= value {
+            value = target
+            held = 0
+            return value
+        }
+        let before = held
+        held += max(0, dt)
+        let falling = held - max(before, holdSeconds)
+        if falling > 0 { value = max(target, value - perSecond * falling) }
+        return value
+    }
+}
+
+enum MeterBallistics {
+    static let releaseDbPerSecond = 20.0
+    static let holdSeconds = 1.5
+    /// Bar fractions: a level bar spans −60…0 dBFS, a gain-reduction bar 0…20 dB.
+    static let levelFallPerSecond = releaseDbPerSecond / 60
+    static let grFallPerSecond = releaseDbPerSecond / 20
+    static let maxFrameRate: Float = 60
+}
+
+/// Drives every visible meter layer from one display link on the screen of a visible meter.
 @MainActor
-final class MeterTicker {
+final class MeterTicker: NSObject {
     static let shared = MeterTicker()
     private var views = NSHashTable<AnyObject>.weakObjects()
-    private var timer: Timer?
+    private var link: CADisplayLink?
+    private weak var linkScreen: NSScreen?
+    private var lastTimestamp: CFTimeInterval?
 
     func add(_ v: MeterTicking) {
         views.add(v)
         wake()
     }
 
-    /// (Re)starts the timer; it stops itself when no meter is on screen.
+    /// (Re)starts the display link; it stops itself when no meter is on screen.
     func wake() {
-        if timer == nil, !views.allObjects.isEmpty {
-            let t = Timer(timeInterval: 1.0 / 30, repeats: true) { _ in
-                MainActor.assumeIsolated { MeterTicker.shared.tick() }
-            }
-            RunLoop.main.add(t, forMode: .common)
-            timer = t
-        }
+        guard !views.allObjects.isEmpty else { return }
+        let visible = visibleScreen()
+        if link != nil, visible == nil || linkScreen === visible { return }
+        guard let screen = visible ?? NSScreen.main else { return }
+        stop()
+        let l = screen.displayLink(target: self, selector: #selector(frame(_:)))
+        l.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: MeterBallistics.maxFrameRate,
+                                                     preferred: MeterBallistics.maxFrameRate)
+        l.add(to: .main, forMode: .common)
+        link = l
+        linkScreen = screen
     }
 
     func remove(_ v: MeterTicking) {
         views.remove(v)
-        if views.allObjects.isEmpty { timer?.invalidate(); timer = nil }
+        if views.allObjects.isEmpty { stop() }
     }
 
-    private func tick() {
-        if views.allObjects.isEmpty { timer?.invalidate(); timer = nil; return }
+    private func stop() {
+        link?.invalidate()
+        link = nil
+        linkScreen = nil
+        lastTimestamp = nil
+    }
+
+    private func visibleScreen() -> NSScreen? {
+        for case let v as MeterTicking in views.allObjects {
+            if let w = v.window, AppModel.isOnScreen(w), !v.isHiddenOrHasHiddenAncestor { return w.screen ?? NSScreen.main }
+        }
+        return nil
+    }
+
+    @objc private func frame(_ l: CADisplayLink) {
+        let dt = lastTimestamp.map { l.timestamp - $0 } ?? 1
+        lastTimestamp = l.timestamp
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         // Only meters the user can see: a closed menu-bar panel keeps its views in an ordered-out window.
         var shown = 0
         for case let v as MeterTicking in views.allObjects {
             guard let w = v.window, AppModel.isOnScreen(w), !v.isHiddenOrHasHiddenAncestor else { continue }
-            v.refresh()
+            v.refresh(dt: dt)
             shown += 1
         }
-        // Nothing on screen: stop until a window/panel shows up again (AppModel calls wake()).
-        if shown == 0 { timer?.invalidate(); timer = nil }
         CATransaction.commit()
+        // Nothing on screen: stop until a window/panel shows up again (AppModel calls wake()).
+        if shown == 0 { stop() }
     }
 }
 
 @MainActor
 protocol MeterTicking: NSView {
-    func refresh()
+    func refresh(dt: Double)
 }
 
 private func cg(_ c: Color) -> CGColor { NSColor(c).cgColor }
@@ -103,8 +171,16 @@ final class VMeterLayerView: NSView, MeterTicking {
     private let track = CALayer(), dim = CAGradientLayer(), outline = CALayer()
     private let rms = CAGradientLayer(), peak = CAGradientLayer(), hold = CALayer(), segments = CAShapeLayer()
     private let rmsMask = CALayer(), peakMask = CALayer()
-    private var last: MeterReading?
+    private struct Drawn: Equatable {
+        var rms, peak, hold: CGFloat
+        var holdOn, holdHot, clipped: Bool
+    }
+    private var last: Drawn?
     private var gapsSize = CGSize.zero
+    private var rmsFall = MeterRelease(value: -60, perSecond: MeterBallistics.releaseDbPerSecond)
+    private var peakFall = MeterRelease(value: -60, perSecond: MeterBallistics.releaseDbPerSecond)
+    private var holdFall = MeterPeakHold(value: -60, perSecond: MeterBallistics.releaseDbPerSecond,
+                                         holdSeconds: MeterBallistics.holdSeconds)
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -153,7 +229,7 @@ final class VMeterLayerView: NSView, MeterTicking {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window != nil { MeterTicker.shared.add(self); layoutLayers(); refresh() } else { MeterTicker.shared.remove(self) }
+        if window != nil { MeterTicker.shared.add(self); layoutLayers(); refresh(dt: 0) } else { MeterTicker.shared.remove(self) }
     }
 
     override func layout() {
@@ -177,20 +253,28 @@ final class VMeterLayerView: NSView, MeterTicking {
         last = nil   // force a redraw at the new size
     }
 
-    private func f(_ db: Float) -> CGFloat { CGFloat(min(1, max(0, (db - minDb) / -minDb))) }
+    private func f(_ db: Double) -> CGFloat { CGFloat(min(1, max(0, (db - Double(minDb)) / -Double(minDb)))) }
 
-    func refresh() {
-        let r = read()
-        guard r != last else { return }
-        last = r
+    func refresh(dt: Double) {
+        let raw = read()
+        let floor = Double(minDb)
+        let peakDb = peakFall.step(to: max(floor, Double(raw.peakDb)), dt: dt)
+        let rmsDb = rmsFall.step(to: max(floor, Double(raw.rmsDb)), dt: dt)
+        let holdDb = holdFall.step(to: max(floor, Double(raw.peakDb)), dt: dt)
+        let scale = window?.backingScaleFactor ?? 2
         let h = track.bounds.height, w = track.bounds.width
-        rmsMask.frame = CGRect(x: 0, y: 0, width: w, height: h * f(r.rmsDb))
-        peakMask.frame = CGRect(x: 0, y: 0, width: w, height: h * f(r.peakDb))
-        hold.frame = CGRect(x: 0, y: h * f(r.holdDb) - 1, width: w, height: 2)
-        hold.opacity = r.holdDb > minDb ? 1 : 0
-        hold.backgroundColor = r.holdDb > -3 ? MeterPaint.hot : MeterPaint.holdLine
-        outline.borderColor = r.clipped ? MeterPaint.hot : MeterPaint.edge
-        outline.shadowOpacity = r.clipped ? 0.9 : 0
+        func px(_ db: Double) -> CGFloat { (h * f(db) * scale).rounded() / scale }
+        let d = Drawn(rms: px(rmsDb), peak: px(peakDb), hold: px(holdDb), holdOn: holdDb > floor,
+                      holdHot: holdDb > -3, clipped: raw.clipped)
+        guard d != last else { return }
+        last = d
+        rmsMask.frame = CGRect(x: 0, y: 0, width: w, height: d.rms)
+        peakMask.frame = CGRect(x: 0, y: 0, width: w, height: d.peak)
+        hold.frame = CGRect(x: 0, y: d.hold - 1, width: w, height: 2)
+        hold.opacity = d.holdOn ? 1 : 0
+        hold.backgroundColor = d.holdHot ? MeterPaint.hot : MeterPaint.holdLine
+        outline.borderColor = d.clipped ? MeterPaint.hot : MeterPaint.edge
+        outline.shadowOpacity = d.clipped ? 0.9 : 0
     }
 }
 
@@ -233,6 +317,9 @@ final class HBarLayerView: NSView, MeterTicking {
     private let segments = CAShapeLayer(), outline = CALayer()
     private var last: (CGFloat, CGFloat?) = (-1, nil)
     private var gapsSize = CGSize.zero
+    private var barFall = MeterRelease(value: 0, perSecond: MeterBallistics.levelFallPerSecond)
+    private var markFall = MeterPeakHold(value: 0, perSecond: MeterBallistics.levelFallPerSecond,
+                                         holdSeconds: MeterBallistics.holdSeconds)
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -263,7 +350,7 @@ final class HBarLayerView: NSView, MeterTicking {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window != nil { MeterTicker.shared.add(self); layout(); refresh() } else { MeterTicker.shared.remove(self) }
+        if window != nil { MeterTicker.shared.add(self); layout(); refresh(dt: 0) } else { MeterTicker.shared.remove(self) }
     }
 
     override func layout() {
@@ -296,16 +383,28 @@ final class HBarLayerView: NSView, MeterTicking {
         last = (-1, nil)
     }
 
-    func refresh() {
+    func refresh(dt: Double) {
         let v = read()
-        guard v.0 != last.0 || v.1 != last.1 else { return }
-        last = v
-        let w = bounds.width, h = bounds.height
-        let fw = w * min(1, max(0, v.0))
-        barMask.frame = CGRect(x: fromRight ? w - fw : 0, y: 0, width: fw, height: h)
+        let rate = fromRight ? MeterBallistics.grFallPerSecond : MeterBallistics.levelFallPerSecond
+        barFall.perSecond = rate
+        markFall.perSecond = rate
+        let level = barFall.step(to: Double(min(1, max(0, v.0))), dt: dt)
+        let isLevelScale = fill.count > 1
+        var peak: Double?
         if let p = v.1 {
+            let clamped = Double(min(1, max(0, p)))
+            peak = isLevelScale ? markFall.step(to: clamped, dt: dt) : clamped
+        }
+        let scale = window?.backingScaleFactor ?? 2
+        let w = bounds.width, h = bounds.height
+        func px(_ f: Double) -> CGFloat { (w * CGFloat(f) * scale).rounded() / scale }
+        let d = (px(level), peak.map(px))
+        guard d.0 != last.0 || d.1 != last.1 else { return }
+        last = d
+        barMask.frame = CGRect(x: fromRight ? w - d.0 : 0, y: 0, width: d.0, height: h)
+        if let p = d.1 {
             mark.isHidden = false
-            mark.frame = CGRect(x: max(0, w * min(1, max(0, p)) - 1), y: 0, width: 2, height: h)
+            mark.frame = CGRect(x: max(0, p - 1), y: 0, width: 2, height: h)
         } else {
             mark.isHidden = true
         }
@@ -376,7 +475,7 @@ final class LiveTagView: NSView, MeterTicking {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window != nil { MeterTicker.shared.add(self); refresh() } else { MeterTicker.shared.remove(self) }
+        if window != nil { MeterTicker.shared.add(self); refresh(dt: 0) } else { MeterTicker.shared.remove(self) }
     }
 
     override func layout() {
@@ -386,7 +485,7 @@ final class LiveTagView: NSView, MeterTicking {
         label.frame = NSRect(x: 0, y: ((bounds.height - h) / 2).rounded(), width: bounds.width, height: h)
     }
 
-    func refresh() {
+    func refresh(dt: Double) {
         let on = read()
         guard on != shown else { return }
         shown = on
