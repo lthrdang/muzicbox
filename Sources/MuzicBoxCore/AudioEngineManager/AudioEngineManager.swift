@@ -340,6 +340,9 @@ public final class AudioEngineManager {
     private var overloads: UInt64 = 0
     private var carried = EngineStats()  // counters from previous engine instances (auto-restarts)
     private var restartTask: Task<Void, Never>?
+    private var deviceReturn: DeviceReturn?
+    private var deviceReturnTask: Task<Void, Never>?
+    static let deviceReturnSettle: Duration = .milliseconds(1500)
     private var recentRestarts: [Date] = []
     private var generation = 0
     private var outputHold = PeakHold()
@@ -391,6 +394,7 @@ public final class AudioEngineManager {
 
     public func start() async {
         guard runState != .running, runState != .starting else { return }
+        cancelDeviceReturn()
         carried = EngineStats()
         recentRestarts.removeAll()
         await startEngine()
@@ -399,6 +403,7 @@ public final class AudioEngineManager {
     public func stop() {
         learning = [Bool](repeating: false, count: Self.channelCount)
         restartTask?.cancel()
+        cancelDeviceReturn()
         generation += 1
         recording.cancelAutoRestart("engine STOP")
         teardown()
@@ -1105,20 +1110,72 @@ public final class AudioEngineManager {
     /// A selected device that is in use disappeared: stop and stay muted rather than silently
     /// re-routing to another device (which could start feedback through different speakers).
     private func devicesChanged() {
+        if deviceReturn != nil {
+            checkDeviceReturn()
+            return
+        }
         guard runState == .running || runState == .starting else { return }
         let present = Set(devices.devices.map(\.uid))
         var lost: [String] = []
         if let uid = activeInputUID, !present.contains(uid) { lost.append("mic") }
         if let uid = activeOutputUID, !present.contains(uid) { lost.append("loa") }
-        guard !lost.isEmpty else { return }
+        guard !lost.isEmpty, let outputUID = activeOutputUID else { return }
+        let watch = DeviceReturn(inputUID: activeInputUID, outputUID: outputUID,
+                                 fallbackInputUID: devices.selectedInputUID, fallbackOutputUID: devices.selectedOutputUID,
+                                 wasMuted: isMuted)
         restartTask?.cancel()
         generation += 1
         isMuted = true
         recording.cancelAutoRestart("device lost")
         teardown(keepTaps: true)   // apps on CH taps stay muted: no burst from the default output
-        let message = "Mất thiết bị (\(lost.joined(separator: " + "))) — đã dừng và MUTE."
+        let message = "Mất thiết bị (\(lost.joined(separator: " + "))) — đã dừng và MUTE. Sẽ tự chạy lại khi thiết bị quay lại."
         record(message)
         runState = .failed(message)
+        deviceReturn = watch
+    }
+
+    private func cancelDeviceReturn() {
+        deviceReturnTask?.cancel()
+        deviceReturnTask = nil
+        deviceReturn = nil
+    }
+
+    private func deviceReturnDecision() -> DeviceReturn.Decision? {
+        guard let watch = deviceReturn else { return nil }
+        guard case .failed = runState else { return .abandon }
+        return watch.decide(present: Set(devices.devices.map(\.uid)),
+                            selectedInputUID: devices.selectedInputUID, selectedOutputUID: devices.selectedOutputUID)
+    }
+
+    private func checkDeviceReturn() {
+        switch deviceReturnDecision() {
+        case nil, .wait?:
+            deviceReturnTask?.cancel()
+            deviceReturnTask = nil
+        case .abandon?:
+            record("Lost device watch dropped: the selection or the state changed")
+            cancelDeviceReturn()
+        case .restart?:
+            guard deviceReturnTask == nil else { return }
+            deviceReturnTask = Task { [weak self] in
+                try? await Task.sleep(for: Self.deviceReturnSettle)
+                guard !Task.isCancelled, let self else { return }
+                await self.restartAfterDeviceReturn()
+            }
+        }
+    }
+
+    private func restartAfterDeviceReturn() async {
+        guard deviceReturnDecision() == .restart, let watch = deviceReturn else {
+            deviceReturnTask = nil
+            return
+        }
+        cancelDeviceReturn()
+        if let uid = watch.inputUID { devices.selectedInputUID = uid }
+        devices.selectedOutputUID = watch.outputUID
+        record("Lost device is back → restarting")
+        await start()
+        if runState == .running { isMuted = watch.wasMuted }
     }
 
     private func scheduleRestart() {
