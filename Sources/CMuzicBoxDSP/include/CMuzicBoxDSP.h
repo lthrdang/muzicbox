@@ -482,6 +482,9 @@ float mb_tune_snap(float midi, int32_t key, int32_t scaleMask, float current);
 // Recorder ring (real-time side of audio recording).
 #include "MBRecorder.h"
 
+// FDN reverb kernel.
+#include "MBReverb.h"
+
 // 8-input mixer core (strips, buses, monitor stage).
 #include "MBMixer.h"
 
