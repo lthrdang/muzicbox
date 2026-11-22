@@ -81,7 +81,7 @@ struct ConsoleRow: View {
                 .frame(width: MixerLayout.separatorWidth, height: layout.rowHeight)
             HStack(spacing: s) {
                 FXReturnStrip(width: layout.masterWidth)
-                MonitorStrip(width: layout.masterWidth)
+                if layout.showsMonitor { MonitorStrip(width: layout.masterWidth) }
                 SubStrip(width: layout.masterWidth)
                 MainStrip(width: layout.mainWidth)
             }
@@ -167,54 +167,25 @@ struct ChannelStripView: View {
         let selected = model.selectedChannel == i
         let micOff = route.source.usesInterface && !engine.micEnabled
         let c = $engine.mixer.channels[i]
-        let panLabel = StripStyle.panLabel(route.source)
+        let simple = model.isSimple
         StripPanel(width: width, spacing: 3, padding: MixerLayout.channelPadding, highlight: selected ? color : nil) {
             ChannelName(index: i, color: color, soloed: route.solo, desaturated: micOff)
             // MIC OFF: everything between the scribble and the status line is dimmed.
             Group {
             SourceMenu(index: i)
 
-            // Knob grid, 3 equal columns. Row 1: GAIN · PAN/BAL · Ø over MAIN (centred on the knobs).
-            grid(alignment: .center) {
-                knobCell("GAIN", value: Fmt.shortDb(ch.inputGainDb)) {
-                    MiniKnob(id: "gain\(i)", value: c.inputGainDb, range: -12...24, defaultValue: 0, color: Console.input,
-                             size: knob, help: "Gain (trim) −12…+24 dB. Nhấp đúp = 0 dB.")
-                }
-                knobCell(panLabel, value: Fmt.pan(ch.balance)) {
-                    MiniKnob(id: "bal\(i)", value: c.balance, range: -1...1, defaultValue: 0, step: 0.02, color: Console.value,
-                             size: knob, help: panLabel == "PAN" ? "Pan (nguồn mono). Nhấp đúp = giữa." : "Balance (nguồn stereo). Nhấp đúp = giữa.")
-                }
-                VStack(spacing: 4) {
-                    TinyToggle(title: "Ø", lit: ch.invert, color: Console.input, width: switchWidth, height: 15) { c.wrappedValue.invert.toggle() }
-                        .help("Đảo pha (polarity)")
-                    TinyToggle(title: "MAIN", lit: ch.sends.main, color: Console.main, width: switchWidth, height: 15) {
-                        c.wrappedValue.sends.main.toggle()
-                    }
-                    .help("Gửi kênh vào MAIN (sau fader)")
-                }
-                .frame(maxWidth: .infinity)
-            }
-            FastHBar(read: {
-                let m = engine.live.channels[i].input
-                return (Fmt.meterFraction(m.rmsDb), Fmt.meterFraction(m.peakDb))
-            }, colors: StripStyle.meterColors(), height: 4, ghost: route.muted)
-                .help("Mức vào (sau gain). Vạch trắng = đỉnh.")
-
-            if density == .full {
-                indicators(ch)
-            }
-
-            // Row 2: the three aux sends, each with its PRE switch (compact: the value lights up instead).
-            grid {
-                sendCell("MON", level: c.sends.monDb, pre: c.sends.monPre, color: Console.mon)
-                sendCell("SUB", level: c.sends.subDb, pre: c.sends.subPre, color: Console.sub)
-                sendCell("FX", level: c.sends.fxDb, pre: c.sends.fxPre, color: Console.fx)
+            if simple {
+                GenreMenu(index: i)
+            } else {
+                knobSection(ch, c, route)
             }
 
             HStack(spacing: 3) {
                 LitButton(title: "MUTE", lit: route.muted, color: Console.mute, height: 20) { engine.channelRouting[i].muted.toggle() }
-                LitButton(title: "SOLO", lit: route.solo, color: Console.solo, height: 20) { engine.channelRouting[i].solo.toggle() }
-                    .help("Solo (PFL): MON chỉ nghe các kênh đang solo, trước fader. Loa chính không đổi.")
+                if !simple {
+                    LitButton(title: "SOLO", lit: route.solo, color: Console.solo, height: 20) { engine.channelRouting[i].solo.toggle() }
+                        .help("Solo (PFL): MON chỉ nghe các kênh đang solo, trước fader. Loa chính không đổi.")
+                }
             }
 
             HStack(alignment: .bottom, spacing: 2) {
@@ -226,22 +197,66 @@ struct ChannelStripView: View {
             }
             .frame(maxHeight: .infinity)
             .frame(minHeight: StripStyle.faderMin(density))
-            HStack(spacing: 3) {
-                LCDReadout(text: Fmt.db(route.faderDb), muted: route.muted)
-                Spacer(minLength: 0)
-                StripStyle.caption("GR")
-                FastHBar(read: { (CGFloat(min(1, max(0, -engine.live.channels[i].compressorReductionDb / 20))), nil) },
-                         fromRight: true, colors: [Console.comp], height: 4)
-                    .frame(width: 30)
-                    .help("Compressor gain reduction (0…20 dB)")
+            if !simple {
+                HStack(spacing: 3) {
+                    LCDReadout(text: Fmt.db(route.faderDb), muted: route.muted)
+                    Spacer(minLength: 0)
+                    StripStyle.caption("GR")
+                    FastHBar(read: { (CGFloat(min(1, max(0, -engine.live.channels[i].compressorReductionDb / 20))), nil) },
+                             fromRight: true, colors: [Console.comp], height: 4)
+                        .frame(width: 30)
+                        .help("Compressor gain reduction (0…20 dB)")
+                }
+                .frame(height: 18)
             }
-            .frame(height: 18)
             }
             .opacity(micOff ? 0.45 : 1)
-            statusLine
+            if !simple { statusLine }
         }
         .contentShape(Rectangle())
         .simultaneousGesture(TapGesture().onEnded { model.select(i) })
+    }
+
+    /// GAIN · PAN · Ø/MAIN, the input meter, the processing lights and the aux sends.
+    @ViewBuilder private func knobSection(_ ch: ChannelSettings, _ c: Binding<ChannelSettings>, _ route: ChannelRouting) -> some View {
+        let i = index
+        let panLabel = StripStyle.panLabel(route.source)
+        // Knob grid, 3 equal columns. Row 1: GAIN · PAN/BAL · Ø over MAIN (centred on the knobs).
+        grid(alignment: .center) {
+            knobCell("GAIN", value: Fmt.shortDb(ch.inputGainDb)) {
+                MiniKnob(id: "gain\(i)", value: c.inputGainDb, range: -12...24, defaultValue: 0, color: Console.input,
+                         size: knob, help: "Gain (trim) −12…+24 dB. Nhấp đúp = 0 dB.")
+            }
+            knobCell(panLabel, value: Fmt.pan(ch.balance)) {
+                MiniKnob(id: "bal\(i)", value: c.balance, range: -1...1, defaultValue: 0, step: 0.02, color: Console.value,
+                         size: knob, help: panLabel == "PAN" ? "Pan (nguồn mono). Nhấp đúp = giữa." : "Balance (nguồn stereo). Nhấp đúp = giữa.")
+            }
+            VStack(spacing: 4) {
+                TinyToggle(title: "Ø", lit: ch.invert, color: Console.input, width: switchWidth, height: 15) { c.wrappedValue.invert.toggle() }
+                    .help("Đảo pha (polarity)")
+                TinyToggle(title: "MAIN", lit: ch.sends.main, color: Console.main, width: switchWidth, height: 15) {
+                    c.wrappedValue.sends.main.toggle()
+                }
+                .help("Gửi kênh vào MAIN (sau fader)")
+            }
+            .frame(maxWidth: .infinity)
+        }
+        FastHBar(read: {
+            let m = engine.live.channels[i].input
+            return (Fmt.meterFraction(m.rmsDb), Fmt.meterFraction(m.peakDb))
+        }, colors: StripStyle.meterColors(), height: 4, ghost: route.muted)
+            .help("Mức vào (sau gain). Vạch trắng = đỉnh.")
+
+        if density == .full {
+            indicators(ch)
+        }
+
+        // Row 2: the three aux sends, each with its PRE switch (compact: the value lights up instead).
+        grid {
+            sendCell("MON", level: c.sends.monDb, pre: c.sends.monPre, color: Console.mon)
+            sendCell("SUB", level: c.sends.subDb, pre: c.sends.subPre, color: Console.sub)
+            sendCell("FX", level: c.sends.fxDb, pre: c.sends.fxPre, color: Console.fx)
+        }
     }
 
     @ViewBuilder private var statusLine: some View {
@@ -525,6 +540,26 @@ struct SourceMenu: View {
     }
 }
 
+/// Simple mode: the genre EQ of a channel (sets the 4 band gains, remembered across launches).
+struct GenreMenu: View {
+    let index: Int
+    @Environment(AppModel.self) private var model
+    @Environment(AudioEngineManager.self) private var engine
+
+    var body: some View {
+        let current = GenreEQ.matching(engine.mixer.channels[index].eq)
+        ConsoleMenu {
+            ForEach(GenreEQ.all) { genre in
+                Button((genre == current ? "✓ " : "") + genre.name) { model.applyGenre(genre, channel: index) }
+            }
+        } label: {
+            ConsoleMenuLabel(text: current?.name ?? "Tuỳ chỉnh")
+        }
+        .frame(maxWidth: .infinity)
+        .help("Chọn kiểu nhạc cho CH \(index + 1) — tự chỉnh 4 núm EQ bên dưới")
+    }
+}
+
 /// The items of a channel's source menu (shared by the strip's menu and the collapsed slot).
 struct SourceMenuItems: View {
     let index: Int
@@ -597,28 +632,31 @@ struct FXReturnStrip: View {
         @Bindable var engine = engine
         let fx = engine.mixer.fx
         let compact = density == .compact
+        let simple = model.isSimple
         StripPanel(width: width, spacing: compact ? 4 : 6, highlight: model.page == .fx ? Console.fx : nil) {
             Scribble(title: "FX", subtitle: "DELAY → REVERB", color: Console.fx).onTapGesture { model.page = .fx }
                 .help("Bấm để mở trang FX")
-            LitButton(title: "DELAY", lit: fx.delay.enabled, color: Console.delay, height: 20) { engine.mixer.fx.delay.enabled.toggle() }
-                .help(String(format: "Delay %.0f ms · feedback %.0f%%", fx.delay.timeMs, fx.delay.feedbackPercent))
-            if !compact {
-                Text(String(format: "%.0f ms · fb %.0f%%", fx.delay.timeMs, fx.delay.feedbackPercent))
-                    .font(Console.monoFont(9)).foregroundStyle(Console.label).lineLimit(1).minimumScaleFactor(0.8)
+            if !simple {
+                LitButton(title: "DELAY", lit: fx.delay.enabled, color: Console.delay, height: 20) { engine.mixer.fx.delay.enabled.toggle() }
+                    .help(String(format: "Delay %.0f ms · feedback %.0f%%", fx.delay.timeMs, fx.delay.feedbackPercent))
+                if !compact {
+                    Text(String(format: "%.0f ms · fb %.0f%%", fx.delay.timeMs, fx.delay.feedbackPercent))
+                        .font(Console.monoFont(9)).foregroundStyle(Console.label).lineLimit(1).minimumScaleFactor(0.8)
+                }
+                LitButton(title: "REVERB", lit: fx.reverb.enabled, color: Console.reverb, height: 20) { engine.mixer.fx.reverb.enabled.toggle() }
+                    .help("Reverb: " + fx.reverb.preset.label)
+                if !compact {
+                    Text(fx.reverb.preset.label).font(Console.labelFont(10)).foregroundStyle(Console.label).lineLimit(1)
+                }
+                HStack(spacing: 3) {
+                    StripStyle.caption("SEND")
+                    FastHBar(read: {
+                        let m = engine.live.buses.fx
+                        return (Fmt.meterFraction(m.rmsDb), Fmt.meterFraction(m.peakDb))
+                    }, colors: StripStyle.meterColors(), height: 4)
+                }
+                .help("Tổng FX send từ các kênh (vào delay/reverb)")
             }
-            LitButton(title: "REVERB", lit: fx.reverb.enabled, color: Console.reverb, height: 20) { engine.mixer.fx.reverb.enabled.toggle() }
-                .help("Reverb: " + fx.reverb.preset.label)
-            if !compact {
-                Text(fx.reverb.preset.label).font(Console.labelFont(10)).foregroundStyle(Console.label).lineLimit(1)
-            }
-            HStack(spacing: 3) {
-                StripStyle.caption("SEND")
-                FastHBar(read: {
-                    let m = engine.live.buses.fx
-                    return (Fmt.meterFraction(m.rmsDb), Fmt.meterFraction(m.peakDb))
-                }, colors: StripStyle.meterColors(), height: 4)
-            }
-            .help("Tổng FX send từ các kênh (vào delay/reverb)")
             Spacer(minLength: 0)
             LitButton(title: "MUTE", lit: fx.returnMuted, color: Console.mute, height: 20) { engine.mixer.fx.returnMuted.toggle() }
             HStack(alignment: .bottom, spacing: 2) {
@@ -627,7 +665,7 @@ struct FXReturnStrip: View {
             }
             .frame(maxHeight: .infinity).frame(minHeight: StripStyle.faderMin(density))
             LCDReadout(text: Fmt.db(fx.returnDb) + " dB", muted: fx.returnMuted, fill: true)
-            if !compact {
+            if !compact && !simple {
                 let silent = fx.returnsSilence && !fx.returnMuted
                 StripStyle.masterStatus(silent ? "Delay & reverb tắt" : "RETURN → MAIN", color: silent ? Console.warn : Console.label)
             }
@@ -703,6 +741,7 @@ struct SubStrip: View {
         @Bindable var engine = engine
         let on = engine.sub.enabled
         let compact = density == .compact
+        let simple = model.isSimple
         StripPanel(width: width, spacing: compact ? 4 : 6, highlight: model.page == .sub ? Console.sub : nil) {
             Scribble(title: "SUB", subtitle: engine.sub.source == .crossover ? String(format: "X-OVER %.0f Hz", engine.sub.crossoverHz) : "AUX · SUB SEND",
                      color: Console.sub)
@@ -714,7 +753,7 @@ struct SubStrip: View {
                 Text(s).font(Console.labelFont(10)).foregroundStyle(Console.warn).lineLimit(compact ? 1 : 3).fixedSize(horizontal: false, vertical: true)
                     .help(s)
             }
-            if compact {
+            if compact && !simple {
                 HStack(spacing: 3) {
                     LitButton(title: on ? "ON" : "OFF", lit: on, color: Console.sub, height: 20) { engine.sub.enabled.toggle() }
                     LitButton(title: engine.sub.invert ? "Ø180" : "Ø0", lit: engine.sub.invert, color: Console.sub, height: 20) { engine.sub.invert.toggle() }
@@ -723,15 +762,17 @@ struct SubStrip: View {
             } else {
                 LitButton(title: on ? "ON" : "OFF", lit: on, color: Console.sub, height: 20) { engine.sub.enabled.toggle() }
             }
-            HStack(spacing: 3) {
-                LitButton(title: "X-OVER", lit: engine.sub.source == .crossover, color: Console.sub, height: 18) { engine.sub.source = .crossover }
-                    .help(SubOutSettings.SubSource.crossover.label + " — sub nhận phần trầm của tổng MAIN")
-                LitButton(title: "AUX", lit: engine.sub.source == .aux, color: Console.sub, height: 18) { engine.sub.source = .aux }
-                    .help(SubOutSettings.SubSource.aux.label + " — sub nhận tổng SUB send của các kênh")
-            }
-            if !compact {
-                LitButton(title: engine.sub.invert ? "Ø 180°" : "Ø 0°", lit: engine.sub.invert, color: Console.sub, height: 20) { engine.sub.invert.toggle() }
-                    .help("Đảo pha sub")
+            if !simple {
+                HStack(spacing: 3) {
+                    LitButton(title: "X-OVER", lit: engine.sub.source == .crossover, color: Console.sub, height: 18) { engine.sub.source = .crossover }
+                        .help(SubOutSettings.SubSource.crossover.label + " — sub nhận phần trầm của tổng MAIN")
+                    LitButton(title: "AUX", lit: engine.sub.source == .aux, color: Console.sub, height: 18) { engine.sub.source = .aux }
+                        .help(SubOutSettings.SubSource.aux.label + " — sub nhận tổng SUB send của các kênh")
+                }
+                if !compact {
+                    LitButton(title: engine.sub.invert ? "Ø 180°" : "Ø 0°", lit: engine.sub.invert, color: Console.sub, height: 20) { engine.sub.invert.toggle() }
+                        .help("Đảo pha sub")
+                }
             }
             Spacer(minLength: 0)
             LitButton(title: "MUTE", lit: engine.sub.muted, color: Console.mute, height: 20) { engine.sub.muted.toggle() }
@@ -769,10 +810,12 @@ struct MainStrip: View {
                 .help("Bấm để mở trang MAIN")
             LitButton(title: "MAIN OUT", lit: engine.mainOutMuted, color: Console.mute, height: compact ? 20 : 24) { engine.mainOutMuted.toggle() }
                 .help("Mute riêng loa chính (sub, monitor vẫn chạy)")
-            HStack(spacing: 3) {
-                LitButton(title: "MAIN EQ", lit: model.page == .mainEQ, color: Console.eq, height: 20) { model.page = .mainEQ }
-                LitButton(title: "LIMIT", lit: model.page == .main, color: Console.comp, height: 20) { model.page = .main }
-                    .help("Limiter luôn bật — chỉnh attack/release ở trang MAIN")
+            if !model.isSimple {
+                HStack(spacing: 3) {
+                    LitButton(title: "MAIN EQ", lit: model.page == .mainEQ, color: Console.eq, height: 20) { model.page = .mainEQ }
+                    LitButton(title: "LIMIT", lit: model.page == .main, color: Console.comp, height: 20) { model.page = .main }
+                        .help("Limiter luôn bật — chỉnh attack/release ở trang MAIN")
+                }
             }
             Spacer(minLength: 0)
             HStack(alignment: .bottom, spacing: 3) {

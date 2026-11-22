@@ -77,6 +77,19 @@ final class AppModel {
     /// The mixer window is in full screen: no traffic lights to leave room for in the top bar.
     var fullScreen = false
 
+    var uiMode = UIMode.load() {
+        didSet {
+            guard uiMode != oldValue else { return }
+            uiMode.save()
+            engine.record("UI mode: \(uiMode.rawValue)")
+        }
+    }
+    var isSimple: Bool { uiMode == .simple }
+    @ObservationIgnored private(set) var startsEngineAtLaunch = false
+    var hiddenEffectsActive: Bool {
+        engine.mixer.advancedEffectsActive(routing: engine.channelRouting) || (engine.mainEQ.enabled && !engine.mainEQ.isFlat)
+    }
+
     // Presets
     var currentPresetName = PresetStore.defaultPresetName
     var newPresetName = ""
@@ -127,20 +140,18 @@ final class AppModel {
             guard let engine, let d = try? JSONEncoder().encode(engine.mainEQ) else { return }
             UserDefaults.standard.set(d, forKey: AppModel.mainEQKey)
         }
-        engine.onSubChange = { s in
-            if let d = try? JSONEncoder().encode(s) { UserDefaults.standard.set(d, forKey: AppModel.subKey) }
-        }
         let fraction = UserDefaults.standard.double(forKey: Self.consoleFractionKey)
         if fraction.isFinite, (0.1...0.95).contains(fraction) { consoleFraction = fraction }
         screenCollapsed = UserDefaults.standard.bool(forKey: Self.screenCollapsedKey)
         refreshAudioApps()
         engine.channelRouting = loadRouting()
-        // Safe start: every channel and every output begins muted (MUTE ALL is already on by default).
-        // Unmute deliberately, one by one, once the levels are set. (Mutes are saved but not restored.)
-        engine.channelRouting = engine.channelRouting.map { var r = $0; r.muted = true; return r }
-        engine.mainOutMuted = true
-        engine.sub.muted = true
-        engine.monitorMuted = true
+        // Advanced: safe start, every channel and every output begins muted (MUTE ALL is already on by
+        // default). Simple: unity start with only the app channel open. Applied before the persistence
+        // callbacks, so the launch itself saves nothing (the next change saves the live state).
+        applyLaunchState(launchState.starting(in: uiMode, genres: GenreEQ.loadChoices()))
+        engine.onSubChange = { s in
+            if let d = try? JSONEncoder().encode(s) { UserDefaults.standard.set(d, forKey: AppModel.subKey) }
+        }
         engine.onRoutingChange = { routing in
             if let d = try? JSONEncoder().encode(routing) { UserDefaults.standard.set(d, forKey: AppModel.routingKey) }
         }
@@ -157,6 +168,38 @@ final class AppModel {
                 if self.engine.fastMeters { self.refreshAudioApps() }
             }
         }
+    }
+
+    private var launchState: LaunchState {
+        LaunchState(mixer: engine.mixer, presetName: currentPresetName, routing: engine.channelRouting,
+                    masterVolumeDb: engine.masterVolumeDb, muteAll: engine.isMuted, mainOutMuted: engine.mainOutMuted,
+                    sub: engine.sub, monitorMuted: engine.monitorMuted, micEnabled: engine.micEnabled)
+    }
+
+    private func applyLaunchState(_ s: LaunchState) {
+        if s.mixer != engine.mixer { engine.mixer = s.mixer }
+        currentPresetName = s.presetName
+        engine.channelRouting = s.routing
+        engine.masterVolumeDb = s.masterVolumeDb
+        engine.isMuted = s.muteAll
+        engine.mainOutMuted = s.mainOutMuted
+        engine.sub = s.sub
+        engine.monitorMuted = s.monitorMuted
+        engine.micEnabled = s.micEnabled
+        startsEngineAtLaunch = s.startsEngine
+        engine.record("Launch: \(uiMode.rawValue) mode" + (s.startsEngine ? ", engine starts by itself" : ", safe start"))
+    }
+
+    func applyGenre(_ genre: GenreEQ, channel: Int) {
+        guard engine.mixer.channels.indices.contains(channel) else { return }
+        engine.mixer.channels[channel].eq = genre.eq
+        GenreEQ.saveChoice(genre, channel: channel)
+    }
+
+    /// Opens a page of the screen; ignored in simple mode, where the screen is hidden.
+    func show(_ page: MixerPage) {
+        guard !isSimple else { return }
+        self.page = page
     }
 
     /// Remembers the screen / console split (called when a divider drag ends).
@@ -433,6 +476,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         watchVisibility()
         watchFullScreen()
         model.remote.startIfEnabled()
+        if model.startsEngineAtLaunch { Task { await model.engine.start() } }
     }
 
     /// Space = toggle mute, Esc = mute now. Handled before any control sees the key,

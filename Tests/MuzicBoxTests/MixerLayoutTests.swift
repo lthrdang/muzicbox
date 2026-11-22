@@ -67,6 +67,59 @@ import MuzicBoxCore
         #expect(l.bankWidth(collapsedChannels: 8) <= l.channelsViewport)
     }
 
+    @Test func simpleModeHasNoScreenHandleOrMonitor() {
+        let size = CGSize(width: 1420, height: 792)
+        let advanced = MixerLayout(size: size, consoleFraction: MixerLayout.defaultConsoleFraction, screenCollapsed: false)
+        let simple = MixerLayout(size: size, consoleFraction: MixerLayout.defaultConsoleFraction, screenCollapsed: false, mode: .simple)
+        #expect(advanced.mode == .advanced && advanced.showsHandle && advanced.showsMonitor)
+        #expect(!simple.showsHandle && !simple.showsMonitor)
+        #expect(simple.screenCollapsed && simple.screenHeight == 0)
+        #expect(simple.consoleHeight == size.height, "no split handle to leave room for")
+        #expect(simple.channelsViewport == advanced.channelsViewport + simple.masterWidth + MixerLayout.spacing)
+        #expect(simple.channelWidth >= advanced.channelWidth)
+        // The Advanced split is kept for when the user switches back.
+        let collapsed = MixerLayout(size: size, consoleFraction: 0.4, screenCollapsed: true)
+        #expect(collapsed.consoleHeight == size.height - MixerLayout.handleHeight)
+    }
+
+    @Test func simpleModeWidthsStayInRange() {
+        for width in stride(from: CGFloat(600), through: 3000, by: 37) {
+            for collapsed in 0...MixerSettings.channelCount {
+                let l = MixerLayout(size: CGSize(width: width, height: 700), consoleFraction: 0.5, screenCollapsed: false,
+                                    collapsedChannels: collapsed, mode: .simple)
+                #expect(l.channelWidth >= MixerLayout.channelMin)
+                #expect(l.collapsedWidth >= MixerLayout.collapsedMin)
+                #expect(l.masterWidth <= (MixerLayout.masterBase * MixerLayout.maxScale).rounded(.down))
+            }
+        }
+    }
+
+    @Test func topBarFitsInBothModesAtEveryWidth() {
+        for mode in UIMode.allCases {
+            for width in stride(from: TopBarMetrics.windowMinWidth, through: 2600, by: 10) {
+                for remote in [false, true] {
+                    let content = TopBarContent(width: width, remoteShown: remote, mode: mode)
+                    #expect(TopBarMetrics.requiredWidth(content) <= width, "\(mode) \(width) pt, remote \(remote): \(content)")
+                    #expect(content.mode == mode)
+                }
+            }
+        }
+    }
+
+    @Test func simpleTopBarDropsTheAdvancedItems() {
+        for tier in [TopBarTier.narrow, .regular, .wide] {
+            let simple = TopBarContent.full(tier, remoteShown: true, mode: .simple)
+            let advanced = TopBarContent.full(tier, remoteShown: true)
+            #expect(!simple.remoteShown && !simple.sceneCaption && !simple.saveLabel && !simple.modifiedTag && !simple.remoteLabel)
+            #expect(simple.route == advanced.route && simple.keyCaps == advanced.keyCaps && simple.modeLabel == advanced.modeLabel)
+            #expect(TopBarMetrics.requiredWidth(simple) < TopBarMetrics.requiredWidth(advanced))
+        }
+        #expect(TopBarContent(width: 2000, remoteShown: false, mode: .simple).modeLabel)
+        #expect(!TopBarContent.full(.narrow, remoteShown: false).modeLabel)
+        #expect(TopBarMetrics.modeSwitchWidth(label: false) == TopBarMetrics.iconKey)
+        #expect(TopBarMetrics.modeSwitchWidth(label: true) > TopBarMetrics.modeSwitchWidth(label: false))
+    }
+
     @Test func topBarTiers() {
         #expect(TopBarTier(width: 900) == .narrow)
         #expect(TopBarTier(width: 1100) == .regular)

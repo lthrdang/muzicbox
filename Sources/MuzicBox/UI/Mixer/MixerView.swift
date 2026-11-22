@@ -99,7 +99,15 @@ struct MixerView: View {
                 TopBar(width: outer.size.width)
                 if case .failed(let message) = engine.runState {
                     Banner(tag: "LỖI", message: message, color: Console.mute) {
-                        BannerKey(title: "THIẾT LẬP") { model.page = .setup }
+                        BannerKey(title: "THIẾT LẬP") {
+                            model.uiMode = .advanced
+                            model.page = .setup
+                        }
+                    }
+                }
+                if model.isSimple && model.hiddenEffectsActive {
+                    Banner(tag: "NÂNG CAO", message: "Đang bật hiệu ứng ở chế độ Nâng cao", color: Console.fx) {
+                        BannerKey(title: "Mở Nâng cao") { model.uiMode = .advanced }
                     }
                 }
                 if model.permission != .granted && engine.micEnabled && engine.channelRouting.contains(where: { $0.source.usesInterface }) {
@@ -130,14 +138,14 @@ private struct MixerBody: View {
 
     var body: some View {
         let layout = MixerLayout(size: size, consoleFraction: model.consoleFraction, screenCollapsed: model.screenCollapsed,
-                                 collapsedChannels: engine.channelRouting.filter { $0.source.isOff }.count)
+                                 collapsedChannels: engine.channelRouting.filter { $0.source.isOff }.count, mode: model.uiMode)
         VStack(spacing: 0) {
             if !layout.screenCollapsed {
                 ScreenView()
                     .frame(height: layout.screenHeight, alignment: .top)
                     .clipped()
             }
-            SplitHandle(layout: layout, area: size.height)
+            if layout.showsHandle { SplitHandle(layout: layout, area: size.height) }
             ConsoleRow(layout: layout)
                 .frame(height: layout.consoleHeight, alignment: .top)
         }
@@ -218,8 +226,9 @@ private struct TopBar: View {
     private var tier: TopBarTier { TopBarTier(width: width) }
 
     var body: some View {
-        let content = TopBarContent(width: width, remoteShown: remote.isEnabled)
+        let content = TopBarContent(width: width, remoteShown: remote.isEnabled, mode: model.uiMode)
         let narrow = tier == .narrow
+        let advanced = content.mode == .advanced
         HStack(spacing: TopBarMetrics.spacing(tier)) {
             if content.wordmark { wordmark.padding(.trailing, 2) }
             startKey
@@ -228,43 +237,25 @@ private struct TopBar: View {
             stateLight
             safetyKey(engine.isMuted ? "MUTED ALL" : "MUTE ALL", cap: content.keyCaps ? "Space" : nil, lit: engine.isMuted) { engine.toggleMute() }
                 .help("Tắt tất cả: loa chính, sub và monitor (Space)")
-            safetyKey("PANIC", cap: content.keyCaps ? "Esc" : nil, lit: false) { engine.panicMute() }
-                .help("Mute ngay lập tức (Esc)")
+            if advanced {
+                safetyKey("PANIC", cap: content.keyCaps ? "Esc" : nil, lit: false) { engine.panicMute() }
+                    .help("Mute ngay lập tức (Esc)")
+            }
             RecordKey(tier: tier, keyCap: content.keyCaps)
 
             Spacer(minLength: 0)
 
-            if content.sceneCaption { caption("SCENE") }
-            scenePicker
-            if model.presetModified {
-                if content.modifiedTag {
-                    Text("đã sửa").font(Console.labelFont(10, weight: .bold)).tracking(0.8).textCase(.uppercase)
-                        .foregroundStyle(Console.warn).fixedSize()
-                        .padding(.horizontal, 4).frame(height: 15)
-                        .background(RoundedRectangle(cornerRadius: 2).fill(Console.warn.opacity(0.14)))
-                        .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(Console.warn.opacity(0.5), lineWidth: 1))
-                        .help("Scene đã sửa (chưa lưu)")
-                } else {
-                    Circle().fill(Console.warn).frame(width: 7, height: 7).help("Scene đã sửa (chưa lưu)")
-                }
-            }
-            if !content.saveLabel {
-                BarKey(lit: model.page == .presets, help: "Lưu scene…") { model.page = .presets } label: {
-                    Image(systemName: "square.and.arrow.down").font(.system(size: 12, weight: .semibold))
-                }
-            } else {
-                BarKey(lit: model.page == .presets, help: "Lưu scene…") { model.page = .presets } label: {
-                    Text("Lưu…").font(Console.labelFont(12, weight: .bold)).tracking(0.8).textCase(.uppercase).fixedSize()
-                        .padding(.horizontal, 3)
-                }
-            }
+            if advanced { sceneControls(content) }
             if content.separators { separator }
 
             health
             if content.route { route }
-            if remote.isEnabled { remoteIndicator(label: content.remoteLabel) }
-            BarKey(lit: model.page.context == .system && model.page != .presets, help: "Thiết lập: thiết bị, kết nối và chẩn đoán") { model.page = .setup } label: {
-                Image(systemName: "slider.horizontal.3").font(.system(size: 12, weight: .semibold))
+            if content.remoteShown { remoteIndicator(label: content.remoteLabel) }
+            ModeSwitch(label: content.modeLabel)
+            if advanced {
+                BarKey(lit: model.page.context == .system && model.page != .presets, help: "Thiết lập: thiết bị, kết nối và chẩn đoán") { model.page = .setup } label: {
+                    Image(systemName: "slider.horizontal.3").font(.system(size: 12, weight: .semibold))
+                }
             }
             BarKey(lit: false, help: "Thu nhỏ vào thanh menu — âm thanh vẫn chạy, điều chỉnh nhanh từ icon trên thanh menu") {
                 model.minimizeToMenuBar()
@@ -286,6 +277,33 @@ private struct TopBar: View {
         }
         .overlay(alignment: .top) { Rectangle().fill(Color.white.opacity(0.08)).frame(height: 1).allowsHitTesting(false) }
         .overlay(alignment: .bottom) { Rectangle().fill(Console.edge).frame(height: 1).allowsHitTesting(false) }
+    }
+
+    @ViewBuilder private func sceneControls(_ content: TopBarContent) -> some View {
+        if content.sceneCaption { caption("SCENE") }
+        scenePicker
+        if model.presetModified {
+            if content.modifiedTag {
+                Text("đã sửa").font(Console.labelFont(10, weight: .bold)).tracking(0.8).textCase(.uppercase)
+                    .foregroundStyle(Console.warn).fixedSize()
+                    .padding(.horizontal, 4).frame(height: 15)
+                    .background(RoundedRectangle(cornerRadius: 2).fill(Console.warn.opacity(0.14)))
+                    .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(Console.warn.opacity(0.5), lineWidth: 1))
+                    .help("Scene đã sửa (chưa lưu)")
+            } else {
+                Circle().fill(Console.warn).frame(width: 7, height: 7).help("Scene đã sửa (chưa lưu)")
+            }
+        }
+        if !content.saveLabel {
+            BarKey(lit: model.page == .presets, help: "Lưu scene…") { model.page = .presets } label: {
+                Image(systemName: "square.and.arrow.down").font(.system(size: 12, weight: .semibold))
+            }
+        } else {
+            BarKey(lit: model.page == .presets, help: "Lưu scene…") { model.page = .presets } label: {
+                Text("Lưu…").font(Console.labelFont(12, weight: .bold)).tracking(0.8).textCase(.uppercase).fixedSize()
+                    .padding(.horizontal, 3)
+            }
+        }
     }
 
     private var wordmark: some View {
@@ -375,7 +393,7 @@ private struct TopBar: View {
         } label: {
             ConsoleMenuLabel(text: model.currentPresetName, large: true)
         }
-        .frame(minWidth: 84, idealWidth: 168, maxWidth: 168)
+        .frame(minWidth: TopBarMetrics.sceneMin, idealWidth: 168, maxWidth: 168)
         .layoutPriority(-1)
         .help("Scene / preset")
     }
@@ -387,18 +405,18 @@ private struct TopBar: View {
     /// TRỄ · CPU · DROP; a click opens the DEBUG page.
     private var health: some View {
         HStack(spacing: tier == .narrow ? 6 : 10) {
-            Button { model.page = .debug } label: {
+            Button { model.show(.debug) } label: {
                 let ms = engine.session?.estimatedLatencyMs
                 Indicator("TRỄ", ms.map { String(format: "%.1f ms", $0) } ?? "–",
                           color: ms.map { $0 < 15 ? Console.ok : Console.warn } ?? Console.label)
                     .fixedSize()
             }
             .buttonStyle(.plain).focusable(false)
-            Button { model.page = .debug } label: {
+            Button { model.show(.debug) } label: {
                 Live { CPUMeter(load: engine.stats.cpuLoad, live: { (engine.live.cpuLoad, engine.live.cpuPeak) }, width: TopBarMetrics.cpuWidth(tier)) }
             }
             .buttonStyle(.plain).focusable(false)
-            Button { model.page = .debug } label: {
+            Button { model.show(.debug) } label: {
                 Live {
                     let drops = engine.stats.discontinuities + engine.stats.overloads
                     Indicator("DROP", "\(drops)", color: drops > 0 ? Console.mute : Console.value).fixedSize()
@@ -413,7 +431,7 @@ private struct TopBar: View {
     private var route: some View {
         let input = engine.micEnabled ? devices.selectedInput?.name ?? "—" : "MIC OFF"
         let output = devices.selectedOutput?.name ?? "—"
-        return Button { model.page = .setup } label: {
+        return Button { model.show(.setup) } label: {
             VStack(alignment: .leading, spacing: 1) {
                 Text("IN → OUT").font(Console.labelFont(10)).tracking(0.9).foregroundStyle(Console.label).fixedSize()
                 (Text(Self.short(input)).foregroundStyle(engine.micEnabled ? Console.value : Console.warn)
@@ -424,7 +442,7 @@ private struct TopBar: View {
         }
         .buttonStyle(.plain).focusable(false)
         .layoutPriority(-2)
-        .help("IN: \(input) · OUT: \(output) — bấm để mở Thiết lập")
+        .help("IN: \(input) · OUT: \(output)" + (model.isSimple ? "" : " — bấm để mở Thiết lập"))
     }
 
     /// A device name cut to `limit` characters for the route readout (the tooltip has the full names).
@@ -471,6 +489,41 @@ private struct BarKey<Label: View>: View {
         }
         .buttonStyle(.plain).focusable(false)
         .help(help)
+    }
+}
+
+/// "Nâng cao" switch: simple ↔ advanced. Switching only changes what is shown, never the mix.
+private struct ModeSwitch: View {
+    let label: Bool
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let on = !model.isSimple
+        let toggle = TopBarMetrics.modeToggle
+        Button {
+            model.uiMode = on ? .simple : .advanced
+        } label: {
+            HStack(spacing: 6) {
+                if label {
+                    Text("Nâng cao").font(Console.labelFont(12, weight: .bold)).tracking(0.8).textCase(.uppercase).fixedSize()
+                }
+                Capsule().fill(on ? Console.lcd : Console.s4)
+                    .frame(width: toggle.width, height: toggle.height)
+                    .overlay(alignment: on ? .trailing : .leading) {
+                        Circle().fill(on ? Console.keyText : Console.value).frame(width: toggle.height - 2, height: toggle.height - 2).padding(1)
+                    }
+            }
+            .foregroundStyle(on ? Console.value : Console.text2)
+            .frame(width: TopBarMetrics.modeSwitchWidth(label: label), height: 28)
+            .background(RoundedRectangle(cornerRadius: 3).fill(Console.well))
+            .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Console.edge, lineWidth: 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).focusable(false)
+        .help(on ? "Tắt Nâng cao: chỉ hiện các nút cơ bản, âm thanh đang phát giữ nguyên"
+                 : "Bật Nâng cao: hiện đủ bàn mixer, hiệu ứng và trang chỉnh")
+        .accessibilityLabel("Nâng cao")
+        .accessibilityValue(on ? "Bật" : "Tắt")
     }
 }
 

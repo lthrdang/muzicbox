@@ -147,7 +147,25 @@ public final class PresetStore {
     public static let defaultPresetName = "Nói"
     public static var builtInNames: Set<String> { Set(builtIns.map(\.name)) }
 
-    public static let builtIns: [Preset] = [speech, karaoke, ballad]
+    public static let builtIns: [Preset] = [simple, speech, karaoke, ballad]
+
+    public static let simplePresetName = "Phổ thông"
+
+    static var simple: Preset { Preset(name: simplePresetName, mixer: simpleScene) }
+
+    /// Every processor and effect off, flat EQ on, no aux sends, FX return muted.
+    public static var simpleScene: MixerSettings {
+        var m = MixerSettings()
+        m.channels = m.channels.map { old in
+            var ch = ChannelSettings()
+            ch.name = old.name
+            return ch
+        }
+        m.fx.delay.enabled = false
+        m.fx.reverb.enabled = false
+        m.fx.returnMuted = true
+        return m
+    }
 
     static var speech: Preset { Preset(name: "Nói", legacy: speechChain) }
 
