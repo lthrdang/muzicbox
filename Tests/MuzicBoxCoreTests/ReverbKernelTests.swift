@@ -128,7 +128,7 @@ private func allocations(during body: () -> Void) -> Int? {
         }
         let total = edc[0]
         #expect(total > 0)
-        let first = zip(l, r).firstIndex { abs($0) + abs($1) > 1e-6 } ?? 0
+        let first = l.indices.first { abs(l[$0]) + abs(r[$0]) > 1e-6 } ?? 0
         func seconds(atDb db: Double) -> Double {
             let threshold = total * pow(10, db / 10)
             return Double(edc.firstIndex { $0 <= threshold } ?? n) / t.rate
@@ -185,6 +185,7 @@ private func allocations(during body: () -> Void) -> Int? {
         #expect(subnormal == 0)
         #expect(stateNonFinite == 0)
         #expect(stateDenormals == 0)
+        #expect(mb_reverb_faults(t.r) == 0)
         #expect(peak > 0.01 && peak < 50)
     }
 
@@ -203,15 +204,58 @@ private func allocations(during body: () -> Void) -> Int? {
         #expect(stateNonFinite == 0)
     }
 
-    @Test func nonFiniteInputIsIgnored() {
-        let t = TestReverb(mb_reverb_default_params())
+    @Test func nonFiniteInputActsAsSilence() {
         var noise = ReverbNoise(state: 3)
-        var x = noise.samples(4800)
-        x[100] = .nan
-        x[200] = .infinity
+        var clean = noise.samples(4800)
+        clean[100] = 0
+        clean[200] = 0
+        var poisoned = clean
+        poisoned[100] = .nan
+        poisoned[200] = .infinity
+        let a = TestReverb(mb_reverb_default_params()).run(clean, clean)
+        let t = TestReverb(mb_reverb_default_params())
+        let b = t.run(poisoned, poisoned)
+        #expect(a.l == b.l && a.r == b.r)
+        #expect(a.l.contains { $0 != 0 })
+        #expect(mb_reverb_faults(t.r) == 0)
+    }
+
+    @Test(arguments: [8_000.0, 44_100.0, 192_000.0])
+    func decayAndStabilityHoldAtEveryRate(rate: Double) {
+        var p = Self.dry(decay: 1.5)
+        let t = TestReverb(p, rate: rate)
+        let n = Int(3.5 * rate)
+        var x = [Float](repeating: 0, count: n)
+        x[0] = 1
         let (l, r) = t.run(x, x)
-        #expect(!(l + r).contains { !$0.isFinite })
-        #expect(l.contains { $0 != 0 })
+        var edc = [Double](repeating: 0, count: n)
+        var acc = 0.0
+        for i in stride(from: n - 1, through: 0, by: -1) {
+            acc += Double(l[i]) * Double(l[i]) + Double(r[i]) * Double(r[i])
+            edc[i] = acc
+        }
+        let at35 = edc.firstIndex { $0 <= acc * pow(10, -3.5) } ?? n
+        let at5 = edc.firstIndex { $0 <= acc * pow(10, -0.5) } ?? n
+        let t30 = 2 * Double(at35 - at5) / rate
+        #expect(abs(t30 - 1.5) <= 0.15 * 1.5, "T30 × 2 = \(t30) s at \(rate) Hz")
+
+        var noise = ReverbNoise(state: 21)
+        for (size, decay) in [(Float(0), Float(0.2)), (1, 10)] {
+            p = mb_reverb_default_params()
+            p.size = size
+            p.decaySeconds = decay
+            p.modDepth = 1
+            p.earlyLevel = 1
+            let s = TestReverb(p, rate: rate)
+            let m = Int(5 * rate)
+            _ = s.run(noise.samples(m), noise.samples(m), block: 512)
+            let tail = s.run([Float](repeating: 0, count: m), nil, block: 512)
+            var den: UInt64 = 0, bad: UInt64 = 0
+            mb_reverb_scan_state(s.r, &den, &bad)
+            #expect(den == 0 && bad == 0, "state at \(rate) Hz, size \(size), decay \(decay)")
+            #expect(!(tail.l + tail.r).contains { !$0.isFinite || Self.isSubnormal($0) })
+            #expect(mb_reverb_faults(s.r) == 0)
+        }
     }
 
     @Test func clearDropsTheTail() {
@@ -258,7 +302,7 @@ private func allocations(during body: () -> Void) -> Int? {
             var x = [Float](repeating: 0, count: 12_000)
             x[0] = 1
             let (l, r) = t.run(x, x)
-            return zip(l, r).firstIndex { abs($0) + abs($1) > 1e-6 } ?? -1
+            return l.indices.first { abs(l[$0]) + abs(r[$0]) > 1e-6 } ?? -1
         }
         let base = onset(0)
         #expect(base >= 0)

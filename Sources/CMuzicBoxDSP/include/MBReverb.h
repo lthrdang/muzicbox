@@ -25,7 +25,7 @@ typedef struct {
     float preDelayMs;     // 0 … 200
     float size;           // 0 … 1
     float decaySeconds;   // RT60, 0.2 … 10
-    float damping;        // 0 … 1: high-frequency RT60 = decay × (1 − 0.9 × damping)
+    float damping;        // 0 … 1: 8 kHz RT60 ≈ decay × (1 − 0.9 × damping)
     float lowCutHz;       // 20 … 1000, input high-pass
     float highCutHz;      // 1000 … 20000, input low-pass (≤ 0.45 × rate)
     float width;          // 0 = mono … 1 = full stereo
@@ -35,7 +35,7 @@ typedef struct {
 
 typedef struct MBReverb MBReverb;
 
-/// One allocation (~1 MB) sized for MB_REVERB_MAX_RATE and size 1, pages touched and pinned. Ready to
+/// Allocates ~1 MB sized for MB_REVERB_MAX_RATE and size 1, pages touched and pinned. Ready to
 /// process at 48 kHz with mb_reverb_default_params. NULL on failure (the caller keeps its return muted).
 MBReverb *mb_reverb_create(void);
 void mb_reverb_destroy(MBReverb *r);

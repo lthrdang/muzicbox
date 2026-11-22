@@ -5,6 +5,9 @@
 #include <string.h>
 #include <sys/mman.h>
 
+// The NaN/Inf guards are bit tests that -ffast-math (finite-math-only) may fold away.
+#pragma float_control(precise, on)
+
 #define LINES MB_REVERB_LINES
 #define SUB 32
 #define ER_TAPS 8
@@ -155,7 +158,7 @@ static void update_filters(MBReverb *r) {
     }
 }
 
-// Damping is specified at a fixed frequency so it sounds the same at every sample rate.
+// Damping is set at 8 kHz (0.4 × rate below 20 kHz) rather than at Nyquist, so it barely depends on the rate.
 static void loop_coefs(const MBReverb *r, const float *len, float t60, float damping, float *g, float *a) {
     float rate = (float)r->rate;
     float fRef = 0.4f * rate < 8000.0f ? 0.4f * rate : 8000.0f;
