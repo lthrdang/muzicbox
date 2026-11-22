@@ -5,9 +5,6 @@
 #include <string.h>
 #include <sys/mman.h>
 
-// The NaN/Inf guards are bit tests that -ffast-math (finite-math-only) may fold away.
-#pragma float_control(precise, on)
-
 #define LINES MB_REVERB_LINES
 #define SUB 32
 #define ER_TAPS 8
@@ -56,15 +53,18 @@ struct MBReverb {
     uint64_t faults;
 };
 
-static inline bool is_finite_f(float v) {
+// The empty asm hides the bits from -ffast-math, which would otherwise fold these tests to "finite".
+static inline uint32_t float_bits(float v) {
     uint32_t b;
     memcpy(&b, &v, sizeof b);
-    return (b & 0x7f800000u) != 0x7f800000u;
+    __asm__ volatile("" : "+r"(b));
+    return b;
 }
 
+static inline bool is_finite_f(float v) { return (float_bits(v) & 0x7f800000u) != 0x7f800000u; }
+
 static inline bool is_subnormal_f(float v) {
-    uint32_t b;
-    memcpy(&b, &v, sizeof b);
+    uint32_t b = float_bits(v);
     return (b & 0x7f800000u) == 0 && (b & 0x007fffffu) != 0;
 }
 

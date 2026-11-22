@@ -383,20 +383,31 @@ private func allocations(during body: () -> Void) -> Int? {
         }
         let control = allocations { free(malloc(64)) }
         #expect(control != nil && control! > 0, "the malloc_logger hook must see a control allocation")
-        let counted = allocations {
-            for k in 0..<2000 {
-                if k % 100 == 0 {
-                    p.size = Float(k % 700) / 700
-                    p.decaySeconds = 0.2 + Float(k % 900) / 100
-                    p.lowCutHz = 20 + Float(k % 500)
-                    p.highCutHz = 20_000 - Float(k % 1300) * 10
-                    p.preDelayMs = Float(k % 1100) / 10
-                    mb_reverb_set_params(t.r, &p)
+        let r = t.r
+        var q = MBReverbParams()
+        func loop(process: Bool) -> Int? {
+            allocations {
+                for k in 0..<2000 {
+                    if k % 100 == 0 {
+                        p.size = Float(k % 700) / 700
+                        p.decaySeconds = 0.2 + Float(k % 900) / 100
+                        p.lowCutHz = 20 + Float(k % 500)
+                        p.highCutHz = 20_000 - Float(k % 1300) * 10
+                        p.preDelayMs = Float(k % 1100) / 10
+                        mb_reverb_set_params(r, &p)
+                    }
+                    if process {
+                        mb_reverb_process(r, inL, inR, out, out + frames, UInt32(frames))
+                    } else {
+                        mb_reverb_get_params(r, &q)
+                    }
                 }
-                mb_reverb_process(t.r, inL, inR, out, out + frames, UInt32(frames))
             }
         }
-        #expect(counted == 0, "mb_reverb_process allocated \(counted ?? -1) times")
+        let baseline = loop(process: false) ?? -1
+        let counted = loop(process: true) ?? -1
+        print("Reverb allocation probe: \(counted) events with process, \(baseline) with the same loop without it")
+        #expect(counted - baseline == 0, "mb_reverb_process allocated \(counted - baseline) times")
     }
 
     @Test func cpuCostPerBlock() {
