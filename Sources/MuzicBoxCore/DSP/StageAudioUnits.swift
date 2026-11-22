@@ -46,11 +46,17 @@ enum StageUnits {
         componentManufacturer: manufacturer, componentFlags: 0, componentFlagsMask: 0
     )
 
-    /// The FX source (mixer FX bus → engine) is an `AppSourceUnit` reading the FX bus view instead of a tap.
-    static var fxSourceDescription: AudioComponentDescription { appDescription }
+    static let reverbDescription = AudioComponentDescription(
+        componentType: kAudioUnitType_Effect, componentSubType: fourCC("lmrv"),
+        componentManufacturer: manufacturer, componentFlags: 0, componentFlagsMask: 0
+    )
+
+    /// The reverb / echo sources (mixer bus → engine) are `AppSourceUnit`s reading a bus view instead of a tap.
+    static var busSourceDescription: AudioComponentDescription { appDescription }
 
     /// Registers the subclasses once per process.
     static let register: Void = {
+        AUAudioUnit.registerSubclass(ReverbStageUnit.self, as: reverbDescription, name: "MuzicBox: Reverb", version: 1)
         AUAudioUnit.registerSubclass(GainStageUnit.self, as: gainDescription, name: "MuzicBox: Gain", version: 1)
         AUAudioUnit.registerSubclass(AppSourceUnit.self, as: appDescription, name: "MuzicBox: App Channel", version: 1)
         AUAudioUnit.registerSubclass(TuneStageUnit.self, as: tuneDescription, name: "MuzicBox: Autotune", version: 1)
@@ -406,7 +412,49 @@ public final class AppSourceUnit: AUAudioUnit {
     }
 }
 
-/// Smoothed level + mute + meter (no clamp). Used as the FX bus return.
+/// FDN reverb, 100 % wet, on the REVERB bus.
+public final class ReverbStageUnit: StageUnitBase {
+    let kernel: UnsafeMutablePointer<MBReverbStage>
+
+    public override init(componentDescription: AudioComponentDescription, options: AudioComponentInstantiationOptions = []) throws {
+        kernel = .allocate(capacity: 1)
+        mb_reverb_stage_init(kernel)
+        try super.init(componentDescription: componentDescription, options: options)
+    }
+
+    deinit {
+        mb_reverb_stage_destroy(kernel)
+        kernel.deallocate()
+    }
+
+    public override func allocateRenderResources() throws {
+        try super.allocateRenderResources()
+        let shape = busShape
+        guard mb_reverb_stage_allocate(kernel, shape.inChannels, shape.outChannels, maximumFramesToRender, shape.sampleRate) else {
+            throw Self.allocationError()
+        }
+    }
+
+    public override func deallocateRenderResources() {
+        mb_reverb_stage_deallocate(kernel)
+        super.deallocateRenderResources()
+    }
+
+    public override var internalRenderBlock: AUInternalRenderBlock {
+        let kernel = self.kernel
+        return { _, timestamp, frameCount, _, outputData, _, pullInputBlock in
+            guard let pull = pullInputBlock else { return kAudioUnitErr_NoConnection }
+            guard let input = mb_reverb_stage_prepare(kernel, frameCount) else { return kAudioUnitErr_TooManyFramesToProcess }
+            var flags = AudioUnitRenderActionFlags()
+            let status = pull(&flags, timestamp, frameCount, 0, input)
+            if status != noErr { return status }
+            mb_reverb_stage_process(kernel, input, outputData, frameCount)
+            return noErr
+        }
+    }
+}
+
+/// Smoothed level + mute + meter (no clamp). Used for the reverb / echo returns and the echo → reverb send.
 public final class GainStageUnit: StageUnitBase {
     let kernel: UnsafeMutablePointer<MBGainStage>
 

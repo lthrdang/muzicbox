@@ -9,7 +9,7 @@
 //     → MBPEQ (4 RBJ bands) → MBCompStage (its internal fader stays at 0 dB)
 //     → balance / pan                                    ← "pre" tap (pre-fader, post-comp, post-balance)
 //     → fader × mute (smoothed)                          ← "post" tap
-//     → output meter → sends: MAIN (assign), MON, SUB, FX
+//     → output meter → sends: MAIN (assign), MON, SUB, REVERB, ECHO
 //
 // Key tap (music analysis, off the buses): every active strip with `keySource` set adds its signal right
 // after trim/polarity (mono as is, stereo as (L+R)/2) and BEFORE the clean stage, FS, tune, PEQ, comp,
@@ -28,11 +28,11 @@
 // - SUB send is mono and taken BEFORE pan/balance: mono strip = the strip signal itself, stereo strip
 //   = (L+R)/2. So pan/balance never changes what the sub gets, and a centred mono source with SUB at
 //   0 dB reaches the sub at 0 dB (not −3 dB).
-// - MON / FX / PFL are stereo and taken after pan/balance (same image as MAIN).
+// - MON / REVERB / ECHO / PFL are stereo and taken after pan/balance (same image as MAIN).
 // - Solo = PFL: when any active strip is soloed, MON carries the sum of the soloed strips' "pre"
 //   signal (pre-fader, post-comp, post-balance) and the MON sends are ignored. The switch between the
 //   two MON sources is a ~10 ms crossfade. PFL ignores mute (you can listen to a muted channel).
-// - Mute = part of the fader gain: a muted strip sends nothing to MAIN, SUB, FX or post-fader MON;
+// - Mute = part of the fader gain: a muted strip sends nothing to MAIN, SUB, REVERB, ECHO or post-fader MON;
 //   pre-fader MON sends (and PFL) keep playing, as on a console.
 // - Every gain (trim, fader, mute, pan/balance, main assign, each send level and its pre/post choice,
 //   solo, solo-mode) is one-pole smoothed per sample (τ = 10 ms). dB ≤ −90 = −∞.
@@ -107,8 +107,8 @@ typedef struct {
     int32_t solo;
     float balance;           // −1 (left) … 0 … +1 (right)
     int32_t mainOn;
-    float monDb, subDb, fxDb;
-    int32_t monPre, subPre, fxPre;
+    float monDb, subDb, revDb, echoDb;
+    int32_t monPre, subPre, revPre, echoPre;
     // Kernels (permanent)
     MBCleanStage clean;
     MBFSStage fs;
@@ -118,7 +118,7 @@ typedef struct {
     // Audio-thread state
     float *buf[2];           // working buffers (maxFrames each)
     AudioBufferList *abl;    // views of buf for the kernels
-    float gTrim, gFader, gPanL, gPanR, gMain, gMon, gMonPre, gSub, gSubPre, gFx, gFxPre, gSolo;
+    float gTrim, gFader, gPanL, gPanR, gMain, gMon, gMonPre, gSub, gSubPre, gRev, gRevPre, gEcho, gEchoPre, gSolo;
     int32_t tuneRan, compRan;   // the kernel ran last block (one more pass to settle its readouts)
     // Meters (audio → UI)
     MBMeter inMeter;         // post-trim (clips = source samples at/over full scale)
@@ -129,8 +129,8 @@ typedef struct {
 
 #define MB_MIXER_STRIPS 8
 
-typedef enum { MBBusMain = 0, MBBusMon = 1, MBBusSub = 2, MBBusFX = 3 } MBBus;
-#define MB_MIXER_BUSES 4
+typedef enum { MBBusMain = 0, MBBusMon = 1, MBBusSub = 2, MBBusReverb = 3, MBBusEcho = 4 } MBBus;
+#define MB_MIXER_BUSES 5
 
 /// Music analysis ring: a decimated mono copy of the key-source strips (single producer: the audio
 /// thread; single consumer: the analysis thread).
@@ -155,7 +155,7 @@ typedef struct {
     double sampleRate;
     uint32_t maxFrames;
     float coef;              // one-pole smoothing coefficient (10 ms)
-    float *bus[MB_MIXER_BUSES][2];   // MAIN L/R, MON L/R, SUB (ch 0 only), FX L/R
+    float *bus[MB_MIXER_BUSES][2];   // MAIN L/R, MON L/R, SUB (ch 0 only), REVERB L/R, ECHO L/R
     float *soloRamp;         // per-sample PFL mix (0 = MON sends, 1 = PFL)
     float soloMix;
     // Meters (audio → UI)
@@ -219,7 +219,8 @@ void mb_strip_set_balance(MBStrip *s, float balance);
 void mb_strip_set_main(MBStrip *s, bool on);
 void mb_strip_set_mon(MBStrip *s, float db, bool pre);
 void mb_strip_set_sub(MBStrip *s, float db, bool pre);
-void mb_strip_set_fx(MBStrip *s, float db, bool pre);
+void mb_strip_set_reverb(MBStrip *s, float db, bool pre);
+void mb_strip_set_echo(MBStrip *s, float db, bool pre);
 
 // Kernels of a strip (the FS detector thread attaches to mb_strip_fs; readouts of the others).
 MBFSStage *mb_strip_fs(MBStrip *s);

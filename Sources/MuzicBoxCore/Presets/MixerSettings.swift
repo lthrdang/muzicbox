@@ -2,7 +2,7 @@ import Foundation
 
 // MARK: - Scene (what a preset stores)
 
-/// One mixer scene: the processing of all 8 channel strips, the FX bus and the limiter. This is what a
+/// One mixer scene: the processing of all 8 channel strips, the reverb and echo buses and the limiter. This is what a
 /// preset stores. Routing/system state — each channel's source, fader, mute and solo, the master, the
 /// monitor master, sub settings, main PEQ, MIC ON/OFF and the devices — is deliberately NOT part of it:
 /// loading a preset must never re-route inputs or make the speakers louder.
@@ -16,7 +16,8 @@ public struct MixerSettings: Codable, Equatable, Sendable {
     public var version = MixerSettings.currentVersion
     /// Always exactly `channelCount` entries (decode pads/truncates).
     public var channels: [ChannelSettings]
-    public var fx = FXBusSettings()
+    public var reverb = ReverbSettings()
+    public var echo = EchoSettings()
     public var limiter = ChainSettings.Limiter()
 
     /// Fresh install: CH 1 = the mic chain the single-channel app shipped with, CH 2 = the app channel
@@ -31,7 +32,7 @@ public struct MixerSettings: Codable, Equatable, Sendable {
             let old = ChainSettings()
             var ch = ChannelSettings(chain: old)
             ch.name = "MIC"
-            ch.sends.fxDb = fxSendDb(delay: old.delay, reverb: old.reverb)
+            (ch.sends.revDb, ch.sends.echoDb) = legacySends(delay: old.delay, reverb: old.reverb)
             return ch
         case 1:
             var ch = ChannelSettings()
@@ -121,7 +122,7 @@ public struct ChannelSettings: Codable, Equatable, Sendable {
     public init() {}
 
     /// The processing of the old single-mic chain (`ChainSettings`) as a strip. Delay/reverb are not
-    /// part of a strip (they live on the FX bus); the caller sets the FX send.
+    /// part of a strip (they live on the echo and reverb buses); the caller sets the sends.
     public init(chain c: ChainSettings) {
         self.init()
         inputGainDb = c.inputGainDb
@@ -139,53 +140,17 @@ public struct ChannelSettings: Codable, Equatable, Sendable {
         /// Assigned to MAIN (post-fader).
         public var main = true
         /// Levels in dB, ≤ −90 = off. MON defaults to pre-fader (a performer's mix must not follow the
-        /// FOH fader), SUB and FX to post-fader.
+        /// FOH fader), SUB, REVERB and ECHO to post-fader.
         public var monDb: Float = -90
         public var monPre = true
         public var subDb: Float = -90
         public var subPre = false
-        public var fxDb: Float = -90
-        public var fxPre = false
+        public var revDb: Float = -90
+        public var revPre = false
+        public var echoDb: Float = -90
+        public var echoPre = false
         public init() {}
     }
-}
-
-/// The shared FX bus: FX send sum → delay → reverb (both 100 % wet) → return level/mute → MAIN.
-public struct FXBusSettings: Codable, Equatable, Sendable {
-    public var delay = Delay()
-    public var reverb = Reverb()
-    /// FX return level into MAIN, −90 (−∞)…+10 dB.
-    public var returnDb: Float = 0
-    public var returnMuted = false
-    public init() {}
-
-    public struct Delay: Codable, Equatable, Sendable {
-        public var enabled = false
-        public var timeMs: Float = 180
-        public var feedbackPercent: Float = 20    // 0…90
-        public var lowPassCutoff: Float = 6000
-        public init() {}
-        public init(enabled: Bool, timeMs: Float, feedbackPercent: Float, lowPassCutoff: Float) {
-            self.enabled = enabled
-            self.timeMs = timeMs
-            self.feedbackPercent = feedbackPercent
-            self.lowPassCutoff = lowPassCutoff
-        }
-    }
-
-    public struct Reverb: Codable, Equatable, Sendable {
-        public var enabled = true
-        public var preset: ReverbPreset = .smallRoom
-        public init() {}
-        public init(enabled: Bool, preset: ReverbPreset) {
-            self.enabled = enabled
-            self.preset = preset
-        }
-    }
-
-    /// With both effects off the bypassed units would pass the dry send straight back into MAIN
-    /// (doubling the voice), so the return is silent then.
-    public var returnsSilence: Bool { returnMuted || (!delay.enabled && !reverb.enabled) }
 }
 
 // MARK: - Routing (not in presets; persisted by the app layer)
@@ -280,7 +245,8 @@ extension ChainSettings.Compressor {
 extension MixerSettings {
     /// Old preset (single mic chain + CH 2 trim/EQ + inline delay/reverb) → scene:
     /// - CH 1 = the old mic chain (same kernels; Apple compressor → C compressor, see `normalizedForC`);
-    /// - delay/reverb parameters → FX bus; their old mix percentages → CH 1 FX send (`fxSendDb`);
+    /// - delay → echo bus, reverb preset → reverb parameters; each old mix percentage → CH 1's send to
+    ///   that effect (`sendDb`);
     /// - old `appChannel` → CH 2: trim → input gain, 3-band EQ → PEQ (low shelf / peak / high shelf,
     ///   bandwidth octaves → Q via `PEQ.q(fromOctaves:)`);
     /// - limiter as is; CH 3–8 neutral.
@@ -288,41 +254,38 @@ extension MixerSettings {
         self.init()
         var ch1 = ChannelSettings(chain: c)
         ch1.name = "MIC"
-        ch1.sends.fxDb = Self.fxSendDb(delay: c.delay, reverb: c.reverb)
+        (ch1.sends.revDb, ch1.sends.echoDb) = Self.legacySends(delay: c.delay, reverb: c.reverb)
         channels[0] = ch1
-        fx.delay = .init(enabled: c.delay.enabled, timeMs: c.delay.timeMs, feedbackPercent: c.delay.feedbackPercent,
-                         lowPassCutoff: c.delay.lowPassCutoff)
-        fx.reverb = .init(enabled: c.reverb.enabled, preset: c.reverb.preset)
+        echo = EchoSettings(enabled: c.delay.enabled, timeMs: c.delay.timeMs, feedbackPercent: c.delay.feedbackPercent,
+                            lowPassCutoff: c.delay.lowPassCutoff).clamped()
+        reverb = ReverbSettings(preset: c.reverb.preset)
+        reverb.enabled = c.reverb.enabled
         limiter = c.limiter
         channels[1].inputGainDb = c.appChannel.trimDb
         channels[1].eq = PEQ.migrated(from: c.appChannel.eq)
         enforceLimits()
     }
 
-    /// CH 1's FX send that keeps the old wet-to-dry ratio. The old chain ran delay then reverb inline,
-    /// each a dry/wet crossfade (mix d, r ∈ 0…1), so the dry voice kept (1−d)(1−r) and the effects got
-    /// W = 1 − (1−d)(1−r). Now the dry voice goes to MAIN at unity and the FX return (100 % wet) adds
-    /// send × wet, so the same wet/dry ratio needs send = W / (1 − W):
-    ///   fxDb = 20·log10(W / (1 − W)), clamped −90…+10 (W = 0 → −90 = off).
-    /// Only enabled effects count; with both off the mixes still count (so turning an effect back on
-    /// restores the old level — the return is silent while both are off, `returnsSilence`).
-    /// e.g. reverb 10 % → −19.1 dB, 35 % → −5.4 dB, 50 % → 0 dB; delay 10 % + reverb 20 % → −8.2 dB.
-    public static func fxSendDb(delayMix: Float, delayOn: Bool, reverbMix: Float, reverbOn: Bool) -> Float {
-        func f(_ p: Float) -> Float { p.isFinite ? min(1, max(0, p / 100)) : 0 }
-        let any = delayOn || reverbOn
-        let d = (any && !delayOn) ? 0 : f(delayMix)
-        let r = (any && !reverbOn) ? 0 : f(reverbMix)
-        let w = 1 - (1 - d) * (1 - r)
+    /// The send that keeps an old inline effect's wet-to-dry ratio. The old chain was a dry/wet
+    /// crossfade (mix W ∈ 0…1); now the dry voice goes to MAIN at unity and the return (100 % wet) adds
+    /// send × wet, so the same ratio needs send = W / (1 − W): 20·log10(W / (1 − W)), clamped −90…+10
+    /// (W = 0 → −90 = off). e.g. 10 % → −19.1 dB, 35 % → −5.4 dB, 50 % → 0 dB.
+    public static func sendDb(mixPercent: Float) -> Float {
+        let w = mixPercent.isFinite ? min(1, max(0, mixPercent / 100)) : 0
         guard w > 0.0005 else { return -90 }
         guard w < 0.999 else { return 10 }   // W ≥ 0.76 would need more than the send's +10 dB maximum
         return min(10, max(-90, 20 * log10(w / (1 - w))))
     }
 
-    public static func fxSendDb(delay: ChainSettings.Delay, reverb: ChainSettings.Reverb) -> Float {
-        fxSendDb(delayMix: delay.mixPercent, delayOn: delay.enabled, reverbMix: reverb.mixPercent, reverbOn: reverb.enabled)
+    /// CH 1's reverb and echo sends for an old inline chain: each effect's own mix (`sendDb`), −90 for a
+    /// disabled effect; with both disabled both keep their mix (the returns are silent then).
+    public static func legacySends(delay: ChainSettings.Delay, reverb: ChainSettings.Reverb) -> (rev: Float, echo: Float) {
+        let any = delay.enabled || reverb.enabled
+        return ((reverb.enabled || !any) ? sendDb(mixPercent: reverb.mixPercent) : -90,
+                (delay.enabled || !any) ? sendDb(mixPercent: delay.mixPercent) : -90)
     }
 
-    /// Inverse of `fxSendDb` for one effect: the old mix % with the same wet/dry ratio (W = s / (1 + s)).
+    /// Inverse of `sendDb`: the old mix % with the same wet/dry ratio (W = s / (1 + s)).
     public static func legacyMixPercent(fromSendDb db: Float) -> Float {
         guard db > -90 else { return 0 }
         let s = powf(10, db / 20)
@@ -337,9 +300,10 @@ extension MixerSettings {
     static let legacyKeys: Set<String> = ["inputGainDb", "highPass", "gate", "preampComp", "feedback", "notches",
                                           "autotune", "eq", "compressor", "delay", "reverb", "appChannel"]
 
-    /// True for a preset body in the old `ChainSettings` shape (no `channels`, some old top-level key).
+    /// True for a preset body in the old `ChainSettings` shape (no `channels`, no `version`, some old
+    /// top-level key; a scene has its own top-level `reverb`).
     public static func isLegacyJSON(_ obj: [String: Any]) -> Bool {
-        obj["channels"] == nil && !legacyKeys.isDisjoint(with: obj.keys)
+        obj["channels"] == nil && obj["version"] == nil && !legacyKeys.isDisjoint(with: obj.keys)
     }
 
     /// Decodes a scene written by any version of the app: an old single-channel preset is migrated
@@ -353,7 +317,8 @@ extension MixerSettings {
             return MixerSettings(migrating: try ChainSettings.decodeLenient(from: data))
         }
         var top = obj
-        let storedChannels = top.removeValue(forKey: "channels") as? [Any] ?? []
+        var storedChannels = top.removeValue(forKey: "channels") as? [Any] ?? []
+        migrateFXBus(&top, channels: &storedChannels)
         var baseTop = try JSONSerialization.jsonObject(with: JSONEncoder().encode(MixerSettings())) as? [String: Any] ?? [:]
         baseTop.removeValue(forKey: "channels")
         let merged = ChainSettings.merge(baseTop, top) as? [String: Any] ?? baseTop

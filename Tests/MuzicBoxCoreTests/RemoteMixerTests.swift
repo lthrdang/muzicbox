@@ -6,12 +6,15 @@ import Testing
     private func decode(_ json: String) throws -> RemoteCommand { try RemoteCommand.decode(Data(json.utf8)) }
 
     @Test func channelCommandsDecodeAndClamp() throws {
-        let c = try decode(#"{"channels": {"3": {"faderDb": 40, "balance": -7, "gainDb": -99, "monDb": -200, "fxPre": true,"#
+        let c = try decode(#"{"channels": {"3": {"faderDb": 40, "balance": -7, "gainDb": -99, "monDb": -200, "revPre": true,"#
+                           + #" "revDb": 40, "echoDb": -500, "echoPre": false,"#
                            + #" "hpfHz": 5, "compRatio": 99, "eq": {"low": {"gainDb": 3}}, "name": "  Guitar  ", "source": "in:2"}}}"#)
         let p = try #require(c.channels[3])
         #expect(p.floats["faderDb"] == 10 && p.floats["balance"] == -1 && p.floats["gainDb"] == -12)
         #expect(p.floats["monDb"] == -90 && p.floats["hpfHz"] == 20 && p.floats["compRatio"] == 20)
-        #expect(p.bools["fxPre"] == true && p.name == "Guitar" && p.source == "in:2")
+        #expect(p.floats["revDb"] == 10 && p.floats["echoDb"] == -90)
+        #expect(p.bools["revPre"] == true && p.bools["echoPre"] == false && p.name == "Guitar" && p.source == "in:2")
+        #expect(throws: RemoteCommand.Invalid.self) { try decode(#"{"channels": {"0": {"fxDb": -6}}}"#) }
 
         // Single-parameter form.
         let one = try decode(#"{"cmd": "channel", "ch": 5, "param": "faderDb", "value": -6}"#)
@@ -34,7 +37,7 @@ import Testing
         let c = try decode(#"{"channels": {"2": {"faderDb": -6, "muted": true, "solo": true, "invert": true, "hpfOn": true,"#
                            + #" "hpfHz": 150, "gateOn": true, "gateDb": -50, "eqOn": false, "eq": {"highMid": {"gainDb": 30, "q": 2}},"#
                            + #" "compOn": true, "compThresholdDb": -20, "compRatio": 4, "compMakeupDb": 2, "balance": 0.5,"#
-                           + #" "main": false, "monDb": -3, "monPre": false, "subDb": -10, "subPre": true, "fxDb": -12, "fxPre": true, "name": "VOX 2"}}}"#)
+                           + #" "main": false, "monDb": -3, "monPre": false, "subDb": -10, "subPre": true, "revDb": -12, "revPre": true, "echoDb": -20, "name": "VOX 2"}}}"#)
         let refused = try #require(c.channels[2]).apply(channel: 2, mixer: &m, routing: &r)
         #expect(refused.isEmpty)
         let ch = m.channels[2]
@@ -43,7 +46,8 @@ import Testing
         #expect(!ch.eq.enabled && ch.eq.highMid.gainDb == PEQ.gainRange.upperBound && ch.eq.highMid.q == 2, "EQ clamped by PEQ")
         #expect(ch.compressor.enabled && ch.compressor.thresholdDb == -20 && ch.compressor.ratio == 4 && ch.compressor.makeupGainDb == 2)
         #expect(ch.balance == 0.5 && !ch.sends.main && ch.sends.monDb == -3 && !ch.sends.monPre)
-        #expect(ch.sends.subDb == -10 && ch.sends.subPre && ch.sends.fxDb == -12 && ch.sends.fxPre && ch.name == "VOX 2")
+        #expect(ch.sends.subDb == -10 && ch.sends.subPre && ch.sends.revDb == -12 && ch.sends.revPre && ch.name == "VOX 2")
+        #expect(ch.sends.echoDb == -20 && !ch.sends.echoPre)
         #expect(m.channels[0] == MixerSettings().channels[0], "other channels untouched")
         #expect(r[2].source == ChannelRouting.defaults()[2].source, "the source is not applied by the patch")
     }
@@ -106,8 +110,11 @@ import Testing
         #expect(m.channels[0].eq.lowMid.gainDb == 4)
         #expect(m.channels[1].eq.highMid.gainDb == 5 && m.channels[1].eq.lowMid == before.channels[1].eq.lowMid,
                 "only the changed 3-band field is written to CH 2's PEQ")
-        #expect(abs(m.channels[0].sends.fxDb) < 0.01, "reverb 50 % ≙ FX send 0 dB")
-        #expect(m.limiter.releaseMs == 40 && m.fx.delay == before.fx.delay)
+        #expect(abs(m.channels[0].sends.revDb) < 0.01, "reverb 50 % ≙ reverb send 0 dB")
+        #expect(m.channels[0].sends.echoDb == before.channels[0].sends.echoDb)
+        #expect(m.limiter.releaseMs == 40 && m.echo == before.echo && m.reverb == before.reverb)
+        try RemoteLegacy.apply(patch: ["reverb": ["preset": "plate"], "delay": ["enabled": true, "mixPercent": 10]], to: &m)
+        #expect(m.reverb.preset == .plate && m.echo.enabled && abs(m.channels[0].sends.echoDb - (-19.085)) < 0.01)
         #expect(m.channels[0].highPass == before.channels[0].highPass && m.channels[0].compressor == before.channels[0].compressor)
         try RemoteLegacy.apply(patch: ["compressor": ["type": "apple"]], to: &m)
         #expect(m.channels[0].compressor.type == .muzicBox, "only the C compressor exists")
@@ -143,7 +150,9 @@ import Testing
         st.channels = RemoteState.channels(mixer: MixerSettings(), routing: routing, active: [true, false],
                                            status: [nil, "Chưa có quyền"], learning: [])
         st.monitor.levelDb = -6
-        st.fx.returnDb = -3
+        st.reverb.returnDb = -3
+        st.echo.timeMs = 250
+        st.reverbPreset = "smallRoom"
         let obj = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(st)) as? [String: Any])
         let chans = try #require(obj["channels"] as? [[String: Any]])
         #expect(chans.count == 8)
@@ -152,10 +161,13 @@ import Testing
         #expect(chans[1]["source"] as? String == "all" && chans[1]["kind"] as? String == "app" && chans[1]["status"] as? String == "Chưa có quyền")
         #expect(chans[7]["kind"] as? String == "off" && chans[7]["name"] as? String == "CH 8" && chans[7]["i"] as? Int == 7)
         for k in ["gainDb", "invert", "hpfOn", "hpfHz", "gateOn", "eq", "compOn", "compThresholdDb", "compRatio", "fbOn", "tuneOn",
-                  "tuneAuto", "balance", "main", "monDb", "monPre", "subDb", "subPre", "fxDb", "fxPre", "faderDb", "muted", "solo"] {
+                  "tuneAuto", "balance", "main", "monDb", "monPre", "subDb", "subPre", "revDb", "revPre", "echoDb", "echoPre", "faderDb", "muted", "solo"] {
             #expect(chans[3][k] != nil, "channel field \(k)")
         }
-        #expect((obj["fx"] as? [String: Any])?["returnDb"] as? Double == -3)
+        #expect((obj["reverb"] as? [String: Any])?["returnDb"] as? Double == -3)
+        #expect((obj["reverb"] as? [String: Any])?["decaySeconds"] != nil)
+        #expect((obj["echo"] as? [String: Any])?["timeMs"] as? Double == 250)
+        #expect(obj["reverbPreset"] as? String == "smallRoom" && obj["fx"] == nil)
         #expect((obj["monitor"] as? [String: Any])?["levelDb"] as? Double == -6)
         #expect(((obj["sub"] as? [String: Any])?["settings"] as? [String: Any])?["source"] as? String == "crossover")
         #expect(obj["settings"] != nil, "single-channel view kept for old pages")
@@ -163,12 +175,27 @@ import Testing
         #expect(try JSONDecoder().decode(RemoteState.self, from: JSONEncoder().encode(st)) == st)
     }
 
-    @Test func fxPatchAndMonitorCommands() throws {
-        let c = try decode(#"{"fx": {"delay": {"timeMs": 5000, "enabled": true}, "returnDb": 50}, "monitorDb": -300, "monitorMuted": true, "monitorDevice": ""}"#)
-        let fx = try FXBusSettings().applying(patch: try #require(c.fxPatch))
-        #expect(fx.delay.timeMs == 1000 && fx.delay.enabled && fx.returnDb == 10)
+    @Test func reverbEchoPatchesAndMonitorCommands() throws {
+        let c = try decode(#"{"echo": {"timeMs": 5000, "enabled": true, "toReverbDb": 99, "bogus": 1}, "reverb": {"returnDb": 50, "decaySeconds": 30, "width": -2, "preDelayMs": 12},"#
+                           + #" "monitorDb": -300, "monitorMuted": true, "monitorDevice": ""}"#)
+        let echo = try EchoSettings().applying(patch: try #require(c.echoPatch))
+        #expect(echo.timeMs == 1000 && echo.enabled && echo.toReverbDb == 10 && echo.returnDb == 0)
+        let rev = try ReverbSettings().applying(patch: try #require(c.reverbPatch))
+        #expect(rev.returnDb == 10 && rev.decaySeconds == 10 && rev.width == 0 && rev.preDelayMs == 12)
+        #expect(rev.preset == nil, "edited parameters match no preset")
         #expect(c.monitorDb == -90 && c.monitorMuted == true && c.monitorDevice == "")
-        #expect(throws: (any Error).self) { try FXBusSettings().applying(patch: ["reverb": ["preset": "stadium"]]) }
+        // A preset loads first, the other keys of the same patch win; the return is kept.
+        var base = ReverbSettings()
+        base.returnDb = -6
+        let hall = try base.applying(patch: ["preset": "largeHall"])
+        #expect(hall.preset == .largeHall && hall.returnDb == -6)
+        let hall2 = try base.applying(patch: ["preset": "largeHall", "decaySeconds": 5])
+        #expect(hall2.decaySeconds == 5 && hall2.size == ReverbSettings(preset: .largeHall).size)
+        #expect(throws: RemoteCommand.Invalid.self) { try ReverbSettings().applying(patch: ["preset": "stadium"]) }
+        #expect(try ReverbSettings().applying(patch: ["size": "big"]) == ReverbSettings(), "a string for a number is ignored")
+        #expect(throws: RemoteCommand.Invalid.self) { try EchoSettings().applying(patch: ["enabled": 3]) }
+        #expect(throws: RemoteCommand.Invalid.self) { try decode(#"{"reverb": 1}"#) }
+        #expect(throws: RemoteCommand.Invalid.self) { try decode(#"{"echo": [1]}"#) }
         let learn = try decode(#"{"action": "learn", "ch": 3}"#)
         #expect(learn.action == "learn" && learn.actionChannel == 3)
         #expect(throws: RemoteCommand.Invalid.self) { try decode(#"{"action": "learn", "ch": 9}"#) }
@@ -181,8 +208,12 @@ import Testing
         live.channels[2].compressorReductionDb = -3.25
         live.channels[2].gateOpen = false
         live.buses.monitor = MeterReading(peakDb: -1, rmsDb: -.infinity)
+        live.buses.reverbReturn = MeterReading(peakDb: -7, rmsDb: -9)
+        live.buses.echoReturn = MeterReading(peakDb: -11, rmsDb: -13)
         let v = RemoteMeters.mixerValues(live)
-        #expect(v.count == MixerSettings.channelCount * RemoteMeters.perChannel + 12)
+        #expect(v.count == MixerSettings.channelCount * RemoteMeters.perChannel + 16)
+        let bus = RemoteMeters.busBase - RemoteMeters.legacyCount
+        #expect(v[bus + 8] == -7 && v[bus + 12] == -11 && v[bus + 14] == -1, "REV ret, ECHO ret, monitor")
         let b = RemoteMeters.channelBase(2) - RemoteMeters.legacyCount
         #expect(v[b] == -12.34 && v[b + 4] == -3.25 && v[b + 5] == 1, "clip flag only (gate closed)")
         #expect(v[RemoteMeters.channelBase(0) - RemoteMeters.legacyCount + 5] == 4, "gate open flag")

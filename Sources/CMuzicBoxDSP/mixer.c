@@ -15,7 +15,7 @@ static inline float snap(float g, float t) { return fabsf(g - t) < 1e-6f ? t : g
 // MARK: - Strip
 
 typedef struct {
-    float trim, fader, panL, panR, main, mon, monPre, sub, subPre, fx, fxPre, solo;
+    float trim, fader, panL, panR, main, mon, monPre, sub, subPre, rev, revPre, echo, echoPre, solo;
 } StripTargets;
 
 static StripTargets strip_targets(const MBStrip *s, uint32_t channels) {
@@ -38,8 +38,10 @@ static StripTargets strip_targets(const MBStrip *s, uint32_t channels) {
     t.monPre = mb_load_i32(&s->monPre) ? 1.0f : 0.0f;
     t.sub = db_lin_inf(mb_load_f(&s->subDb));
     t.subPre = mb_load_i32(&s->subPre) ? 1.0f : 0.0f;
-    t.fx = db_lin_inf(mb_load_f(&s->fxDb));
-    t.fxPre = mb_load_i32(&s->fxPre) ? 1.0f : 0.0f;
+    t.rev = db_lin_inf(mb_load_f(&s->revDb));
+    t.revPre = mb_load_i32(&s->revPre) ? 1.0f : 0.0f;
+    t.echo = db_lin_inf(mb_load_f(&s->echoDb));
+    t.echoPre = mb_load_i32(&s->echoPre) ? 1.0f : 0.0f;
     t.solo = mb_load_i32(&s->solo) ? 1.0f : 0.0f;
     return t;
 }
@@ -48,7 +50,7 @@ static void strip_snap_gains(MBStrip *s) {
     StripTargets t = strip_targets(s, load_u32(&s->channels));
     s->gTrim = t.trim; s->gFader = t.fader; s->gPanL = t.panL; s->gPanR = t.panR; s->gMain = t.main;
     s->gMon = t.mon; s->gMonPre = t.monPre; s->gSub = t.sub; s->gSubPre = t.subPre;
-    s->gFx = t.fx; s->gFxPre = t.fxPre; s->gSolo = t.solo;
+    s->gRev = t.rev; s->gRevPre = t.revPre; s->gEcho = t.echo; s->gEchoPre = t.echoPre; s->gSolo = t.solo;
 }
 
 static void strip_init(MBStrip *s) {
@@ -66,8 +68,8 @@ static void strip_init(MBStrip *s) {
     s->tune.enabled = 0;
     s->comp.enabled = 0;
     s->mainOn = 1;
-    s->monDb = s->subDb = s->fxDb = -120.0f;
-    s->monPre = 1;   // MON default pre-fader, SUB/FX post-fader
+    s->monDb = s->subDb = s->revDb = s->echoDb = -120.0f;
+    s->monPre = 1;   // MON default pre-fader, SUB/REVERB/ECHO post-fader
     strip_snap_gains(s);
 }
 
@@ -196,10 +198,12 @@ static void strip_process(MBMixer *m, MBStrip *s, uint32_t nch, const AudioBuffe
     float *mainL = m->bus[MBBusMain][0], *mainR = m->bus[MBBusMain][1];
     float *monL = m->bus[MBBusMon][0], *monR = m->bus[MBBusMon][1];
     float *sub = m->bus[MBBusSub][0];
-    float *fxL = m->bus[MBBusFX][0], *fxR = m->bus[MBBusFX][1];
+    float *revL = m->bus[MBBusReverb][0], *revR = m->bus[MBBusReverb][1];
+    float *echoL = m->bus[MBBusEcho][0], *echoR = m->bus[MBBusEcho][1];
     const float *solo = m->soloRamp;
     float gF = s->gFader, gPL = s->gPanL, gPR = s->gPanR, gMain = s->gMain, gMon = s->gMon, gMonPre = s->gMonPre;
-    float gSub = s->gSub, gSubPre = s->gSubPre, gFx = s->gFx, gFxPre = s->gFxPre, gSolo = s->gSolo;
+    float gSub = s->gSub, gSubPre = s->gSubPre, gSolo = s->gSolo;
+    float gRev = s->gRev, gRevPre = s->gRevPre, gEcho = s->gEcho, gEchoPre = s->gEchoPre;
     float peak = 0.0f, sumSq = 0.0f;
     uint32_t clips = 0;
 
@@ -212,8 +216,10 @@ static void strip_process(MBMixer *m, MBStrip *s, uint32_t nch, const AudioBuffe
         gMonPre += (t.monPre - gMonPre) * k;
         gSub += (t.sub - gSub) * k;
         gSubPre += (t.subPre - gSubPre) * k;
-        gFx += (t.fx - gFx) * k;
-        gFxPre += (t.fxPre - gFxPre) * k;
+        gRev += (t.rev - gRev) * k;
+        gRevPre += (t.revPre - gRevPre) * k;
+        gEcho += (t.echo - gEcho) * k;
+        gEchoPre += (t.echoPre - gEchoPre) * k;
         gSolo += (t.solo - gSolo) * k;
 
         const float a = x0[i], b = stereo ? x1[i] : a;
@@ -232,8 +238,10 @@ static void strip_process(MBMixer *m, MBStrip *s, uint32_t nch, const AudioBuffe
 
         sub[i] += (mPost + (mPre - mPost) * gSubPre) * gSub;
 
-        fxL[i] += (ol + (pl - ol) * gFxPre) * gFx;
-        fxR[i] += (or_ + (pr - or_) * gFxPre) * gFx;
+        revL[i] += (ol + (pl - ol) * gRevPre) * gRev;
+        revR[i] += (or_ + (pr - or_) * gRevPre) * gRev;
+        echoL[i] += (ol + (pl - ol) * gEchoPre) * gEcho;
+        echoR[i] += (or_ + (pr - or_) * gEchoPre) * gEcho;
 
         float al = fabsf(ol), ar = fabsf(or_);
         float mx = al > ar ? al : ar;
@@ -244,7 +252,8 @@ static void strip_process(MBMixer *m, MBStrip *s, uint32_t nch, const AudioBuffe
     s->gFader = snap(gF, t.fader); s->gPanL = snap(gPL, t.panL); s->gPanR = snap(gPR, t.panR);
     s->gMain = snap(gMain, t.main); s->gMon = snap(gMon, t.mon); s->gMonPre = snap(gMonPre, t.monPre);
     s->gSub = snap(gSub, t.sub); s->gSubPre = snap(gSubPre, t.subPre);
-    s->gFx = snap(gFx, t.fx); s->gFxPre = snap(gFxPre, t.fxPre); s->gSolo = snap(gSolo, t.solo);
+    s->gRev = snap(gRev, t.rev); s->gRevPre = snap(gRevPre, t.revPre);
+    s->gEcho = snap(gEcho, t.echo); s->gEchoPre = snap(gEchoPre, t.echoPre); s->gSolo = snap(gSolo, t.solo);
     mb_meter_commit(&s->outMeter, peak, frames ? sumSq / (float)frames : 0.0f, clips, frames, sr);
 }
 
@@ -488,9 +497,13 @@ void mb_strip_set_sub(MBStrip *s, float db, bool pre) {
     mb_store_f(&s->subDb, db);
     mb_store_i32(&s->subPre, pre ? 1 : 0);
 }
-void mb_strip_set_fx(MBStrip *s, float db, bool pre) {
-    mb_store_f(&s->fxDb, db);
-    mb_store_i32(&s->fxPre, pre ? 1 : 0);
+void mb_strip_set_reverb(MBStrip *s, float db, bool pre) {
+    mb_store_f(&s->revDb, db);
+    mb_store_i32(&s->revPre, pre ? 1 : 0);
+}
+void mb_strip_set_echo(MBStrip *s, float db, bool pre) {
+    mb_store_f(&s->echoDb, db);
+    mb_store_i32(&s->echoPre, pre ? 1 : 0);
 }
 
 MBFSStage *mb_strip_fs(MBStrip *s) { return &s->fs; }

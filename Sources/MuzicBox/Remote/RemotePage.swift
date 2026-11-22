@@ -514,7 +514,7 @@ function peqEditor(el, c, getEq, patch, extra) {
 // ---------- mixer model helpers ----------
 // Meter frame: 22 single-channel values, then 6 per channel, then the buses (see RemoteMixer.swift).
 const NCH = 8, MCH = i => 22 + i * 6, BUS = 22 + NCH * 6;
-const MB = {main: BUS, mon: BUS + 2, sub: BUS + 4, fx: BUS + 6, fxRet: BUS + 8, monitor: BUS + 10};
+const MB = {main: BUS, mon: BUS + 2, sub: BUS + 4, rev: BUS + 6, revRet: BUS + 8, echo: BUS + 10, echoRet: BUS + 12, monitor: BUS + 14};
 const mv = i => M[i] ?? -90;
 const CH = i => S && S.channels && S.channels[i];
 const chSend = (i, o) => send({channels: {[i]: o}});
@@ -524,7 +524,8 @@ const fBal = v => Math.abs(v) < 0.01 ? "C" : (v < 0 ? "L" : "R") + Math.round(Ma
 const FADER_MARKS = [[10,"+10"],[5,"+5"],[0,"0"],[-10,"10"],[-20,"20"],[-40,"40"],[-90,"∞"]];
 let toastT = 0;
 function toast(msg) { const t = $("toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("show"), 4500); }
-const fxSet = (path, v) => send({fx: nest(path, v)});
+const revSet = (path, v) => send({reverb: nest(path, v)});
+const echoSet = (path, v) => send({echo: nest(path, v)});
 const subSet = (k, v) => send({sub: nest(k, v)});
 const subGet = k => s => get(s.sub.settings, k);
 function pk(parent) { const d = h("div", "pknobs"); parent.appendChild(d); return d; }
@@ -597,21 +598,22 @@ for (let i = 0; i < NCH; i++) {
 }
 
 // ---------- masters ----------
-// FX return (delay → reverb, fed by every channel's FX send)
-{
+// Reverb and echo returns (each fed by every channel's own send)
+[["reverb", "REV", "var(--rev)", revSet, MB.rev, MB.revRet], ["echo", "ECHO", "var(--dly)", echoSet, MB.echo, MB.echoRet]].forEach(([key, title, c, set, sendM, retM]) => {
   const st = h("div", "strip ap"); bank.appendChild(st);
-  const sc = h("div", "scrib", `<b>FX</b><span>RETURN</span>`); sc.style.background = "var(--rev)"; sc.style.cursor = "pointer"; st.appendChild(sc);
-  sc.onclick = () => openSheet("fx");
-  const r = h("div", "btnrow"); st.appendChild(r);
-  btn(r, "DLY", "var(--dly)", s => s.fx.delay.enabled, () => S && fxSet("delay.enabled", !S.fx.delay.enabled)).style.fontSize = "9px";
-  btn(r, "REV", "var(--rev)", s => s.fx.reverb.enabled, () => S && fxSet("reverb.enabled", !S.fx.reverb.enabled)).style.fontSize = "9px";
+  const sc = h("div", "scrib", `<b>${title}</b><span>RETURN</span>`); sc.style.background = c; sc.style.cursor = "pointer"; st.appendChild(sc);
+  sc.onclick = () => openSheet(key);
+  btn(st, "ON", c, s => s[key].enabled, () => S && set("enabled", !S[key].enabled));
   const name = h("div", "small opt", "—"); name.style.cssText = "text-align:center;font-size:9px;min-height:12px"; st.appendChild(name);
-  controls.push({apply: s => { const p = (s.reverbPresets || []).find(x => x[0] === s.fx.reverb.preset); name.textContent = s.fx.reverb.enabled && p ? p[1] : ""; }});
-  btn(st, "MUTE", "#f33", s => s.fx.returnMuted, () => S && fxSet("returnMuted", !S.fx.returnMuted));
-  btn(st, "EDIT", "var(--rev)", null, () => openSheet("fx"));
-  fader(st, {min: -90, max: 10, step: 0.5, def: 0, taper: CH_T, c: "var(--rev)", get: s => s.fx.returnDb, set: v => fxSet("returnDb", v),
-    marks: FADER_MARKS, meters: [() => [mv(MB.fx), mv(MB.fx + 1)], () => [mv(MB.fxRet), mv(MB.fxRet + 1)]]});
-}
+  controls.push({apply: s => {
+    if (key === "reverb") { const p = (s.reverbPresets || []).find(x => x[0] === s.reverbPreset); name.textContent = p ? p[1] : "Tùy chỉnh"; }
+    else name.textContent = Math.round(s.echo.timeMs) + " ms";
+  }});
+  btn(st, "MUTE", "#f33", s => s[key].returnMuted, () => S && set("returnMuted", !S[key].returnMuted));
+  btn(st, "EDIT", c, null, () => openSheet(key));
+  fader(st, {min: -90, max: 10, step: 0.5, def: 0, taper: CH_T, c, get: s => s[key].returnDb, set: v => set("returnDb", v),
+    marks: FADER_MARKS, meters: [() => [mv(sendM), mv(sendM + 1)], () => [mv(retM), mv(retM + 1)]]});
+});
 // MON (monitor master → its own output device)
 {
   const st = h("div", "strip ap"); bank.appendChild(st);
@@ -713,9 +715,9 @@ addSheet("ch", el => {
   const sd = sec(el, "SEND", "var(--main)");
   const sends = h("div", "sends"); sd.appendChild(sends);
   { const col = h("div", ""); col.style.justifyContent = "center"; sends.appendChild(col); btn(col, "MAIN", "var(--main)", s => CH(SEL) && CH(SEL).main, selToggle("main")).style.padding = "14px 12px"; }
-  [["MON", "monDb", "monPre", "var(--gate)"], ["SUB", "subDb", "subPre", "var(--sub)"], ["FX", "fxDb", "fxPre", "var(--rev)"]].forEach(([l, k, pre, c]) => {
+  [["MON", "monDb", "monPre", "var(--gate)"], ["SUB", "subDb", "subPre", "var(--sub)"], ["REV", "revDb", "revPre", "var(--rev)"], ["ECHO", "echoDb", "echoPre", "var(--dly)"]].forEach(([l, k, pre, c]) => {
     const col = h("div", ""); sends.appendChild(col);
-    knob(col, {label: l, min: -90, max: 10, step: 0.5, def: l === "FX" ? -10 : 0, taper: CH_T, c, fmt: fDb, w: 46, get: selGet(k), set: selSet(k)});
+    knob(col, {label: l, min: -90, max: 10, step: 0.5, def: l === "REV" || l === "ECHO" ? -10 : 0, taper: CH_T, c, fmt: fDb, w: 40, get: selGet(k), set: selSet(k)});
     btn(col, "PRE", c, s => CH(SEL) && CH(SEL)[pre], selToggle(pre));
   });
   sd.appendChild(h("div", "small", "PRE = trước fader (MON mặc định PRE). SOLO nghe trên MON (PFL)."));
@@ -790,29 +792,56 @@ addSheet("ch", el => {
   controls.push({apply: s => { const c = CH(SEL); lr.style.display = c && c.fbOn ? "" : "none"; learn.textContent = c && c.learning ? "DỪNG HỌC" : "RING OUT (học hú)"; }});
 });
 
-// FX bus sheet
-addSheet("fx", el => {
-  sheetHead(el, "FX BUS · DELAY → REVERB", "var(--rev)");
-  el.appendChild(h("div", "sub2", "Mỗi kênh gửi vào FX bằng núm FX SEND. Tắt cả delay và reverb thì return im lặng."));
-  const dl = sec(el, "DELAY", "var(--dly)", s => s.fx.delay.enabled, () => S && fxSet("delay.enabled", !S.fx.delay.enabled));
-  const d = pk(dl);
-  knob(d, {label: "TIME", min: 20, max: 1000, step: 5, def: 180, taper: logT(20, 1000), c: "var(--dly)", fmt: fMs, w: 52, get: s => s.fx.delay.timeMs, set: v => fxSet("delay.timeMs", v)});
-  knob(d, {label: "FEEDBACK", min: 0, max: 90, step: 1, def: 20, c: "var(--dly)", fmt: fPct, w: 52, get: s => s.fx.delay.feedbackPercent, set: v => fxSet("delay.feedbackPercent", v)});
-  knob(d, {label: "LOW-PASS", min: 1000, max: 15000, step: 100, def: 6000, taper: logT(1000, 15000), c: "var(--dly)", fmt: fHz, w: 52, get: s => s.fx.delay.lowPassCutoff, set: v => fxSet("delay.lowPassCutoff", v)});
-  const g = h("div", "grid"); dl.appendChild(g);
-  [[80, "Slap 80"], [180, "180"], [250, "250"], [375, "375"], [500, "500"]].forEach(([ms, l]) => btn(g, l, "var(--dly)", s => Math.round(s.fx.delay.timeMs) === ms, () => fxSet("delay.timeMs", ms)));
-  const rv = sec(el, "REVERB", "var(--rev)", s => s.fx.reverb.enabled, () => S && fxSet("reverb.enabled", !S.fx.reverb.enabled));
+/// Return level + mute section of the reverb / echo sheets.
+function returnSec(el, key, set, meter) {
+  const rt = sec(el, "RETURN → MAIN", "var(--main)");
+  roLine(rt.firstChild, s => "OUT " + (mv(meter) <= -89 ? "−∞" : mv(meter).toFixed(1)));
+  const rk = pk(rt);
+  knob(rk, {label: "LEVEL", min: -90, max: 10, step: 0.5, def: 0, taper: CH_T, c: "var(--main)", fmt: fDb, w: 60, get: s => s[key].returnDb, set: v => set("returnDb", v)});
+  btn(rt, "MUTE RETURN", "#f33", s => s[key].returnMuted, () => S && set("returnMuted", !S[key].returnMuted));
+}
+
+// Reverb sheet
+addSheet("reverb", el => {
+  sheetHead(el, "REVERB", "var(--rev)");
+  el.appendChild(h("div", "sub2", "Mỗi kênh gửi vào reverb bằng núm REV. Tắt reverb thì return im lặng."));
+  const rv = sec(el, "REVERB", "var(--rev)", s => s.reverb.enabled, () => S && revSet("enabled", !S.reverb.enabled));
   const rg = h("div", "grid"); rg.style.gridTemplateColumns = "repeat(auto-fill,minmax(96px,1fr))"; rv.appendChild(rg);
   const rb = {};
   controls.push({apply: s => {
-    if (!Object.keys(rb).length) (s.reverbPresets || []).forEach(([id, label]) => rb[id] = btn(rg, label, "var(--rev)", null, () => fxSet("reverb.preset", id)));
-    Object.entries(rb).forEach(([id, b]) => b.classList.toggle("lit", s.fx.reverb.preset === id));
+    if (!Object.keys(rb).length) (s.reverbPresets || []).forEach(([id, label]) => rb[id] = btn(rg, label, "var(--rev)", null, () => revSet("preset", id)));
+    Object.entries(rb).forEach(([id, b]) => b.classList.toggle("lit", s.reverbPreset === id));
   }});
-  const rt = sec(el, "RETURN", "var(--main)");
-  roLine(rt.firstChild, s => "OUT " + (mv(MB.fxRet) <= -89 ? "−∞" : mv(MB.fxRet).toFixed(1)));
-  const rk = pk(rt);
-  knob(rk, {label: "LEVEL", min: -90, max: 10, step: 0.5, def: 0, taper: CH_T, c: "var(--main)", fmt: fDb, w: 60, get: s => s.fx.returnDb, set: v => fxSet("returnDb", v)});
-  btn(rt, "MUTE RETURN", "#f33", s => s.fx.returnMuted, () => S && fxSet("returnMuted", !S.fx.returnMuted));
+  const fPc = v => Math.round(v * 100) + "%", c = "var(--rev)";
+  const k1 = pk(rv);
+  knob(k1, {label: "PRE-DELAY", min: 0, max: 200, step: 1, def: 2, c, fmt: fMs, w: 52, get: s => s.reverb.preDelayMs, set: v => revSet("preDelayMs", v)});
+  knob(k1, {label: "DECAY", min: 0.2, max: 10, step: 0.05, def: 0.45, taper: logT(0.2, 10), c, fmt: v => v.toFixed(2) + "s", w: 52, get: s => s.reverb.decaySeconds, set: v => revSet("decaySeconds", v)});
+  knob(k1, {label: "SIZE", min: 0, max: 1, step: 0.01, def: 0.15, c, fmt: fPc, w: 52, get: s => s.reverb.size, set: v => revSet("size", v)});
+  const k2 = pk(rv);
+  knob(k2, {label: "DAMPING", min: 0, max: 1, step: 0.01, def: 0.5, c, fmt: fPc, w: 52, get: s => s.reverb.damping, set: v => revSet("damping", v)});
+  knob(k2, {label: "LOW CUT", min: 20, max: 1000, step: 1, def: 80, taper: logT(20, 1000), c, fmt: fHz, w: 52, get: s => s.reverb.lowCutHz, set: v => revSet("lowCutHz", v)});
+  knob(k2, {label: "HIGH CUT", min: 1000, max: 20000, step: 50, def: 9000, taper: logT(1000, 20000), c, fmt: fHz, w: 52, get: s => s.reverb.highCutHz, set: v => revSet("highCutHz", v)});
+  const k3 = pk(rv);
+  knob(k3, {label: "WIDTH", min: 0, max: 1, step: 0.01, def: 0.8, c, fmt: fPc, w: 52, get: s => s.reverb.width, set: v => revSet("width", v)});
+  knob(k3, {label: "EARLY", min: 0, max: 1, step: 0.01, def: 0.6, c, fmt: fPc, w: 52, get: s => s.reverb.earlyLevel, set: v => revSet("earlyLevel", v)});
+  knob(k3, {label: "MOD", min: 0, max: 1, step: 0.01, def: 0.15, c, fmt: fPc, w: 52, get: s => s.reverb.modDepth, set: v => revSet("modDepth", v)});
+  returnSec(el, "reverb", revSet, MB.revRet);
+});
+
+// Echo sheet
+addSheet("echo", el => {
+  sheetHead(el, "ECHO", "var(--dly)");
+  el.appendChild(h("div", "sub2", "Mỗi kênh gửi vào echo bằng núm ECHO. Tắt echo thì return im lặng."));
+  const dl = sec(el, "ECHO", "var(--dly)", s => s.echo.enabled, () => S && echoSet("enabled", !S.echo.enabled));
+  const d = pk(dl);
+  knob(d, {label: "TIME", min: 20, max: 1000, step: 5, def: 180, taper: logT(20, 1000), c: "var(--dly)", fmt: fMs, w: 52, get: s => s.echo.timeMs, set: v => echoSet("timeMs", v)});
+  knob(d, {label: "FEEDBACK", min: 0, max: 90, step: 1, def: 20, c: "var(--dly)", fmt: fPct, w: 52, get: s => s.echo.feedbackPercent, set: v => echoSet("feedbackPercent", v)});
+  knob(d, {label: "LOW-PASS", min: 1000, max: 15000, step: 100, def: 6000, taper: logT(1000, 15000), c: "var(--dly)", fmt: fHz, w: 52, get: s => s.echo.lowPassCutoff, set: v => echoSet("lowPassCutoff", v)});
+  const g = h("div", "grid"); dl.appendChild(g);
+  [[80, "Slap 80"], [180, "180"], [250, "250"], [375, "375"], [500, "500"]].forEach(([ms, l]) => btn(g, l, "var(--dly)", s => Math.round(s.echo.timeMs) === ms, () => echoSet("timeMs", ms)));
+  const tr = sec(el, "ECHO VÀO REVERB", "var(--rev)", s => s.echo.toReverb, () => S && echoSet("toReverb", !S.echo.toReverb));
+  knob(pk(tr), {label: "LEVEL", min: -90, max: 10, step: 0.5, def: 0, taper: CH_T, c: "var(--rev)", fmt: fDb, w: 52, get: s => s.echo.toReverbDb, set: v => echoSet("toReverbDb", v)});
+  returnSec(el, "echo", echoSet, MB.echoRet);
 });
 
 // SUB sheet
@@ -958,7 +987,7 @@ function applyState(s) {
   if (s.rev < REV) return;                           // older than what we already show
   REV = s.rev;
   if (runPending && s.run !== runPending.from) runPending = null;
-  if (!s.channels || !s.fx || !s.monitor) return;    // an older MuzicBox without the mixer
+  if (!s.channels || !s.reverb || !s.echo || !s.monitor) return;    // an older MuzicBox without the mixer
   S = s;
   controls.forEach(c => c.apply(s));
   const running = s.run === "running", busy = s.run === "starting";

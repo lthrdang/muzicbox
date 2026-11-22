@@ -181,15 +181,16 @@ enum SelfTest {
         return "mic running: \(mic) self in: \(bit(ProcessTap.ownProcessIsRunningInput()))"
     }
 
-    /// Active strips' in/out peaks and every bus (MAIN/MON/SUB/FX send, FX return, monitor out).
+    /// Active strips' in/out peaks and every bus (MAIN/MON/SUB, reverb and echo sends and returns, monitor out).
     static func meterLine(_ engine: AudioEngineManager) -> String {
         let l = engine.live
         let strips = l.channels.indices.filter { engine.channelActive[$0] }.map { i in
             String(format: "CH%d in %5.1f out %5.1f", i + 1, l.channels[i].input.peakDb, l.channels[i].output.peakDb)
         }
         let b = l.buses
-        let buses = String(format: "MAIN %5.1f MON %5.1f SUB %5.1f FX %5.1f FXret %5.1f MONout %5.1f",
-                           b.main.peakDb, b.mon.peakDb, b.sub.peakDb, b.fx.peakDb, b.fxReturn.peakDb, b.monitor.peakDb)
+        let buses = String(format: "MAIN %5.1f MON %5.1f SUB %5.1f REV %5.1f REVret %5.1f ECHO %5.1f ECHOret %5.1f MONout %5.1f",
+                           b.main.peakDb, b.mon.peakDb, b.sub.peakDb, b.reverb.peakDb, b.reverbReturn.peakDb,
+                           b.echo.peakDb, b.echoReturn.peakDb, b.monitor.peakDb)
         return (strips.isEmpty ? "no active channel" : strips.joined(separator: " | ")) + " || " + buses
             + (engine.monitorStatus.map { " (monitor: \($0))" } ?? "")
     }

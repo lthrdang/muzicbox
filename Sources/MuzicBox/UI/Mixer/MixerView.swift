@@ -4,7 +4,7 @@ import SwiftUI
 
 /// Pages of the console's screen. Channel pages edit the selected channel (`AppModel.selectedChannel`).
 enum MixerPage: String, CaseIterable, Identifiable {
-    case setup, input, preamp, feedback, tune, eq, comp, fx, monitor, sub, mainEQ, main, presets, record, debug
+    case setup, input, preamp, feedback, tune, eq, comp, reverb, echo, monitor, sub, mainEQ, main, presets, record, debug
     var id: String { rawValue }
 
     /// Edits one channel strip (the selected one).
@@ -19,7 +19,8 @@ enum MixerPage: String, CaseIterable, Identifiable {
         case .tune: return "TUNE"
         case .eq: return "EQ"
         case .comp: return "COMP"
-        case .fx: return "FX"
+        case .reverb: return "REVERB"
+        case .echo: return "ECHO"
         case .monitor: return "MON"
         case .sub: return "SUB"
         case .mainEQ: return "MAIN EQ"
@@ -39,7 +40,8 @@ enum MixerPage: String, CaseIterable, Identifiable {
         case .tune: return Console.tune
         case .eq: return Console.eq
         case .comp: return Console.comp
-        case .fx: return Console.fx
+        case .reverb: return Console.reverb
+        case .echo: return Console.delay
         case .monitor: return Console.mon
         case .sub: return Console.sub
         case .mainEQ: return Console.eq
@@ -54,7 +56,7 @@ enum MixerPage: String, CaseIterable, Identifiable {
     var context: MixerContext {
         switch self {
         case .input, .preamp, .feedback, .tune, .eq, .comp: return .channel
-        case .fx: return .fx
+        case .reverb, .echo: return .fx
         case .monitor: return .monitor
         case .sub: return .sub
         case .mainEQ, .main: return .main

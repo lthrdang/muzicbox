@@ -16,37 +16,30 @@ public struct DynamicsReadout: Equatable, Sendable {
 }
 
 /// The Apple AUs that remain in the engine graph now that every channel strip runs in the C mixer:
-/// the FX bus (delay → reverb, both 100 % wet) and the main-bus limiter. Parameters are set from the
-/// main thread through each AU's own parameter API (thread-safe).
+/// the echo bus delay (100 % wet) and the main-bus limiter. Parameters are set from the main thread
+/// through each AU's own parameter API (thread-safe).
 @MainActor
 final class BusEffects {
     let delay = AVAudioUnitDelay()
-    let reverb = AVAudioUnitReverb()
     let limiter = AVAudioUnitEffect(audioComponentDescription: BusEffects.appleEffect(kAudioUnitSubType_PeakLimiter))
-    private var appliedFX: FXBusSettings?
+    private var appliedEcho: EchoSettings?
     private var appliedLimiter: ChainSettings.Limiter?
 
     init() {
         AudioUnitSetParameter(limiter.audioUnit, kLimiterParam_PreGain, kAudioUnitScope_Global, 0, 0, 0)
-        // On a send bus the effects return only their wet signal (the dry voice is already on MAIN).
+        // On a send bus the effect returns only its wet signal (the dry voice is already on MAIN).
         delay.wetDryMix = 100
-        reverb.wetDryMix = 100
         limiter.bypass = false
     }
 
-    /// Cheap enough on every slider tick; the reverb preset (which rebuilds the reverb's internals) is
-    /// only reloaded when it changes.
-    func apply(_ fx: FXBusSettings, limiter l: ChainSettings.Limiter) {
-        if appliedFX != fx {
-            let previous = appliedFX
-            appliedFX = fx
-            delay.bypass = !fx.delay.enabled
-            delay.delayTime = TimeInterval(fx.delay.timeMs / 1000)
-            delay.feedback = fx.delay.feedbackPercent
-            delay.lowPassCutoff = fx.delay.lowPassCutoff
-            if previous?.reverb.preset != fx.reverb.preset { reverb.loadFactoryPreset(Self.avPreset(fx.reverb.preset)) }
-            reverb.wetDryMix = 100
-            reverb.bypass = !fx.reverb.enabled
+    /// Cheap enough on every slider tick. The delay is never bypassed (a bypassed delay would pass the
+    /// dry send into the return while it fades): echo off mutes its return and its reverb send instead.
+    func apply(echo: EchoSettings, limiter l: ChainSettings.Limiter) {
+        if appliedEcho != echo {
+            appliedEcho = echo
+            delay.delayTime = TimeInterval(echo.timeMs / 1000)
+            delay.feedback = echo.feedbackPercent
+            delay.lowPassCutoff = echo.lowPassCutoff
         }
         if appliedLimiter != l {
             appliedLimiter = l
@@ -56,11 +49,11 @@ final class BusEffects {
         }
     }
 
-    /// Main-path latency (seconds): the limiter's look-ahead. The FX bus latency only delays the wet tail.
+    /// Main-path latency (seconds): the limiter's look-ahead. Reverb / echo latency only delays the wet tail.
     var mainLatency: TimeInterval { limiter.auAudioUnit.shouldBypassEffect ? 0 : limiter.auAudioUnit.latency }
 
     var latencyBreakdown: String {
-        [("Delay (FX)", delay), ("Reverb (FX)", reverb), ("Limiter", limiter)].map { name, node in
+        [("Delay (echo)", delay), ("Limiter", limiter)].map { name, node in
             String(format: "%@ %.2f ms%@", name, node.auAudioUnit.latency * 1000, node.auAudioUnit.shouldBypassEffect ? " (bypass)" : "")
         }.joined(separator: ", ")
     }
@@ -94,24 +87,6 @@ final class BusEffects {
             band.bandwidth = PEQ.octaves(fromQ: b.q)
             // A flat peak/shelf is a no-op; bypass it so it costs nothing.
             band.bypass = b.usesGain && b.gainDb == 0
-        }
-    }
-
-    static func avPreset(_ p: ReverbPreset) -> AVAudioUnitReverbPreset {
-        switch p {
-        case .smallRoom: return .smallRoom
-        case .mediumRoom: return .mediumRoom
-        case .largeRoom: return .largeRoom
-        case .largeRoom2: return .largeRoom2
-        case .mediumHall: return .mediumHall
-        case .mediumHall2: return .mediumHall2
-        case .mediumHall3: return .mediumHall3
-        case .largeHall: return .largeHall
-        case .largeHall2: return .largeHall2
-        case .plate: return .plate
-        case .mediumChamber: return .mediumChamber
-        case .largeChamber: return .largeChamber
-        case .cathedral: return .cathedral
         }
     }
 }
@@ -169,7 +144,8 @@ enum StripPush {
             mb_strip_set_main(s, x.main)
             mb_strip_set_mon(s, x.monDb, x.monPre)
             mb_strip_set_sub(s, x.subDb, x.subPre)
-            mb_strip_set_fx(s, x.fxDb, x.fxPre)
+            mb_strip_set_reverb(s, x.revDb, x.revPre)
+            mb_strip_set_echo(s, x.echoDb, x.echoPre)
         }
     }
 

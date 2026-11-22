@@ -35,8 +35,10 @@ static void free_capture(MBIO *io) {
     io->appView = NULL;
     free(io->mainView);
     io->mainView = NULL;
-    free(io->fxView);
-    io->fxView = NULL;
+    free(io->reverbView);
+    io->reverbView = NULL;
+    free(io->echoView);
+    io->echoView = NULL;
     io->mixer = NULL;
     io->monitor = NULL;
     io->monOffset = io->monChannels = 0;
@@ -122,7 +124,7 @@ OSStatus mb_io_render(void *refCon, AudioUnitRenderActionFlags *flags, const Aud
     AudioBufferList *engineOut = mb_inbuffer_prepare(&io->engineOut, frames);
     AudioBufferList *silence = (mixer || io->micFromDevice) ? NULL : mb_inbuffer_prepare(&io->micSilence, frames);
     bool ready = blockPtr && (io->inputChannels == 0 || capture) && engineOut;
-    if (mixer) ready = ready && io->mainView && io->fxView && frames <= mixer->maxFrames;
+    if (mixer) ready = ready && io->mainView && io->reverbView && io->echoView && frames <= mixer->maxFrames;
     else ready = ready && io->micView && (io->micFromDevice ? capture != NULL : silence != NULL);
     if (!ready) {
         if (rec) mb_rec_commit(rec, false);   // no tap ran: the take gets `frames` of silence
@@ -139,18 +141,21 @@ OSStatus mb_io_render(void *refCon, AudioUnitRenderActionFlags *flags, const Aud
         }
     }
     if (mixer) {
-        // 2. The 8 strips and the bus sums, before the engine: the engine (MAIN via the input node, FX
-        //    via the FX source stage) and the post-engine outputs (SUB, MON) all read this cycle's buses.
+        // 2. The 8 strips and the bus sums, before the engine: the engine (MAIN via the input node,
+        //    REVERB / ECHO via their source stages) and the post-engine outputs (SUB, MON) all read this
+        //    cycle's buses.
         mb_mixer_process(mixer, capture, frames);
-        for (uint32_t c = 0; c < 2; c++) {
-            AudioBuffer *m = &io->mainView->mBuffers[c], *f = &io->fxView->mBuffers[c];
-            m->mNumberChannels = f->mNumberChannels = 1;
-            m->mDataByteSize = f->mDataByteSize = frames * sizeof(float);
-            m->mData = (void *)mb_mixer_bus(mixer, MBBusMain, (int32_t)c);
-            f->mData = (void *)mb_mixer_bus(mixer, MBBusFX, (int32_t)c);
+        AudioBufferList *views[3] = {io->mainView, io->reverbView, io->echoView};
+        const int32_t buses[3] = {MBBusMain, MBBusReverb, MBBusEcho};
+        for (int v = 0; v < 3; v++) {
+            for (uint32_t c = 0; c < 2; c++) {
+                AudioBuffer *b = &views[v]->mBuffers[c];
+                b->mNumberChannels = 1;
+                b->mDataByteSize = frames * sizeof(float);
+                b->mData = (void *)mb_mixer_bus(mixer, buses[v], (int32_t)c);
+            }
+            views[v]->mNumberBuffers = 2;
         }
-        io->mainView->mNumberBuffers = 2;
-        io->fxView->mNumberBuffers = 2;
     } else if (io->micFromDevice) {
         for (uint32_t c = 0; c < io->micChannels; c++) {
             io->micView->mBuffers[c] = capture->mBuffers[io->micOffset + c];
@@ -227,7 +232,8 @@ AURenderCallback mb_io_render_callback(void) { return mb_io_render; }
 
 const AudioBufferList *mb_io_app_view(const MBIO *io) { return io->appView; }
 const AudioBufferList *mb_io_mic_view(const MBIO *io) { return io->micView; }
-const AudioBufferList *mb_io_fx_view(const MBIO *io) { return io->fxView; }
+const AudioBufferList *mb_io_reverb_view(const MBIO *io) { return io->reverbView; }
+const AudioBufferList *mb_io_echo_view(const MBIO *io) { return io->echoView; }
 const AudioBufferList *mb_io_main_view(const MBIO *io) { return io->mainView; }
 
 static AudioBufferList *alloc_view(void) {
@@ -236,24 +242,29 @@ static AudioBufferList *alloc_view(void) {
     return v;
 }
 
-bool mb_io_set_mixer(MBIO *io, MBMixer *mixer) {
+static void free_views(MBIO *io) {
     free(io->mainView);
-    free(io->fxView);
-    io->mainView = io->fxView = NULL;
+    free(io->reverbView);
+    free(io->echoView);
+    io->mainView = io->reverbView = io->echoView = NULL;
+}
+
+bool mb_io_set_mixer(MBIO *io, MBMixer *mixer) {
+    free_views(io);
     io->mixer = NULL;
     if (!mixer) return true;
     io->mainView = alloc_view();
-    io->fxView = alloc_view();
-    if (!io->mainView || !io->fxView) {
-        free(io->mainView);
-        free(io->fxView);
-        io->mainView = io->fxView = NULL;
+    io->reverbView = alloc_view();
+    io->echoView = alloc_view();
+    if (!io->mainView || !io->reverbView || !io->echoView) {
+        free_views(io);
         return false;
     }
-    // Valid pointers from the start (the FX source may be pulled before the first cycle fills them).
+    // Valid pointers from the start (a source stage may be pulled before the first cycle fills them).
     for (uint32_t c = 0; c < 2; c++) {
         io->mainView->mBuffers[c] = (AudioBuffer){1, 0, (void *)mb_mixer_bus(mixer, MBBusMain, (int32_t)c)};
-        io->fxView->mBuffers[c] = (AudioBuffer){1, 0, (void *)mb_mixer_bus(mixer, MBBusFX, (int32_t)c)};
+        io->reverbView->mBuffers[c] = (AudioBuffer){1, 0, (void *)mb_mixer_bus(mixer, MBBusReverb, (int32_t)c)};
+        io->echoView->mBuffers[c] = (AudioBuffer){1, 0, (void *)mb_mixer_bus(mixer, MBBusEcho, (int32_t)c)};
     }
     io->mixer = mixer;
     return true;

@@ -204,7 +204,7 @@ enum TopBarMetrics {
 /// row is at least `consoleMin` tall and the screen at least `screenMin`; with the screen collapsed the
 /// row takes everything. Density breakpoints (strip row height): ≥ 420 full, ≥ 376 medium, else compact.
 ///
-/// Width: masters (FX, MON, SUB, MAIN) are pinned right at a fixed width; the 8 channel strips share
+/// Width: masters (REV, ECHO, MON, SUB, MAIN) are pinned right at a fixed width; the 8 channel strips share
 /// the rest, 108…160 pt each (below 108 they scroll). Past 160 pt the whole console scales together
 /// (masters too, up to ×1.6) so wide and fullscreen windows have no empty gap.
 ///
@@ -225,6 +225,8 @@ struct MixerLayout: Equatable {
     static let collapsedMin: CGFloat = 52
     static let collapsedMax: CGFloat = 96
     static let masterBase: CGFloat = 104
+    /// The REV and ECHO return strips (fader, MUTE, short readouts).
+    static let returnBase: CGFloat = 76
     static let mainBase: CGFloat = 132
     static let maxScale: CGFloat = 1.6
 
@@ -237,6 +239,7 @@ struct MixerLayout: Equatable {
     /// Width of a collapsed slot (a channel without a source).
     let collapsedWidth: CGFloat
     let masterWidth: CGFloat
+    let returnWidth: CGFloat
     let mainWidth: CGFloat
     /// Visible width of the (horizontally scrolling) channel strips.
     let channelsViewport: CGFloat
@@ -248,7 +251,8 @@ struct MixerLayout: Equatable {
         rowHeight >= 420 ? .full : rowHeight >= 376 ? .medium : .compact
     }
 
-    /// Knob diameter of the channel strips' 3-column knob grid (GAIN · PAN · Ø/MAIN, MON · SUB · FX).
+    /// Knob diameter of the channel strips' 3-column knob grid (GAIN · PAN · Ø/MAIN; the send row has
+    /// four smaller columns MON · SUB · REV · ECHO).
     var channelKnob: CGFloat { Self.channelKnob(width: channelWidth, rowHeight: rowHeight, density: density) }
 
     /// Inner padding of a channel strip and gap between the knob grid's columns.
@@ -289,7 +293,8 @@ struct MixerLayout: Equatable {
 
     var showsHandle: Bool { mode == .advanced }
     var showsMonitor: Bool { mode == .advanced }
-    static func smallMasters(_ mode: UIMode) -> Int { mode == .advanced ? 3 : 2 }
+    /// REV and ECHO returns, SUB, and MON in advanced mode.
+    static func smallMasters(_ mode: UIMode) -> Int { mode == .advanced ? 4 : 3 }
 
     init(size: CGSize, consoleFraction: Double, screenCollapsed: Bool, bank: ChannelBank) {
         self.init(size: size, consoleFraction: consoleFraction, screenCollapsed: screenCollapsed,
@@ -320,11 +325,13 @@ struct MixerLayout: Equatable {
         let fixed = Self.separatorWidth + 2 * Self.spacing
         let small = CGFloat(Self.smallMasters(mode))
         func masters(_ k: CGFloat) -> CGFloat {
-            small * (Self.masterBase * k).rounded(.down) + (Self.mainBase * k).rounded(.down) + small * Self.spacing
+            2 * (Self.returnBase * k).rounded(.down) + (small - 2) * (Self.masterBase * k).rounded(.down)
+                + (Self.mainBase * k).rounded(.down) + small * Self.spacing
         }
         let natural = full * Self.channelMax + collapsed * Self.collapsedMax + (n - 1) * Self.spacing + fixed + masters(1)
         let k = size.width > natural ? min(size.width / natural, Self.maxScale) : 1
         masterWidth = (Self.masterBase * k).rounded(.down)
+        returnWidth = (Self.returnBase * k).rounded(.down)
         mainWidth = (Self.mainBase * k).rounded(.down)
         channelsViewport = max(0, size.width - fixed - masters(k))
         let room = channelsViewport - (n - 1) * Self.spacing

@@ -156,7 +156,8 @@ private func maxDiff(_ a: [Float], _ b: [Float]) -> Float { zip(a, b).map { abs(
         let l = stereo.bus(MBBusMain, 0), r = stereo.bus(MBBusMain, 1)
         #expect(maxDiff(l, Array(UnsafeBufferPointer(start: cap.data[2], count: 128))) <= 1e-6)
         #expect(maxDiff(r, Array(UnsafeBufferPointer(start: cap.data[3], count: 128))) <= 1e-6)
-        #expect(maxAbs(stereo.bus(MBBusMon, 0)) == 0 && maxAbs(stereo.bus(MBBusSub)) == 0 && maxAbs(stereo.bus(MBBusFX, 1)) == 0)
+        #expect(maxAbs(stereo.bus(MBBusMon, 0)) == 0 && maxAbs(stereo.bus(MBBusSub)) == 0
+                && maxAbs(stereo.bus(MBBusReverb, 1)) == 0 && maxAbs(stereo.bus(MBBusEcho, 1)) == 0)
 
         let mono = TestMixer { t in _ = mb_mixer_set_source(t.m, 3, 2, 1) }
         mono.process(cap)
@@ -206,18 +207,20 @@ private func maxDiff(_ a: [Float], _ b: [Float]) -> Float { zip(a, b).map { abs(
             let s = t.strip(0)
             mb_strip_set_mon(s, 0, true)
             mb_strip_set_sub(s, 0, false)
-            mb_strip_set_fx(s, 0, false)
+            mb_strip_set_reverb(s, 0, false)
+            mb_strip_set_echo(s, 0, false)
         }
         let cap = TestCapture(channels: 1, frames: 512)
         cap.fill(0) { sinf(Float($0) * 0.1) * 0.5 }
         t.settle(cap, blocks: 2)
         #expect(maxAbs(t.bus(MBBusSub)) > 0.4, "sub (pre-pan mono) at 0 dB")
-        #expect(maxAbs(t.bus(MBBusFX, 0)) > 0.3)
+        #expect(maxAbs(t.bus(MBBusReverb, 0)) > 0.3 && maxAbs(t.bus(MBBusEcho, 0)) > 0.3)
 
         mb_strip_set_fader(t.strip(0), -120, false)
         t.settle(cap)
         #expect(maxAbs(t.bus(MBBusMain, 0)) < 1e-5)
-        #expect(maxAbs(t.bus(MBBusFX, 0)) < 1e-5 && maxAbs(t.bus(MBBusFX, 1)) < 1e-5)
+        #expect(maxAbs(t.bus(MBBusReverb, 0)) < 1e-5 && maxAbs(t.bus(MBBusReverb, 1)) < 1e-5)
+        #expect(maxAbs(t.bus(MBBusEcho, 0)) < 1e-5 && maxAbs(t.bus(MBBusEcho, 1)) < 1e-5)
         #expect(maxAbs(t.bus(MBBusSub)) < 1e-5)
         #expect(maxAbs(t.bus(MBBusMon, 0)) > 0.3 && maxAbs(t.bus(MBBusMon, 1)) > 0.3, "pre-fader MON keeps playing")
 
@@ -225,7 +228,7 @@ private func maxDiff(_ a: [Float], _ b: [Float]) -> Float { zip(a, b).map { abs(
         mb_strip_set_fader(t.strip(0), 0, true)
         mb_strip_set_sub(t.strip(0), 0, true)   // SUB now pre-fader too
         t.settle(cap, blocks: 600)   // also lets the output meter's peak hold decay
-        #expect(maxAbs(t.bus(MBBusMain, 0)) < 1e-5 && maxAbs(t.bus(MBBusFX, 0)) < 1e-5)
+        #expect(maxAbs(t.bus(MBBusMain, 0)) < 1e-5 && maxAbs(t.bus(MBBusReverb, 0)) < 1e-5 && maxAbs(t.bus(MBBusEcho, 0)) < 1e-5)
         #expect(maxAbs(t.bus(MBBusMon, 0)) > 0.3 && maxAbs(t.bus(MBBusSub)) > 0.4)
         #expect(mb_strip_out_peak(t.strip(0)) < 0.01, "output meter is post-fader")
 
@@ -234,6 +237,31 @@ private func maxDiff(_ a: [Float], _ b: [Float]) -> Float { zip(a, b).map { abs(
         mb_strip_set_mon(t.strip(0), 0, false)
         t.settle(cap)
         #expect(abs(maxAbs(t.bus(MBBusMon, 0)) - 0.25 * Float(0.5.squareRoot())) < 2e-3)
+    }
+
+    @Test func reverbAndEchoSendsArePerChannelAndIndependent() {
+        let t = TestMixer { t in
+            _ = mb_mixer_set_source(t.m, 0, 0, 1)
+            _ = mb_mixer_set_source(t.m, 1, 1, 1)
+            mb_strip_set_balance(t.strip(0), -1)
+            mb_strip_set_balance(t.strip(1), -1)
+            mb_strip_set_reverb(t.strip(0), 0, false)    // A → reverb only
+            mb_strip_set_echo(t.strip(1), -6.0206, true)   // B → echo only, pre-fader at −6 dB
+        }
+        let cap = TestCapture(channels: 2, frames: 512)
+        cap.fill(0) { _ in 0.4 }
+        cap.fill(1) { _ in 0.2 }
+        t.settle(cap, blocks: 4)
+        #expect(abs(t.bus(MBBusReverb, 0)[127] - 0.4) < 1e-4 && abs(t.bus(MBBusEcho, 0)[127] - 0.1) < 1e-4)
+        // B's fader down: its pre-fader echo send stays; A's post-fader reverb send is not touched.
+        mb_strip_set_fader(t.strip(1), -120, false)
+        t.settle(cap)
+        #expect(abs(t.bus(MBBusEcho, 0)[127] - 0.1) < 1e-4 && abs(t.bus(MBBusReverb, 0)[127] - 0.4) < 1e-4)
+        // A's reverb send off: the echo bus does not move.
+        mb_strip_set_reverb(t.strip(0), -120, false)
+        t.settle(cap)
+        #expect(maxAbs(t.bus(MBBusReverb, 0)) < 1e-5 && abs(t.bus(MBBusEcho, 0)[127] - 0.1) < 1e-4)
+        #expect(mb_mixer_bus_peak(t.m, Int32(MBBusEcho.rawValue)) > 0)
     }
 
     @Test func soloPFLReplacesMonitorAndUnsoloRestores() {
@@ -270,13 +298,14 @@ private func maxDiff(_ a: [Float], _ b: [Float]) -> Float { zip(a, b).map { abs(
         let t = TestMixer { t in
             _ = mb_mixer_set_source(t.m, 0, 0, 1)
             mb_strip_set_mon(t.strip(0), 0, false)
-            mb_strip_set_fx(t.strip(0), 0, false)
+            mb_strip_set_reverb(t.strip(0), 0, false)
+            mb_strip_set_echo(t.strip(0), 0, false)
             mb_strip_set_sub(t.strip(0), 0, false)
         }
         let cap = TestCapture(channels: 1, frames: 128)
         var last: [Int: Float] = [:]
         var worst: [Int: Float] = [:]
-        let buses: [(MBBus, Int32)] = [(MBBusMain, 0), (MBBusMain, 1), (MBBusMon, 0), (MBBusSub, 0), (MBBusFX, 1)]
+        let buses: [(MBBus, Int32)] = [(MBBusMain, 0), (MBBusMain, 1), (MBBusMon, 0), (MBBusSub, 0), (MBBusReverb, 1), (MBBusEcho, 0)]
         var n = 0
         func run(_ blocks: Int) {
             for _ in 0..<blocks {
@@ -305,7 +334,9 @@ private func maxDiff(_ a: [Float], _ b: [Float]) -> Float { zip(a, b).map { abs(
         mb_strip_set_mon(s, -120, true); run(20)
         mb_strip_set_mon(s, 0, true); run(20)
         mb_strip_set_sub(s, 0, true); run(20)
-        mb_strip_set_fx(s, -6, true); run(20)
+        mb_strip_set_reverb(s, -6, true); run(20)
+        mb_strip_set_echo(s, -120, false); run(20)
+        mb_strip_set_echo(s, 0, true); run(20)
         mb_strip_set_solo(s, true); run(20)
         mb_strip_set_solo(s, false); run(20)
         // A hard step of this signal would be ≥ 0.35; smoothed (τ = 10 ms) it is ≤ ~0.006 per sample.
@@ -330,7 +361,7 @@ private func maxDiff(_ a: [Float], _ b: [Float]) -> Float { zip(a, b).map { abs(
 
         for i in 0..<8 { _ = mb_mixer_set_source(t.m, Int32(i), 0, 0) }
         t.process(cap)
-        for (b, c) in [(MBBusMain, 0), (MBBusMain, 1), (MBBusMon, 0), (MBBusSub, 0), (MBBusFX, 0)] as [(MBBus, Int32)] {
+        for (b, c) in [(MBBusMain, 0), (MBBusMain, 1), (MBBusMon, 0), (MBBusSub, 0), (MBBusReverb, 0), (MBBusEcho, 0)] as [(MBBus, Int32)] {
             #expect(maxAbs(t.bus(b, c)) == 0)
         }
         for i in 0..<8 {
@@ -479,7 +510,8 @@ private func maxDiff(_ a: [Float], _ b: [Float]) -> Float { zip(a, b).map { abs(
                 mb_strip_set_comp(s, true, -20, 3, 6, 8, 150, 3)
                 mb_strip_set_mon(s, -6, true)
                 mb_strip_set_sub(s, -6, false)
-                mb_strip_set_fx(s, -12, false)
+                mb_strip_set_reverb(s, -12, false)
+                mb_strip_set_echo(s, -18, false)
                 mb_strip_set_balance(s, Float(i - 4) / 4)
             }
         }
@@ -491,13 +523,28 @@ private func maxDiff(_ a: [Float], _ b: [Float]) -> Float { zip(a, b).map { abs(
                 return 0.3 * sinf(Float(i) * 0.05 * Float(c + 1)) + 0.05 * (Float(seed >> 8) / Float(1 << 24) - 0.5)
             }
         }
-        for _ in 0..<200 { t.process(cap) }   // warm up
+        // The reverb runs on the REVERB bus every block, as in the engine (heaviest preset).
+        guard let rev = mb_reverb_create() else { Issue.record("reverb allocation failed"); return }
+        defer { mb_reverb_destroy(rev) }
+        var p = mb_reverb_default_params()
+        _ = mb_reverb_preset(Int32(MBReverbPresetCathedral.rawValue), &p)
+        mb_reverb_set_params(rev, &p)
+        mb_reverb_reset(rev, Self.sr)
+        let outL = UnsafeMutablePointer<Float>.allocate(capacity: Int(frames)), outR = UnsafeMutablePointer<Float>.allocate(capacity: Int(frames))
+        defer { outL.deallocate(); outR.deallocate() }
+        func block() {
+            t.process(cap)
+            mb_reverb_process(rev, mb_mixer_bus(t.m, Int32(MBBusReverb.rawValue), 0), mb_mixer_bus(t.m, Int32(MBBusReverb.rawValue), 1),
+                              outL, outR, frames)
+        }
+        for _ in 0..<200 { block() }   // warm up
+        #expect((0..<Int(frames)).contains { outR[$0] != 0 }, "the reverb gets the REVERB bus")
         let iters = 5000, start = mb_now()
-        for _ in 0..<iters { t.process(cap) }
+        for _ in 0..<iters { block() }
         let perBlock = Double(mb_now() - start) * mb_ticks_to_seconds() / Double(iters)
         let budget = Double(frames) / Self.sr
         let pct = 100 * perBlock / budget
-        print(String(format: "Mixer CPU: %.2f µs per 128-frame block = %.2f %% of %.0f µs", perBlock * 1e6, pct, budget * 1e6))
+        print(String(format: "Mixer + reverb CPU: %.2f µs per 128-frame block = %.2f %% of %.0f µs", perBlock * 1e6, pct, budget * 1e6))
         #if DEBUG
         let limit = 40.0
         #else

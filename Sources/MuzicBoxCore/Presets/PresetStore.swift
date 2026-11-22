@@ -153,7 +153,7 @@ public final class PresetStore {
 
     static var simple: Preset { Preset(name: simplePresetName, mixer: simpleScene) }
 
-    /// Every processor and effect off, flat EQ on, no aux sends, FX return muted.
+    /// Every processor and effect off, flat EQ on, no aux sends, reverb and echo returns muted.
     public static var simpleScene: MixerSettings {
         var m = MixerSettings()
         m.channels = m.channels.map { old in
@@ -161,9 +161,10 @@ public final class PresetStore {
             ch.name = old.name
             return ch
         }
-        m.fx.delay.enabled = false
-        m.fx.reverb.enabled = false
-        m.fx.returnMuted = true
+        m.echo.enabled = false
+        m.reverb.enabled = false
+        m.echo.returnMuted = true
+        m.reverb.returnMuted = true
         return m
     }
 

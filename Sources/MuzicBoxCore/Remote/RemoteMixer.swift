@@ -3,17 +3,19 @@ import Foundation
 // The 8-channel mixer part of the remote protocol (see RemoteProtocol.swift for the transport):
 //
 //   state  `channels` — 8 × RemoteState.Channel (index, name, source, processing, sends, fader…)
-//          `fx`       — FXBusSettings (delay, reverb, return)
+//          `reverb`   — ReverbSettings (parameters, return), `reverbPreset` the matching preset ("" = edited)
+//          `echo`     — EchoSettings (delay, echo → reverb send, return)
 //          `monitor`  — RemoteState.Monitor (level, mute, active, status, device)
 //          `sources`  — [key, label, "1" if playing] every source a channel can take
 //          `key`      — RemoteState.Key: detected key of the music (auto key), see `KeySnapshot`
 //   cmd    {"channels": {"3": {"faderDb": -6, "eq": {"low": {"gainDb": 3}}, "source": "in:2"}}}
 //          {"cmd": "channel", "ch": 3, "param": "faderDb", "value": -6}       (one parameter)
-//          {"fx": {…partial FXBusSettings…}}, {"monitorDb": −90…10}, {"monitorMuted": bool},
+//          {"reverb": {…partial ReverbSettings, "preset": "plate"…}}, {"echo": {…partial EchoSettings…}},
+//          {"monitorDb": −90…10}, {"monitorMuted": bool},
 //          {"monitorDevice": "<uid>" | ""}, {"action": "learn" | "stopLearn" | "resetNotches", "ch": 0…7}
 //   meters frame = the 22 legacy values, then per channel [inPk, inRms, outPk, outRms, compGR, flags]
-//          (flags: 1 input clip, 2 output clip, 4 gate open), then the buses MAIN, MON, SUB, FX,
-//          FX return, monitor out as [pk, rms] each (`RemoteMeters`).
+//          (flags: 1 input clip, 2 output clip, 4 gate open), then the buses MAIN, MON, SUB, REVERB,
+//          REVERB return, ECHO, ECHO return, monitor out as [pk, rms] each (`RemoteMeters`).
 
 // MARK: - State
 
@@ -51,8 +53,10 @@ extension RemoteState {
         public var monPre: Bool
         public var subDb: Float
         public var subPre: Bool
-        public var fxDb: Float
-        public var fxPre: Bool
+        public var revDb: Float
+        public var revPre: Bool
+        public var echoDb: Float
+        public var echoPre: Bool
         public var faderDb: Float
         public var muted: Bool
         public var solo: Bool
@@ -87,8 +91,10 @@ extension RemoteState {
             monPre = c.sends.monPre
             subDb = c.sends.subDb
             subPre = c.sends.subPre
-            fxDb = c.sends.fxDb
-            fxPre = c.sends.fxPre
+            revDb = c.sends.revDb
+            revPre = c.sends.revPre
+            echoDb = c.sends.echoDb
+            echoPre = c.sends.echoPre
             faderDb = r.faderDb
             muted = r.muted
             solo = r.solo
@@ -196,11 +202,12 @@ public struct RemoteChannelPatch: Equatable {
         "balance": -1...1,
         "monDb": -90...10,
         "subDb": -90...10,
-        "fxDb": -90...10,
+        "revDb": -90...10,
+        "echoDb": -90...10,
         "faderDb": -90...10,
     ]
     public static let boolParams: Set<String> = ["invert", "hpfOn", "gateOn", "eqOn", "compOn", "fbOn", "tuneOn",
-                                                 "tuneAuto", "main", "monPre", "subPre", "fxPre", "muted", "solo"]
+                                                 "tuneAuto", "main", "monPre", "subPre", "revPre", "echoPre", "muted", "solo"]
 
     public init() {}
 
@@ -273,7 +280,8 @@ public struct RemoteChannelPatch: Equatable {
             case "balance": c.balance = v
             case "monDb": c.sends.monDb = v
             case "subDb": c.sends.subDb = v
-            case "fxDb": c.sends.fxDb = v
+            case "revDb": c.sends.revDb = v
+            case "echoDb": c.sends.echoDb = v
             case "faderDb": routing[i].faderDb = v
             default: break
             }
@@ -289,7 +297,8 @@ public struct RemoteChannelPatch: Equatable {
             case "main": c.sends.main = v
             case "monPre": c.sends.monPre = v
             case "subPre": c.sends.subPre = v
-            case "fxPre": c.sends.fxPre = v
+            case "revPre": c.sends.revPre = v
+            case "echoPre": c.sends.echoPre = v
             case "muted": routing[i].muted = v
             case "solo": routing[i].solo = v
             default: break
@@ -323,32 +332,49 @@ extension ChainSettings {
     }
 }
 
-// MARK: - FX bus
+// MARK: - Reverb and echo buses
 
-extension FXBusSettings {
-    /// Partial update from a remote (unknown keys / wrong types ignored, unknown reverb preset rejected), then clamped.
-    public func applying(patch: [String: Any]) throws -> FXBusSettings {
-        let base = try JSONSerialization.jsonObject(with: JSONEncoder().encode(self))
-        let merged = ChainSettings.merge(base, patch)
-        return try JSONDecoder().decode(FXBusSettings.self, from: JSONSerialization.data(withJSONObject: merged)).clamped()
+extension ReverbSettings {
+    /// Partial update from a remote: `preset` (a `ReverbPreset` raw value, unknown rejected) loads that
+    /// preset first, the other keys then win; unknown keys and values of the wrong kind are ignored, a
+    /// value that still does not decode is rejected; clamped.
+    public func applying(patch: [String: Any]) throws -> ReverbSettings {
+        var start = self
+        var patch = patch
+        if let v = patch.removeValue(forKey: "preset") {
+            guard let key = v as? String, let p = ReverbPreset(rawValue: key) else {
+                throw RemoteCommand.Invalid(description: "unknown reverb preset")
+            }
+            start.load(p)
+        }
+        return try RemoteBus.apply(patch, to: start).clamped()
     }
+}
 
-    public func clamped() -> FXBusSettings {
-        func c(_ v: inout Float, _ r: ClosedRange<Float>) { v = v.isFinite ? min(r.upperBound, max(r.lowerBound, v)) : r.lowerBound }
-        var s = self
-        c(&s.delay.timeMs, 20...1000)
-        c(&s.delay.feedbackPercent, 0...90)
-        c(&s.delay.lowPassCutoff, 1000...15000)
-        c(&s.returnDb, -90...10)
-        return s
+extension EchoSettings {
+    /// Partial update from a remote (as `ReverbSettings.applying`), then clamped.
+    public func applying(patch: [String: Any]) throws -> EchoSettings {
+        try RemoteBus.apply(patch, to: self).clamped()
+    }
+}
+
+enum RemoteBus {
+    static func apply<T: Codable>(_ patch: [String: Any], to value: T) throws -> T {
+        let base = try JSONSerialization.jsonObject(with: JSONEncoder().encode(value))
+        let merged = ChainSettings.merge(base, patch)
+        do {
+            return try JSONDecoder().decode(T.self, from: JSONSerialization.data(withJSONObject: merged))
+        } catch {
+            throw RemoteCommand.Invalid(description: "bad value type")
+        }
     }
 }
 
 // MARK: - Backward compatibility (the single-channel protocol)
 
 /// The old `settings` (a `ChainSettings`) view of the scene, for commands/pages of the single-channel
-/// protocol: CH 1 = the mic chain, CH 2 = the app channel's trim + 3-band EQ, delay/reverb = the FX bus,
-/// the old mix % = CH 1's FX send.
+/// protocol: CH 1 = the mic chain, CH 2 = the app channel's trim + 3-band EQ, delay = the echo bus,
+/// reverb = the reverb bus (its preset, nearest when edited), the old mix % = CH 1's echo / reverb send.
 public enum RemoteLegacy {
     public static func chain(from m: MixerSettings) -> ChainSettings {
         var c = ChainSettings()
@@ -362,11 +388,10 @@ public enum RemoteLegacy {
         c.autotune = ch.autotune
         c.eq = ch.eq
         c.compressor = ch.compressor
-        let w = MixerSettings.legacyMixPercent(fromSendDb: ch.sends.fxDb)
-        let delayOnly = m.fx.delay.enabled && !m.fx.reverb.enabled
-        c.delay = .init(enabled: m.fx.delay.enabled, timeMs: m.fx.delay.timeMs, feedbackPercent: m.fx.delay.feedbackPercent,
-                        lowPassCutoff: m.fx.delay.lowPassCutoff, mixPercent: delayOnly ? w : 0)
-        c.reverb = .init(enabled: m.fx.reverb.enabled, preset: m.fx.reverb.preset, mixPercent: delayOnly ? 0 : w)
+        c.delay = .init(enabled: m.echo.enabled, timeMs: m.echo.timeMs, feedbackPercent: m.echo.feedbackPercent,
+                        lowPassCutoff: m.echo.lowPassCutoff, mixPercent: MixerSettings.legacyMixPercent(fromSendDb: ch.sends.echoDb))
+        c.reverb = .init(enabled: m.reverb.enabled, preset: m.reverb.preset ?? .smallRoom,
+                         mixPercent: MixerSettings.legacyMixPercent(fromSendDb: ch.sends.revDb))
         c.limiter = m.limiter
         c.appChannel = .init(trimDb: m.channels[1].inputGainDb, eq: threeBand(m.channels[1].eq))
         return c
@@ -406,13 +431,20 @@ public enum RemoteLegacy {
         if has("autotune"), new.autotune.enabled != old.autotune.enabled, !m.setAutotune(new.autotune.enabled, channel: 0) {
             refused.append(RemoteChannelPatch.limitMessage(feature: "Autotune", max: MixerSettings.maxTuneChannels, using: m.tuneChannels))
         }
+        let delayPatch = patch["delay"] as? [String: Any], reverbPatch = patch["reverb"] as? [String: Any]
         if has("delay") {
-            m.fx.delay = .init(enabled: new.delay.enabled, timeMs: new.delay.timeMs, feedbackPercent: new.delay.feedbackPercent,
-                               lowPassCutoff: new.delay.lowPassCutoff)
+            m.echo.enabled = new.delay.enabled
+            m.echo.timeMs = new.delay.timeMs
+            m.echo.feedbackPercent = new.delay.feedbackPercent
+            m.echo.lowPassCutoff = new.delay.lowPassCutoff
+            m.echo = m.echo.clamped()
         }
-        if has("reverb") { m.fx.reverb = .init(enabled: new.reverb.enabled, preset: new.reverb.preset) }
-        let mixKeys = ((patch["delay"] as? [String: Any])?["mixPercent"] != nil) || ((patch["reverb"] as? [String: Any])?["mixPercent"] != nil)
-        if mixKeys { m.channels[0].sends.fxDb = MixerSettings.fxSendDb(delay: new.delay, reverb: new.reverb) }
+        if has("reverb") {
+            m.reverb.enabled = new.reverb.enabled
+            if reverbPatch?["preset"] != nil { m.reverb.load(new.reverb.preset) }
+        }
+        if delayPatch?["mixPercent"] != nil { m.channels[0].sends.echoDb = MixerSettings.sendDb(mixPercent: new.delay.mixPercent) }
+        if reverbPatch?["mixPercent"] != nil { m.channels[0].sends.revDb = MixerSettings.sendDb(mixPercent: new.reverb.mixPercent) }
         if has("limiter") { m.limiter = new.limiter }
         if let app = patch["appChannel"] as? [String: Any] {
             if app["trimDb"] != nil { m.channels[1].inputGainDb = new.appChannel.trimDb }
@@ -447,18 +479,18 @@ public enum RemoteMeters {
     public static func channelBase(_ i: Int) -> Int { legacyCount + i * perChannel }
     public static let busBase = legacyCount + MixerSettings.channelCount * perChannel
 
-    /// Per channel [inPk, inRms, outPk, outRms, compGR, flags], then MAIN, MON, SUB, FX, FX return,
-    /// monitor out as [pk, rms].
+    /// Per channel [inPk, inRms, outPk, outRms, compGR, flags], then MAIN, MON, SUB, REVERB, REVERB
+    /// return, ECHO, ECHO return, monitor out as [pk, rms].
     public static func mixerValues(_ live: LiveMeters) -> [Float] {
         var out: [Float] = []
-        out.reserveCapacity(MixerSettings.channelCount * perChannel + 12)
+        out.reserveCapacity(MixerSettings.channelCount * perChannel + 16)
         for i in 0..<MixerSettings.channelCount {
             let s = i < live.channels.count ? live.channels[i] : StripMeters()
             let flags: Float = (s.input.clipped ? 1 : 0) + (s.output.clipped ? 2 : 0) + (s.gateOpen ? 4 : 0)
             out += [s.input.peakDb, s.input.rmsDb, s.output.peakDb, s.output.rmsDb, s.compressorReductionDb, flags]
         }
         let b = live.buses
-        for r in [b.main, b.mon, b.sub, b.fx, b.fxReturn, b.monitor] { out += [r.peakDb, r.rmsDb] }
+        for r in [b.main, b.mon, b.sub, b.reverb, b.reverbReturn, b.echo, b.echoReturn, b.monitor] { out += [r.peakDb, r.rmsDb] }
         return out
     }
 

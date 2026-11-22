@@ -80,3 +80,30 @@ typedef enum {
 bool mb_reverb_preset(int32_t preset, MBReverbParams *out);
 /// The Swift `ReverbPreset` raw value of `preset` ("smallRoom", …), NULL when out of range.
 const char *mb_reverb_preset_key(int32_t preset);
+
+// MARK: - Reverb stage: the kernel as an engine effect (the mixer's REVERB bus → reverb return)
+//
+// Off fades the output out over 10 ms, then the kernel stops running (no CPU). On again starts from a
+// cleared network, fading in over 10 ms.
+
+typedef struct {
+    MBReverb *reverb;       // NULL when creation failed: the stage outputs silence
+    int32_t enabled;
+    double sampleRate;
+    float wet, wetStep;
+    int32_t ran;            // the kernel ran in the last block
+    float *scratch;         // right output of a mono-output host (maxFrames)
+    MBInBuffer in;
+} MBReverbStage;
+
+/// Creates the kernel. Not real-time.
+void mb_reverb_stage_init(MBReverbStage *s);
+void mb_reverb_stage_destroy(MBReverbStage *s);
+/// Only while process cannot run: resets the kernel for `sampleRate`.
+bool mb_reverb_stage_allocate(MBReverbStage *s, uint32_t inChannels, uint32_t outChannels, uint32_t maxFrames, double sampleRate);
+void mb_reverb_stage_deallocate(MBReverbStage *s);
+AudioBufferList *mb_reverb_stage_prepare(MBReverbStage *s, uint32_t frames);
+void mb_reverb_stage_process(MBReverbStage *s, const AudioBufferList *in, AudioBufferList *out, uint32_t frames);
+void mb_reverb_stage_set_enabled(MBReverbStage *s, bool enabled);
+void mb_reverb_stage_set_params(MBReverbStage *s, const MBReverbParams *p);
+bool mb_reverb_stage_ran(const MBReverbStage *s);
