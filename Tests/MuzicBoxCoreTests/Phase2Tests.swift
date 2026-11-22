@@ -87,7 +87,7 @@ import Testing
             let back = try JSONDecoder().decode(Preset.self, from: data)
             #expect(back == p)
         }
-        #expect(PresetStore.builtInNames == ["Nói", "Karaoke", "Ballad nhiều reverb"])
+        #expect(PresetStore.builtInNames == ["Phổ thông", "Nói", "Karaoke", "Ballad nhiều reverb"])
     }
 
     @Test func lenientDecodeKeepsDefaultsForMissingKeys() throws {

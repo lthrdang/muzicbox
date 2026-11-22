@@ -35,5 +35,6 @@
 ## Audio rules
 
 - Nothing on the render thread allocates, locks, or uses heavy Swift runtime.
-- The app starts muted with a low master; every channel and output starts muted.
+- In Advanced mode the app starts muted with a low master; every channel and output starts muted.
+  Simple mode starts the engine at unity with only the app channel unmuted.
 - No third-party libraries without asking.

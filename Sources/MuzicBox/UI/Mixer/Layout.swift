@@ -30,7 +30,7 @@ extension EnvironmentValues {
 }
 
 /// Top bar content by width: lower-priority readouts drop out first. START / STOP, MIC, MUTE ALL and
-/// PANIC are in every tier. (SR / BUF is not in the bar at all: there is no room for it next to the
+/// the mode switch are in every tier, PANIC in every Advanced tier. (SR / BUF is not in the bar at all: there is no room for it next to the
 /// safety keys even at `wide`; it is on the SETUP page.)
 enum TopBarTier: Int, Comparable {
     /// The keys, the state light, the scene picker and the health readouts only: no wordmark, no
@@ -52,6 +52,8 @@ enum TopBarTier: Int, Comparable {
 /// `dropOrder`) until the measured content fits.
 struct TopBarContent: Equatable {
     var tier: TopBarTier
+    /// Simple mode: no PANIC, scene, save, remote or setup keys.
+    var mode: UIMode = .advanced
     var remoteShown: Bool
     var wordmark: Bool
     var sceneCaption: Bool
@@ -61,19 +63,23 @@ struct TopBarContent: Equatable {
     var keyCaps: Bool
     var separators: Bool
     var route: Bool
+    var modeLabel: Bool = false
 
     static let dropOrder: [WritableKeyPath<TopBarContent, Bool>] =
-        [\.route, \.separators, \.keyCaps, \.modifiedTag, \.sceneCaption, \.remoteLabel, \.saveLabel, \.wordmark]
+        [\.route, \.separators, \.keyCaps, \.modifiedTag, \.sceneCaption, \.remoteLabel, \.saveLabel, \.modeLabel, \.wordmark]
 
-    static func full(_ tier: TopBarTier, remoteShown: Bool) -> TopBarContent {
+    static func full(_ tier: TopBarTier, remoteShown: Bool, mode: UIMode = .advanced) -> TopBarContent {
         let regular = tier != .narrow, wide = tier == .wide
-        return TopBarContent(tier: tier, remoteShown: remoteShown, wordmark: regular, sceneCaption: regular, saveLabel: regular,
-                             remoteLabel: regular, modifiedTag: wide, keyCaps: wide, separators: wide, route: wide)
+        let advanced = mode == .advanced
+        return TopBarContent(tier: tier, mode: mode, remoteShown: remoteShown && advanced, wordmark: regular,
+                             sceneCaption: regular && advanced, saveLabel: regular && advanced, remoteLabel: regular && advanced,
+                             modifiedTag: wide && advanced, keyCaps: wide, separators: wide, route: wide, modeLabel: regular)
     }
 
-    init(tier: TopBarTier, remoteShown: Bool, wordmark: Bool, sceneCaption: Bool, saveLabel: Bool, remoteLabel: Bool,
-         modifiedTag: Bool, keyCaps: Bool, separators: Bool, route: Bool) {
+    init(tier: TopBarTier, mode: UIMode = .advanced, remoteShown: Bool, wordmark: Bool, sceneCaption: Bool, saveLabel: Bool,
+         remoteLabel: Bool, modifiedTag: Bool, keyCaps: Bool, separators: Bool, route: Bool, modeLabel: Bool = false) {
         self.tier = tier
+        self.mode = mode
         self.remoteShown = remoteShown
         self.wordmark = wordmark
         self.sceneCaption = sceneCaption
@@ -83,10 +89,11 @@ struct TopBarContent: Equatable {
         self.keyCaps = keyCaps
         self.separators = separators
         self.route = route
+        self.modeLabel = modeLabel
     }
 
-    init(width: CGFloat, remoteShown: Bool) {
-        self = Self.full(TopBarTier(width: width), remoteShown: remoteShown)
+    init(width: CGFloat, remoteShown: Bool, mode: UIMode = .advanced) {
+        self = Self.full(TopBarTier(width: width), remoteShown: remoteShown, mode: mode)
         for item in Self.dropOrder where TopBarMetrics.requiredWidth(self) > width {
             self[keyPath: item] = false
         }
@@ -100,7 +107,8 @@ enum TopBarMetrics {
     static let windowMinWidth: CGFloat = 900
     static let trafficLights: CGFloat = 70
     static let iconKey: CGFloat = 30
-    static let sceneMin: CGFloat = 84
+    static let sceneMin: CGFloat = 44
+    static let modeToggle = CGSize(width: 22, height: 12)
 
     static func startKeyWidth(_ tier: TopBarTier) -> CGFloat { tier == .narrow ? 56 : 80 }
     static func micWidth(_ tier: TopBarTier) -> CGFloat { tier == .narrow ? 68 : 84 }
@@ -111,6 +119,10 @@ enum TopBarMetrics {
         case .narrow: return 46
         case .regular, .wide: return keyCap ? 92 : 62
         }
+    }
+
+    static func modeSwitchWidth(label: Bool) -> CGFloat {
+        label ? texts.modeLabel + 6 + modeToggle.width + 16 : iconKey
     }
 
     static func label(_ text: String, size: CGFloat, weight: NSFont.Weight = .bold, tracking: CGFloat = 0) -> CGFloat {
@@ -147,6 +159,7 @@ enum TopBarMetrics {
         let route = M.label("IN → OUT", size: 10, weight: .semibold, tracking: 0.9)
         let remoteShort = M.mono("8", size: 10)
         let remoteLong = M.mono("8 máy", size: 10)
+        let modeLabel = M.label("NÂNG CAO", size: 12, tracking: 0.8)
     }
 
     private static let texts = Texts()
@@ -154,6 +167,7 @@ enum TopBarMetrics {
     static func requiredWidth(_ c: TopBarContent) -> CGFloat {
         let t = texts
         let narrow = c.tier == .narrow
+        let advanced = c.mode == .advanced
         let separator: CGFloat = 5
         let keyPadding: CGFloat = narrow ? 14 : 20
         var items: [CGFloat] = []
@@ -163,18 +177,21 @@ enum TopBarMetrics {
         if c.separators { items.append(separator) }
         items.append(7 + (narrow ? 5 : 7) + (narrow ? t.stateNarrow : t.state) + keyPadding)
         items.append((narrow ? t.muteNarrow : t.mute) + (c.keyCaps ? 7 + t.spaceCap : 0) + keyPadding)
-        items.append((narrow ? t.panicNarrow : t.panic) + (c.keyCaps ? 7 + t.escCap : 0) + keyPadding)
+        if advanced { items.append((narrow ? t.panicNarrow : t.panic) + (c.keyCaps ? 7 + t.escCap : 0) + keyPadding) }
         items.append(recordKeyWidth(c.tier, keyCap: c.keyCaps))
         items.append(0)
-        if c.sceneCaption { items.append(t.scene) }
-        items.append(sceneMin)
-        items.append(c.modifiedTag ? t.modified + 8 : 7)
-        items.append(c.saveLabel ? max(18, t.save + 6) + 10 : iconKey)
+        if advanced {
+            if c.sceneCaption { items.append(t.scene) }
+            items.append(sceneMin)
+            items.append(c.modifiedTag ? t.modified + 8 : 7)
+            items.append(c.saveLabel ? max(18, t.save + 6) + 10 : iconKey)
+        }
         if c.separators { items.append(separator) }
         items.append(t.latency + cpuWidth(c.tier) + t.drops + (narrow ? 12 : 20))
         if c.route { items.append(t.route) }
         if c.remoteShown { items.append(16 + 5 + (c.remoteLabel ? t.remoteLong : t.remoteShort) + 12) }
-        items.append(iconKey)
+        items.append(modeSwitchWidth(label: c.modeLabel))
+        if advanced { items.append(iconKey) }
         items.append(iconKey)
         let padding = trafficLights + (narrow ? 4 : 8) + (narrow ? 8 : 12)
         return items.reduce(0, +) + spacing(c.tier) * CGFloat(items.count - 1) + padding
@@ -211,6 +228,8 @@ struct MixerLayout: Equatable {
     static let mainBase: CGFloat = 132
     static let maxScale: CGFloat = 1.6
 
+    /// Simple: no screen, no split handle and no MON master.
+    let mode: UIMode
     let screenCollapsed: Bool
     let screenHeight: CGFloat
     let consoleHeight: CGFloat
@@ -268,11 +287,22 @@ struct MixerLayout: Equatable {
         return consoleMin...max(consoleMin, usable - screenMin)
     }
 
-    init(size: CGSize, consoleFraction: Double, screenCollapsed: Bool, collapsedChannels: Int = 0) {
+    var showsHandle: Bool { mode == .advanced }
+    var showsMonitor: Bool { mode == .advanced }
+    static func smallMasters(_ mode: UIMode) -> Int { mode == .advanced ? 3 : 2 }
+
+    init(size: CGSize, consoleFraction: Double, screenCollapsed: Bool, bank: ChannelBank) {
+        self.init(size: size, consoleFraction: consoleFraction, screenCollapsed: screenCollapsed,
+                  collapsedChannels: bank.collapsedCount, hiddenChannels: bank.hiddenCount, mode: bank.mode)
+    }
+
+    init(size: CGSize, consoleFraction: Double, screenCollapsed: Bool, collapsedChannels: Int = 0, hiddenChannels: Int = 0,
+         mode: UIMode = .advanced) {
         // Height
-        let usable = max(0, size.height - Self.handleHeight)
-        self.screenCollapsed = screenCollapsed
-        if screenCollapsed {
+        self.mode = mode
+        let usable = max(0, size.height - (mode == .advanced ? Self.handleHeight : 0))
+        self.screenCollapsed = screenCollapsed || mode == .simple
+        if self.screenCollapsed {
             consoleHeight = max(Self.consoleMin, usable)
             screenHeight = 0
         } else {
@@ -283,12 +313,14 @@ struct MixerLayout: Equatable {
         }
 
         // Width
-        let n = CGFloat(MixerSettings.channelCount)
-        let collapsed = CGFloat(min(MixerSettings.channelCount, max(0, collapsedChannels)))
+        let slots = max(1, MixerSettings.channelCount - max(0, hiddenChannels))
+        let n = CGFloat(slots)
+        let collapsed = CGFloat(min(slots, max(0, collapsedChannels)))
         let full = n - collapsed
         let fixed = Self.separatorWidth + 2 * Self.spacing
+        let small = CGFloat(Self.smallMasters(mode))
         func masters(_ k: CGFloat) -> CGFloat {
-            3 * (Self.masterBase * k).rounded(.down) + (Self.mainBase * k).rounded(.down) + 3 * Self.spacing
+            small * (Self.masterBase * k).rounded(.down) + (Self.mainBase * k).rounded(.down) + small * Self.spacing
         }
         let natural = full * Self.channelMax + collapsed * Self.collapsedMax + (n - 1) * Self.spacing + fixed + masters(1)
         let k = size.width > natural ? min(size.width / natural, Self.maxScale) : 1
@@ -306,9 +338,35 @@ struct MixerLayout: Equatable {
     }
 
     /// Width of the whole channel bank (wider than `channelsViewport` = it scrolls).
-    func bankWidth(collapsedChannels: Int) -> CGFloat {
-        let n = MixerSettings.channelCount
+    func bankWidth(collapsedChannels: Int, hiddenChannels: Int = 0) -> CGFloat {
+        let n = max(1, MixerSettings.channelCount - max(0, hiddenChannels))
         let c = min(n, max(0, collapsedChannels))
         return CGFloat(n - c) * channelWidth + CGFloat(c) * collapsedWidth + CGFloat(n - 1) * Self.spacing
     }
+}
+
+/// Which channels the console row shows. Advanced: all 8, a channel without a source as a collapsed slot.
+/// Simple: only channels with a source, then one "add" slot for the lowest free channel (none when all 8 are used).
+struct ChannelBank: Equatable {
+    let mode: UIMode
+    let visible: [Int]
+    let addChannel: Int?
+
+    init(routing: [ChannelRouting], mode: UIMode) {
+        self.mode = mode
+        let all = Array(0..<MixerSettings.channelCount)
+        let isOff = { (i: Int) in i >= routing.count || routing[i].source.isOff }
+        switch mode {
+        case .advanced:
+            visible = all
+            addChannel = nil
+        case .simple:
+            visible = all.filter { !isOff($0) }
+            addChannel = all.first(where: isOff)
+        }
+        collapsedCount = mode == .advanced ? all.filter(isOff).count : (addChannel == nil ? 0 : 1)
+    }
+
+    let collapsedCount: Int
+    var hiddenCount: Int { mode == .advanced ? 0 : MixerSettings.channelCount - visible.count - collapsedCount }
 }
