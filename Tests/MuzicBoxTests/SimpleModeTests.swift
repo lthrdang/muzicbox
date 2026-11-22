@@ -69,7 +69,7 @@ import MuzicBoxCore
         let s = before.starting(in: .advanced)
         #expect(!s.startsEngine)
         #expect(s.mixer == before.mixer && s.presetName == before.presetName)
-        #expect(s.routing.allSatisfy(\.muted))
+        #expect(s.routing.allSatisfy { $0.muted })
         #expect(s.routing.map(\.source) == before.routing.map(\.source))
         #expect(s.routing.map(\.faderDb) == before.routing.map(\.faderDb))
         #expect(s.masterVolumeDb == before.masterVolumeDb && s.muteAll == before.muteAll)
