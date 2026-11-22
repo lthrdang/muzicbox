@@ -227,17 +227,20 @@ enum Snapshot {
         let samples: [(Float, Float, Float, Bool)] = [(-6, -14, -3, false), (-20, -30, -12, false), (-1, -4, -0.5, true), (-90, -90, -90, false)]
         for (i, s) in samples.enumerated() {
             let v = VMeterLayerView(frame: NSRect(x: 20 + i * 30, y: 20, width: 9, height: 180))
+            var held = MeterReading.silent
+            held.peakDb = s.2; held.rmsDb = s.2
             var r = MeterReading.silent
             r.peakDb = s.0; r.rmsDb = s.1; r.holdDb = s.2; r.clipped = s.3
-            v.read = { r }
             host.addSubview(v)
-            v.layout(); v.refresh()
+            v.layout()
+            v.read = { held }; v.refresh(dt: 0)
+            v.read = { r }; v.refresh(dt: 1)
         }
         let gr = HBarLayerView(frame: NSRect(x: 140, y: 150, width: 70, height: 5))
         gr.fromRight = true; gr.fill = [NSColor.systemBlue.cgColor]; gr.read = { (0.4, nil) }
         let cpu = HBarLayerView(frame: NSRect(x: 140, y: 120, width: 64, height: 6))
         cpu.fill = [NSColor.green, .green, .yellow, .red].map(\.cgColor); cpu.read = { (0.35, 0.6) }
-        for b in [gr, cpu] { host.addSubview(b); b.layout(); b.refresh() }
+        for b in [gr, cpu] { host.addSubview(b); b.layout(); b.refresh(dt: 0) }
         let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 220, pixelsHigh: 220, bitsPerSample: 8, samplesPerPixel: 4,
                                    hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
         let ctx = NSGraphicsContext(bitmapImageRep: rep)!.cgContext

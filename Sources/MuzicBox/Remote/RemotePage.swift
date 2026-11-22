@@ -358,21 +358,29 @@ const MC_OFF = "#111";
 const meterPos = db => clamp((db + 60) / 60, 0, 1);
 const MP_AMB = meterPos(-12), MP_RED = meterPos(-3);
 const meterCol = f => f >= MP_RED ? MC_RED : f >= MP_AMB ? MC_AMB : MC_OK;
+// Ballistics between the ~15 Hz frames, timed so they look the same at any display rate.
+const METER_FALL_DB_S = 20, METER_HOLD_S = 1.5;
+const meterFall = (v, to, dt) => to >= v ? to : Math.max(to, v - METER_FALL_DB_S * dt);
 function meter(parent, getDb) {
   const m = h("div", "meter"); const cv = h("canvas"); m.appendChild(cv); parent.appendChild(m);
-  let hold = -90, holdT = 0;
-  ticks.push(() => {
-    const W = m.clientWidth, H = m.clientHeight; if (!W || !H) return;
-    const dpr = window.devicePixelRatio || 1;
-    if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
-    const g = cv.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
-    const [pk, rms] = getDb();
-    const now = Date.now();
-    if (pk >= hold || now - holdT > 1500) { hold = pk; holdT = now; }
+  let pk = -60, rms = -60, hold = -60, held = 0, lastT = 0;
+  const drawn = [];
+  ticks.push(t => {
+    const W = m.clientWidth, H = m.clientHeight; if (!W || !H) { lastT = 0; return; }
+    const dt = lastT ? Math.max(0, (t - lastT) / 1000) : 1; lastT = t;
+    const [pkRaw, rmsRaw] = getDb(), pkIn = Math.max(-60, pkRaw), rmsIn = Math.max(-60, rmsRaw);
+    pk = meterFall(pk, pkIn, dt); rms = meterFall(rms, rmsIn, dt);
+    if (pkIn >= hold) { hold = pkIn; held = 0; }
+    else { const before = held; held += dt; const f = held - Math.max(before, METER_HOLD_S); if (f > 0) hold = Math.max(pkIn, hold - METER_FALL_DB_S * f); }
     // LED segments: ~4 px lit + 1 px gap along the height.
     const n = Math.max(12, Math.floor(H / 5)), seg = H / n;
     const toSeg = db => Math.round(meterPos(db) * n);
     const lit = toSeg(rms), pkS = toSeg(pk), hs = toSeg(hold);
+    const dpr = window.devicePixelRatio || 1;
+    if (drawn[0] === lit && drawn[1] === pkS && drawn[2] === hs && drawn[3] === W && drawn[4] === H && drawn[5] === dpr) return;
+    drawn[0] = lit; drawn[1] = pkS; drawn[2] = hs; drawn[3] = W; drawn[4] = H; drawn[5] = dpr;
+    if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+    const g = cv.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
     for (let i = 0; i < n; i++) {
       const on = i < lit || (i < pkS);
       g.fillStyle = on ? meterCol(i / n) : MC_OFF;
@@ -971,7 +979,7 @@ function meters(m) {
   $("cpuPk").style.left = "calc(" + clamp(cpk, 0, 100) + "% - 1px)";
 }
 // Meters animate at display rate from the last frame received (~15 Hz).
-(function frame() { ticks.forEach(f => f()); requestAnimationFrame(frame); })();
+(function frame(t) { t = t || performance.now(); ticks.forEach(f => f(t)); requestAnimationFrame(frame); })();
 
 // ---------- connection ----------
 let lastMsg = 0;
