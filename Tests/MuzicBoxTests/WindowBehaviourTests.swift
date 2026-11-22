@@ -16,16 +16,13 @@ import Testing
         #expect(!p.canBecomeMain)
     }
 
-    @Test func firstDescendantFindsANestedViewOfTheType() {
-        let root = NSView()
-        let middle = NSView()
-        let button = NSButton()
-        root.addSubview(NSView())
-        root.addSubview(middle)
-        middle.addSubview(button)
-        #expect(root.firstDescendant(of: NSButton.self) === button)
-        #expect(root.firstDescendant(of: NSTextField.self) == nil)
-        #expect(button.firstDescendant(of: NSButton.self) === button)
+    @Test func menuBarPanelFilterMatchesOnlyTheMenuBarExtraPanel() {
+        #expect(AppModel.isMenuBarPanel(className: "MenuBarExtraWindow"))
+        #expect(AppModel.isMenuBarPanel(className: "SwiftUI.MenuBarExtraWindow"))
+        #expect(!AppModel.isMenuBarPanel(className: "NSStatusBarWindow"))
+        #expect(!AppModel.isMenuBarPanel(className: "MenuBarExtraStatusBarWindow"))
+        #expect(!AppModel.isMenuBarPanel(className: "SwiftUI.AppKitWindow"))
+        #expect(!AppModel.isMenuBarPanel(className: "NSPanel"))
     }
 
     @Test func mixerWindowIDIsReadableOffTheMainActor() async {

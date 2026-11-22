@@ -1,0 +1,27 @@
+# Risk manifest for the root Makefile, read by the adx-guard hook.
+#   read-only -> allowed   local -> allowed   mutating -> the user approves each run
+# A target missing here is denied. Keep this file and the Makefile in step.
+
+[targets.help]
+risk = "read-only"
+description = "List the make targets and their parameters"
+
+[targets.test]
+risk = "local"
+description = "Run scripts/test.sh, optionally with a validated FILTER; writes only .build"
+
+[targets.build]
+risk = "local"
+description = "Run scripts/build-app.sh with CONFIG debug or release; writes only .build and build"
+
+[targets.installer]
+risk = "local"
+description = "Run scripts/make-installer.sh with an optional validated VERSION; writes only build"
+
+[targets.commit]
+risk = "local"
+description = "Commit tracked changes and validated FILES with a Conventional Commits MSG; refuses main"
+
+[targets.push]
+risk = "mutating"
+description = "Push the current branch to origin under its own name, no force; refuses main"
