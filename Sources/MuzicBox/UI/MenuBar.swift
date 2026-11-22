@@ -14,18 +14,15 @@ struct MenuBarIcon: View {
     }
 }
 
-extension NSView {
-    func firstDescendant<T: NSView>(of type: T.Type) -> T? {
-        if let match = self as? T { return match }
-        return subviews.lazy.compactMap { $0.firstDescendant(of: type) }.first
-    }
-}
-
 extension AppModel {
+    nonisolated static func isMenuBarPanel(className: String) -> Bool {
+        className.contains("MenuBarExtra") && !className.contains("StatusBar")
+    }
+
     func openMixerFromMenuBarPanel(_ openWindow: OpenWindowAction) {
-        let statusButton = NSApp.windows.lazy.compactMap { $0.contentView?.firstDescendant(of: NSStatusBarButton.self) }.first
-        statusButton?.performClick(nil)
+        let panels = NSApp.windows.filter { Self.isMenuBarPanel(className: String(describing: type(of: $0))) }
         showMainWindow(openWindow)
+        panels.forEach { $0.close() }
     }
 }
 
