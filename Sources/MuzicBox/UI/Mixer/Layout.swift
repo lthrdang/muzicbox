@@ -291,7 +291,13 @@ struct MixerLayout: Equatable {
     var showsMonitor: Bool { mode == .advanced }
     static func smallMasters(_ mode: UIMode) -> Int { mode == .advanced ? 3 : 2 }
 
-    init(size: CGSize, consoleFraction: Double, screenCollapsed: Bool, collapsedChannels: Int = 0, mode: UIMode = .advanced) {
+    init(size: CGSize, consoleFraction: Double, screenCollapsed: Bool, bank: ChannelBank) {
+        self.init(size: size, consoleFraction: consoleFraction, screenCollapsed: screenCollapsed,
+                  collapsedChannels: bank.collapsedCount, hiddenChannels: bank.hiddenCount, mode: bank.mode)
+    }
+
+    init(size: CGSize, consoleFraction: Double, screenCollapsed: Bool, collapsedChannels: Int = 0, hiddenChannels: Int = 0,
+         mode: UIMode = .advanced) {
         // Height
         self.mode = mode
         let usable = max(0, size.height - (mode == .advanced ? Self.handleHeight : 0))
@@ -307,8 +313,9 @@ struct MixerLayout: Equatable {
         }
 
         // Width
-        let n = CGFloat(MixerSettings.channelCount)
-        let collapsed = CGFloat(min(MixerSettings.channelCount, max(0, collapsedChannels)))
+        let slots = max(1, MixerSettings.channelCount - max(0, hiddenChannels))
+        let n = CGFloat(slots)
+        let collapsed = CGFloat(min(slots, max(0, collapsedChannels)))
         let full = n - collapsed
         let fixed = Self.separatorWidth + 2 * Self.spacing
         let small = CGFloat(Self.smallMasters(mode))
@@ -331,9 +338,35 @@ struct MixerLayout: Equatable {
     }
 
     /// Width of the whole channel bank (wider than `channelsViewport` = it scrolls).
-    func bankWidth(collapsedChannels: Int) -> CGFloat {
-        let n = MixerSettings.channelCount
+    func bankWidth(collapsedChannels: Int, hiddenChannels: Int = 0) -> CGFloat {
+        let n = max(1, MixerSettings.channelCount - max(0, hiddenChannels))
         let c = min(n, max(0, collapsedChannels))
         return CGFloat(n - c) * channelWidth + CGFloat(c) * collapsedWidth + CGFloat(n - 1) * Self.spacing
     }
+}
+
+/// Which channels the console row shows. Advanced: all 8, a channel without a source as a collapsed slot.
+/// Simple: only channels with a source, then one "add" slot for the lowest free channel (none when all 8 are used).
+struct ChannelBank: Equatable {
+    let mode: UIMode
+    let visible: [Int]
+    let addChannel: Int?
+
+    init(routing: [ChannelRouting], mode: UIMode) {
+        self.mode = mode
+        let all = Array(0..<MixerSettings.channelCount)
+        let isOff = { (i: Int) in i >= routing.count || routing[i].source.isOff }
+        switch mode {
+        case .advanced:
+            visible = all
+            addChannel = nil
+        case .simple:
+            visible = all.filter { !isOff($0) }
+            addChannel = all.first(where: isOff)
+        }
+        collapsedCount = mode == .advanced ? all.filter(isOff).count : (addChannel == nil ? 0 : 1)
+    }
+
+    let collapsedCount: Int
+    var hiddenCount: Int { mode == .advanced ? 0 : MixerSettings.channelCount - visible.count - collapsedCount }
 }

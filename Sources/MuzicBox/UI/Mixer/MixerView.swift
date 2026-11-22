@@ -137,8 +137,8 @@ private struct MixerBody: View {
     @Environment(AudioEngineManager.self) private var engine
 
     var body: some View {
-        let layout = MixerLayout(size: size, consoleFraction: model.consoleFraction, screenCollapsed: model.screenCollapsed,
-                                 collapsedChannels: engine.channelRouting.filter { $0.source.isOff }.count, mode: model.uiMode)
+        let bank = ChannelBank(routing: engine.channelRouting, mode: model.uiMode)
+        let layout = MixerLayout(size: size, consoleFraction: model.consoleFraction, screenCollapsed: model.screenCollapsed, bank: bank)
         VStack(spacing: 0) {
             if !layout.screenCollapsed {
                 ScreenView()
@@ -146,7 +146,7 @@ private struct MixerBody: View {
                     .clipped()
             }
             if layout.showsHandle { SplitHandle(layout: layout, area: size.height) }
-            ConsoleRow(layout: layout)
+            ConsoleRow(layout: layout, bank: bank)
                 .frame(height: layout.consoleHeight, alignment: .top)
         }
         .frame(width: size.width, height: size.height, alignment: .top)

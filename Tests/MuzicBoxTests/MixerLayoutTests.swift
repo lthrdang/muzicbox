@@ -120,6 +120,58 @@ import MuzicBoxCore
         #expect(TopBarMetrics.modeSwitchWidth(label: true) > TopBarMetrics.modeSwitchWidth(label: false))
     }
 
+    @Test func simpleBankShowsSourcedChannelsAndOneAddSlot() {
+        var routing = LaunchState.simpleRouting
+        let start = ChannelBank(routing: routing, mode: .simple)
+        #expect(start.visible == [0, 1] && start.addChannel == 2)
+        #expect(start.collapsedCount == 1 && start.hiddenCount == 5)
+
+        routing[2].source = .app(.allApps)
+        let added = ChannelBank(routing: routing, mode: .simple)
+        #expect(added.visible == [0, 1, 2] && added.addChannel == 3 && added.hiddenCount == 4)
+
+        routing[1].source = .off
+        let gap = ChannelBank(routing: routing, mode: .simple)
+        #expect(gap.visible == [0, 2] && gap.addChannel == 1, "the lowest free channel is filled first")
+
+        for i in routing.indices { routing[i].source = .interface(firstChannel: i, stereo: false) }
+        let full = ChannelBank(routing: routing, mode: .simple)
+        #expect(full.visible == Array(0..<8) && full.addChannel == nil && full.collapsedCount == 0 && full.hiddenCount == 0)
+    }
+
+    @Test func advancedBankIsUnchanged() {
+        let routing = LaunchState.simpleRouting
+        let bank = ChannelBank(routing: routing, mode: .advanced)
+        #expect(bank.visible == Array(0..<8) && bank.addChannel == nil)
+        #expect(bank.collapsedCount == 6 && bank.hiddenCount == 0)
+        let size = CGSize(width: 1420, height: 792)
+        #expect(MixerLayout(size: size, consoleFraction: 0.57, screenCollapsed: false, bank: bank)
+                == MixerLayout(size: size, consoleFraction: 0.57, screenCollapsed: false, collapsedChannels: 6))
+    }
+
+    @Test func simpleBankWidthsStayInRangeForTwoToEightChannels() {
+        for width in stride(from: CGFloat(900), through: 3000, by: 37) {
+            var previous: CGFloat = .infinity
+            for visible in 2...MixerSettings.channelCount {
+                var routing = LaunchState.simpleRouting
+                for i in 0..<visible { routing[i].source = .interface(firstChannel: i, stereo: false) }
+                let bank = ChannelBank(routing: routing, mode: .simple)
+                let l = MixerLayout(size: CGSize(width: width, height: 700), consoleFraction: 0.5, screenCollapsed: false, bank: bank)
+                #expect(bank.visible.count == visible && bank.visible.count + bank.collapsedCount + bank.hiddenCount == 8)
+                #expect(l.channelWidth >= MixerLayout.channelMin)
+                #expect(l.channelWidth <= (MixerLayout.channelMax * MixerLayout.maxScale).rounded(.down) + 4)
+                #expect(l.collapsedWidth >= MixerLayout.collapsedMin)
+                #expect(l.channelWidth <= previous, "fewer strips never get narrower ones")
+                previous = l.channelWidth
+                let minimum = CGFloat(visible) * MixerLayout.channelMin + CGFloat(bank.collapsedCount) * MixerLayout.collapsedMin
+                    + CGFloat(visible + bank.collapsedCount - 1) * MixerLayout.spacing
+                if minimum <= l.channelsViewport {
+                    #expect(l.bankWidth(collapsedChannels: bank.collapsedCount, hiddenChannels: bank.hiddenCount) <= l.channelsViewport)
+                }
+            }
+        }
+    }
+
     @Test func topBarTiers() {
         #expect(TopBarTier(width: 900) == .narrow)
         #expect(TopBarTier(width: 1100) == .regular)

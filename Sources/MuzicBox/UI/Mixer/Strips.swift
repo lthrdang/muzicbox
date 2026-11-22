@@ -64,14 +64,18 @@ enum StripStyle {
 /// Channel strips (scrolling when they don't fit) | masters pinned at the right edge.
 struct ConsoleRow: View {
     let layout: MixerLayout
+    let bank: ChannelBank
 
     var body: some View {
         let s = MixerLayout.spacing
         HStack(alignment: .top, spacing: s) {
             HScroll {
                 HStack(spacing: s) {
-                    ForEach(0..<MixerSettings.channelCount, id: \.self) { i in
+                    ForEach(bank.visible, id: \.self) { i in
                         ChannelSlot(index: i, layout: layout)
+                    }
+                    if let add = bank.addChannel {
+                        AddChannelSlot(index: add, width: layout.collapsedWidth)
                     }
                 }
                 .frame(height: layout.rowHeight)
@@ -143,6 +147,32 @@ struct CollapsedSlotView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .help("Chọn nguồn cho CH \(index + 1). Đổi nguồn khi đang chạy sẽ khởi động lại âm thanh (~1 s).")
+        }
+    }
+}
+
+/// Simple mode: picking a source here fills the lowest free channel, which then shows as a strip.
+struct AddChannelSlot: View {
+    let index: Int
+    var width: CGFloat = MixerLayout.collapsedMin
+
+    var body: some View {
+        StripPanel(width: width, spacing: 4, padding: 4) {
+            ConsoleMenu {
+                SourceMenuItems(index: index, includeOff: false)
+            } label: {
+                VStack(spacing: 6) {
+                    Text("+").font(.system(size: 18, weight: .light))
+                    Text("Thêm kênh").font(Console.labelFont(10)).tracking(0.8).textCase(.uppercase)
+                        .multilineTextAlignment(.center).lineLimit(2)
+                }
+                .foregroundStyle(Console.label)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(RoundedRectangle(cornerRadius: 2).strokeBorder(Console.s4, style: StrokeStyle(lineWidth: 1, dash: [3, 3])))
+                .contentShape(Rectangle())
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .help("Thêm kênh — chọn nguồn (mic, app…) cho CH \(index + 1)")
         }
     }
 }
@@ -563,13 +593,14 @@ struct GenreMenu: View {
 /// The items of a channel's source menu (shared by the strip's menu and the collapsed slot).
 struct SourceMenuItems: View {
     let index: Int
+    var includeOff = true
     @Environment(AppModel.self) private var model
     @Environment(AudioEngineManager.self) private var engine
     @Environment(DeviceManager.self) private var devices
 
     var body: some View {
         let n = min(32, devices.selectedInput?.inputChannels ?? 0)
-        item(.off, "Tắt")
+        if includeOff { item(.off, "Tắt") }
         Section(devices.selectedInput.map { "Interface: \($0.name)" + (engine.micEnabled ? "" : " (MIC OFF)") } ?? "Interface: chưa chọn (SETUP)") {
             if n == 0 { Text("Không có kênh vào") }
             ForEach(0..<n, id: \.self) { c in item(.interface(firstChannel: c, stereo: false), "In \(c + 1) (mono)") }
