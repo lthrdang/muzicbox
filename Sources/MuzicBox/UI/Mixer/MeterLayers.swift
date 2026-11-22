@@ -51,7 +51,7 @@ enum MeterBallistics {
     /// Bar fractions: a level bar spans −60…0 dBFS, a gain-reduction bar 0…20 dB.
     static let levelFallPerSecond = releaseDbPerSecond / 60
     static let grFallPerSecond = releaseDbPerSecond / 20
-    static let maxFrameRate: Float = 60
+    static let maxFrameRate: Float = 30
     /// With nothing moving the display link pauses and a slow timer watches for the next change.
     static let idlePollRate = 15.0
     static let idleAfterSeconds = 0.5
@@ -85,7 +85,7 @@ final class MeterTicker: NSObject {
         guard let screen = visible ?? NSScreen.main else { return }
         stop()
         let l = screen.displayLink(target: self, selector: #selector(frame(_:)))
-        l.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: MeterBallistics.maxFrameRate,
+        l.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: MeterBallistics.maxFrameRate,
                                                      preferred: MeterBallistics.maxFrameRate)
         l.add(to: .main, forMode: .common)
         link = l
