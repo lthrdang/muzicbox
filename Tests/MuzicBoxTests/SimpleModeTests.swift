@@ -116,12 +116,17 @@ import MuzicBoxCore
     }
 
     @Test func switchingModesTouchesOnlyTheModeKey() {
-        let d = defaults()
+        let name = "SimpleModeTests.\(UUID().uuidString)"
+        let d = UserDefaults(suiteName: name)!
+        d.removePersistentDomain(forName: name)
         d.set(["pop"], forKey: GenreEQ.defaultsKey)
-        let before = d.dictionaryRepresentation().filter { $0.key != UIMode.defaultsKey }.keys.sorted()
+        func ownKeys() -> [String] {
+            (d.persistentDomain(forName: name) ?? [:]).keys.filter { $0 != UIMode.defaultsKey }.sorted()
+        }
+        let before = ownKeys()
         UIMode.simple.save(d)
         UIMode.advanced.save(d)
-        let after = d.dictionaryRepresentation().filter { $0.key != UIMode.defaultsKey }.keys.sorted()
+        let after = ownKeys()
         #expect(before == after)
         #expect(d.stringArray(forKey: GenreEQ.defaultsKey) == ["pop"])
     }
