@@ -86,16 +86,23 @@ cat /tmp/selftest.txt
   has a button that opens the folder). You can edit the JSON by hand or use the import button to load
   a JSON file from elsewhere.
 - A preset is a mixer **scene**. A scene stores the processing of all 8 channels (gain, Ø, HPF, gate,
-  preamp comp, feedback suppression + fixed notches, TUNE, 4-band EQ, comp, balance/pan, MAIN/MON/SUB/FX
-  send levels and PRE flags), the FX bus (delay, reverb, return level) and the limiter.
+  preamp comp, feedback suppression + fixed notches, TUNE, 4-band EQ, comp, balance/pan,
+  MAIN/MON/SUB/REV/ECHO send levels and PRE flags), the reverb and echo buses (parameters, return
+  level and mute) and the limiter.
 - A scene does **not** store: each channel's source (routing), channel faders and mutes, solo, master
   volume and mute, the MONITOR master, the SUB setup, the MAIN EQ, MIC ON/OFF, input/output devices.
   Loading a preset therefore never makes the speakers louder and never changes a running source.
   These settings are remembered separately between launches.
 - **Old single-channel presets are converted on load**, nothing to do: the old mic chain → CH 1; the
-  old delay/reverb → the FX bus, and the old mix % → CH 1's FX send level (same dry/wet balance); the
-  old `appChannel` (trim + 3-band EQ) → CH 2 (4-band EQ); the old Apple compressor → the C compressor.
-  On first launch of the new version, the previously chosen app source becomes CH 2's source.
+  old delay → the echo bus, the old reverb preset → the reverb's parameters, and each old mix % → CH 1's
+  send to that effect (same dry/wet balance); the old `appChannel` (trim + 3-band EQ) → CH 2 (4-band EQ);
+  the old Apple compressor → the C compressor. On first launch of the new version, the previously
+  chosen app source becomes CH 2's source.
+- **Scenes from before the reverb / echo split are converted on load too.** The single FX bus ran
+  delay → reverb in series. Reverb only → each channel's FX send becomes its REV send; delay only → its
+  ECHO send; both on → its ECHO send, with "Echo vào reverb" on at 0 dB and the echo return at −∞ (the
+  same reverb-of-the-echo sound); both off → both sends. The old return level and mute go to both
+  returns (the echo return stays at −∞ in the series case).
 - Feedback suppression and TUNE can each be enabled on **at most 2 channels**; a preset with more has
   the extra channels turned off on load.
 - Preset files are read leniently: missing keys take their defaults, unknown keys are ignored. Old
@@ -216,8 +223,12 @@ the editor ("màn hình") and the console. The console is always visible.
   Stereo sources use balance: 0 dB at centre, the opposite side is attenuated when offset.
 - **Feedback suppression and TUNE:** each can be enabled on **at most 2 channels**; a third is refused
   with an explanation. Every feedback-suppressed channel has its own detector.
-- **FX bus:** one bus shared by all 8 channels: **delay → reverb** (in series) and a return level.
-  Channels feed it through their FX send. With both delay and reverb off, the return is silent.
+- **REVERB and ECHO:** two buses shared by all 8 channels, each fed by its own per-channel send
+  (REV, ECHO, pre or post fader) and with its own return level and mute into MAIN. The reverb is
+  MuzicBox's own FDN reverb (pre-delay, decay, size, damping, low/high cut, width, early reflections,
+  modulation; 13 presets named like the old ones). The echo is a delay (time, feedback, low-pass) that
+  can also feed the reverb ("Echo vào reverb", off by default). A switched-off effect's return is
+  silent; neither adds latency to MAIN.
 - **MONITOR:** a separate output device (headphones / monitor speakers) with its own master, mute,
   safety limiter and meter. Chosen on the MON strip or the MON page; without one the MON bus is unused.
 - **SUB:** taken from the **MAIN crossover** (see SUB below) or used as an **aux** bus fed by each
@@ -310,7 +321,7 @@ together with the mic, without a virtual audio driver. Any channel can take an a
 - **EFFECT row:** five lit keys for the effects used most while singing. **TUNE**, **AUTO** (the
   AUTO key below, with a short readout such as `AUTO Am`, or `AUTO …` while listening) and **CHỐNG HÚ**
   act on the first channel whose source is an interface input; with several such channels a small
-  menu picks the channel (remembered between launches). **DELAY** and **REVERB** switch the FX bus.
+  menu picks the channel (remembered between launches). **ECHO** and **REVERB** switch those effects.
   Without a mic channel the first three are dimmed; when the 2-channel limit of autotune or the
   suppressor is reached, the panel says which channels use it.
 - **Minimize:** the ⬆︎ button at the end of the mixer window's top bar (or the red close button) hides

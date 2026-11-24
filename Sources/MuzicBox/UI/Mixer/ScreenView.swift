@@ -34,7 +34,8 @@ struct ScreenView: View {
         case .tune: VScroll { TunePage() }
         case .eq: EQPage()
         case .comp: VScroll { CompPage() }
-        case .fx: VScroll { FXPage() }
+        case .reverb: VScroll { ReverbPage() }
+        case .echo: VScroll { EchoPage() }
         case .monitor: VScroll { MonitorPage() }
         case .sub: VScroll { SubPage() }
         case .mainEQ: MainEQPage()
@@ -886,23 +887,42 @@ private struct TransferCurve: View {
 
 // MARK: - Bus sends overview
 
-/// One send level (+ PRE) per channel, for the FX / MON / SUB pages.
+/// One send level (+ PRE) per channel, for the REVERB / ECHO / MON / SUB pages.
 private struct SendGrid: View {
-    enum Bus { case mon, sub, fx }
+    enum Bus { case mon, sub, reverb, echo }
     let bus: Bus
     @Environment(AppModel.self) private var model
     @Environment(AudioEngineManager.self) private var engine
 
+    private var color: Color {
+        switch bus {
+        case .mon: return Console.mon
+        case .sub: return Console.sub
+        case .reverb: return Console.reverb
+        case .echo: return Console.delay
+        }
+    }
+
+    private var paths: (WritableKeyPath<ChannelSettings.Sends, Float>, WritableKeyPath<ChannelSettings.Sends, Bool>) {
+        switch bus {
+        case .mon: return (\.monDb, \.monPre)
+        case .sub: return (\.subDb, \.subPre)
+        case .reverb: return (\.revDb, \.revPre)
+        case .echo: return (\.echoDb, \.echoPre)
+        }
+    }
+
     var body: some View {
         @Bindable var engine = engine
-        let color: Color = bus == .mon ? Console.mon : (bus == .sub ? Console.sub : Console.fx)
+        let color = self.color
+        let (levelPath, prePath) = paths
         Card {
             Silk(title)
             HStack(alignment: .top, spacing: 4) {
                 ForEach(0..<MixerSettings.channelCount, id: \.self) { i in
                     let s = $engine.mixer.channels[i].sends
-                    let level = bus == .mon ? s.monDb : (bus == .sub ? s.subDb : s.fxDb)
-                    let pre = bus == .mon ? s.monPre : (bus == .sub ? s.subPre : s.fxPre)
+                    let level = s[dynamicMember: levelPath]
+                    let pre = s[dynamicMember: prePath]
                     let source = engine.channelRouting[i].source
                     VStack(spacing: 3) {
                         Text(engine.mixer.channels[i].name).font(Console.labelFont(11, weight: .bold)).tracking(0.5).textCase(.uppercase)
@@ -927,14 +947,116 @@ private struct SendGrid: View {
         switch bus {
         case .mon: return "MON SEND CỦA TỪNG KÊNH (PRE = trước fader, mặc định)"
         case .sub: return "SUB SEND CỦA TỪNG KÊNH (chỉ dùng khi nguồn sub = AUX)"
-        case .fx: return "FX SEND CỦA TỪNG KÊNH (PRE = trước fader)"
+        case .reverb: return "REVERB SEND CỦA TỪNG KÊNH (PRE = trước fader)"
+        case .echo: return "ECHO SEND CỦA TỪNG KÊNH (PRE = trước fader)"
         }
     }
 }
 
-// MARK: - FX bus
+/// Return level + MUTE of the reverb or echo bus (into MAIN).
+private struct ReturnRow: View {
+    let id: String
+    @Binding var db: Float
+    @Binding var muted: Bool
+    let color: Color
+    let silentReason: String?
 
-private struct FXPage: View {
+    var body: some View {
+        HStack(spacing: 8) {
+            Silk("RETURN → MAIN")
+            MiniKnob(id: id, value: $db, range: -90...10, taper: .channel, defaultValue: 0, color: color, size: 28)
+            Text(Fmt.db(db) + " dB").font(Console.monoFont(11)).foregroundStyle(Console.value).fixedSize()
+            Spacer(minLength: 0)
+            LitButton(title: "MUTE", lit: muted, color: Console.mute, width: 60, height: 24) { muted.toggle() }
+        }
+        if let silentReason, !muted {
+            Hint(silentReason, color: Console.warn)
+        }
+    }
+}
+
+// MARK: - Reverb bus
+
+private struct ReverbPage: View {
+    @Environment(AudioEngineManager.self) private var engine
+    @Environment(\.editorWidth) private var width
+
+    var body: some View {
+        VStack(spacing: 12) {
+            if width >= 1160 {
+                HStack(alignment: .top, spacing: 12) {
+                    main.frame(width: 300)
+                    shape
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            } else {
+                main
+                shape
+            }
+            SendGrid(bus: .reverb)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(12)
+    }
+
+    private static func percent(_ v: Float) -> String { String(format: "%.0f %%", v * 100) }
+
+    private var main: some View {
+        @Bindable var engine = engine
+        let r = engine.mixer.reverb
+        let base = ReverbSettings(preset: r.preset ?? .smallRoom)
+        return Card(title: "REVERB", color: Console.reverb, enabled: $engine.mixer.reverb.enabled) {
+            ConsoleMenu {
+                ForEach(ReverbPreset.allCases) { p in
+                    Button((r.preset == p ? "✓ " : "") + p.label) { engine.mixer.reverb.load(p) }
+                }
+            } label: {
+                ConsoleMenuLabel(text: r.preset?.label ?? "Tùy chỉnh", large: true)
+            }
+            .opacity(r.enabled ? 1 : 0.55)
+            HStack(alignment: .top, spacing: 8) {
+                Knob(label: "PRE-DELAY", value: $engine.mixer.reverb.preDelayMs, range: 0...200, defaultValue: base.preDelayMs,
+                     unit: "ms", step: 1, color: Console.reverb, size: 44)
+                Knob(label: "DECAY", value: $engine.mixer.reverb.decaySeconds, range: 0.2...10, defaultValue: base.decaySeconds,
+                     unit: "s", log: true, step: 0.05, color: Console.reverb, size: 44)
+                Knob(label: "SIZE", value: $engine.mixer.reverb.size, range: 0...1, defaultValue: base.size,
+                     step: 0.01, color: Console.reverb, size: 44, format: Self.percent)
+            }
+            .opacity(r.enabled ? 1 : 0.55)
+            Hint("Nói: phòng nhỏ, send thấp. Hát: hội trường / plate. Send cao dễ hú hơn.")
+            Spacer(minLength: 0)
+            ReturnRow(id: "revreturn", db: $engine.mixer.reverb.returnDb, muted: $engine.mixer.reverb.returnMuted,
+                      color: Console.reverb, silentReason: r.enabled ? nil : "Reverb đang tắt → return im lặng")
+        }
+    }
+
+    private var shape: some View {
+        @Bindable var engine = engine
+        let r = engine.mixer.reverb
+        let base = ReverbSettings(preset: r.preset ?? .smallRoom)
+        return Card(title: "MÀU VANG", color: Console.reverb, dim: !r.enabled) {
+            HStack(alignment: .top, spacing: 8) {
+                Knob(label: "DAMPING", value: $engine.mixer.reverb.damping, range: 0...1, defaultValue: base.damping,
+                     step: 0.01, color: Console.reverb, size: 40, format: Self.percent)
+                Knob(label: "LOW CUT", value: $engine.mixer.reverb.lowCutHz, range: 20...1000, defaultValue: base.lowCutHz,
+                     unit: "Hz", log: true, step: 1, color: Console.reverb, size: 40)
+                Knob(label: "HIGH CUT", value: $engine.mixer.reverb.highCutHz, range: 1000...20000, defaultValue: base.highCutHz,
+                     unit: "Hz", log: true, step: 50, color: Console.reverb, size: 40)
+                Knob(label: "WIDTH", value: $engine.mixer.reverb.width, range: 0...1, defaultValue: base.width,
+                     step: 0.01, color: Console.reverb, size: 40, format: Self.percent)
+                Knob(label: "EARLY", value: $engine.mixer.reverb.earlyLevel, range: 0...1, defaultValue: base.earlyLevel,
+                     step: 0.01, color: Console.reverb, size: 40, format: Self.percent)
+                Knob(label: "MOD", value: $engine.mixer.reverb.modDepth, range: 0...1, defaultValue: base.modDepth,
+                     step: 0.01, color: Console.reverb, size: 40, format: Self.percent)
+            }
+            Hint("Damping cao = vang tối hơn • Early = phản xạ sớm của phòng • Mod = làm mượt đuôi vang")
+        }
+    }
+}
+
+// MARK: - Echo bus
+
+private struct EchoPage: View {
     @Environment(AudioEngineManager.self) private var engine
     @Environment(\.editorWidth) private var width
 
@@ -942,18 +1064,13 @@ private struct FXPage: View {
         Group {
             if width >= 1160 {
                 HStack(alignment: .top, spacing: 12) {
-                    delay.frame(width: 300)
-                    reverb.frame(width: 300)
-                    SendGrid(bus: .fx)
+                    delay.frame(width: 420)
+                    SendGrid(bus: .echo)
                 }
             } else {
                 VStack(spacing: 12) {
-                    HStack(alignment: .top, spacing: 12) {
-                        delay
-                        reverb
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
-                    SendGrid(bus: .fx)
+                    delay
+                    SendGrid(bus: .echo)
                 }
             }
         }
@@ -963,14 +1080,14 @@ private struct FXPage: View {
 
     private var delay: some View {
         @Bindable var engine = engine
-        let dl = engine.mixer.fx.delay
-        return Card(title: "DELAY", color: Console.delay, enabled: $engine.mixer.fx.delay.enabled, dim: !dl.enabled) {
+        let dl = engine.mixer.echo
+        return Card(title: "ECHO", color: Console.delay, enabled: $engine.mixer.echo.enabled, dim: !dl.enabled) {
             HStack(alignment: .top, spacing: 8) {
-                Knob(label: "THỜI GIAN", value: $engine.mixer.fx.delay.timeMs, range: 20...1000, defaultValue: 180,
+                Knob(label: "THỜI GIAN", value: $engine.mixer.echo.timeMs, range: 20...1000, defaultValue: 180,
                      unit: "ms", log: true, step: 1, color: Console.delay, size: 44)
-                Knob(label: "FEEDBACK", value: $engine.mixer.fx.delay.feedbackPercent, range: 0...90, defaultValue: 20,
+                Knob(label: "FEEDBACK", value: $engine.mixer.echo.feedbackPercent, range: 0...90, defaultValue: 20,
                      unit: "%", step: 1, color: Console.delay, size: 44)
-                Knob(label: "LOW-PASS", value: $engine.mixer.fx.delay.lowPassCutoff, range: 1000...15000, defaultValue: 6000,
+                Knob(label: "LOW-PASS", value: $engine.mixer.echo.lowPassCutoff, range: 1000...15000, defaultValue: 6000,
                      unit: "Hz", log: true, step: 50, color: Console.delay, size: 44)
                 Canvas { ctx, size in
                     // Echo taps: one bar per repeat, height = feedbackⁿ, x = time.
@@ -995,41 +1112,23 @@ private struct FXPage: View {
             HStack(spacing: 6) {
                 Silk("MS")
                 SegmentedKeys(items: [80, 120, 180, 250, 375, 500].map { ("\($0)", $0) },
-                              selection: Binding(get: { Int(dl.timeMs) }, set: { engine.mixer.fx.delay.timeMs = Float($0) }),
+                              selection: Binding(get: { Int(dl.timeMs) }, set: { engine.mixer.echo.timeMs = Float($0) }),
                               color: Console.delay, small: true)
                     .fixedSize()
             }
             Hint("Slapback 80–120 ms • echo 250–500 ms")
-        }
-    }
-
-    private var reverb: some View {
-        @Bindable var engine = engine
-        let fx = engine.mixer.fx
-        return Card(title: "REVERB", color: Console.reverb, enabled: $engine.mixer.fx.reverb.enabled) {
-            Group {
-                ConsoleMenu {
-                    ForEach(ReverbPreset.allCases) { p in
-                        Button((fx.reverb.preset == p ? "✓ " : "") + p.label) { engine.mixer.fx.reverb.preset = p }
-                    }
-                } label: {
-                    ConsoleMenuLabel(text: fx.reverb.preset.label, large: true)
-                }
-                Hint("Nói: phòng nhỏ, send thấp. Hát: hội trường / plate. Send cao dễ hú hơn.")
-            }
-            .opacity(fx.reverb.enabled ? 1 : 0.55)
-            Spacer(minLength: 0)
             HStack(spacing: 8) {
-                Silk("RETURN → MAIN")
-                MiniKnob(id: "fxreturn", value: $engine.mixer.fx.returnDb, range: -90...10, taper: .channel, defaultValue: 0,
-                         color: Console.fx, size: 28)
-                Text(Fmt.db(fx.returnDb) + " dB").font(Console.monoFont(11)).foregroundStyle(Console.value).fixedSize()
+                TinyToggle(title: "VÀO REVERB", lit: dl.toReverb, color: Console.reverb, width: 86) { engine.mixer.echo.toReverb.toggle() }
+                    .help("Echo vào reverb: tiếng vọng cũng được thêm vang")
+                MiniKnob(id: "echotorev", value: $engine.mixer.echo.toReverbDb, range: -90...10, taper: .channel, defaultValue: 0,
+                         color: dl.toReverb ? Console.reverb : Console.off, size: 26)
+                Text(Fmt.db(dl.toReverbDb) + " dB").font(Console.monoFont(11)).foregroundStyle(Console.value).fixedSize()
                 Spacer(minLength: 0)
-                LitButton(title: "MUTE", lit: fx.returnMuted, color: Console.mute, width: 60, height: 24) { engine.mixer.fx.returnMuted.toggle() }
             }
-            if fx.returnsSilence && !fx.returnMuted {
-                Hint("Delay và reverb đều tắt → return im lặng", color: Console.warn)
-            }
+            .opacity(dl.toReverb ? 1 : 0.6)
+            Spacer(minLength: 0)
+            ReturnRow(id: "echoreturn", db: $engine.mixer.echo.returnDb, muted: $engine.mixer.echo.returnMuted,
+                      color: Console.delay, silentReason: dl.enabled ? nil : "Echo đang tắt → return im lặng")
         }
     }
 }

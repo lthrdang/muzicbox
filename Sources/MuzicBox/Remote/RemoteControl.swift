@@ -188,7 +188,9 @@ final class RemoteControl {
         // The mixer.
         st.channels = RemoteState.channels(mixer: e.mixer, routing: routing, active: e.channelActive,
                                            status: e.channelStatus, learning: e.learning)
-        st.fx = e.mixer.fx
+        st.reverb = e.mixer.reverb
+        st.reverbPreset = e.mixer.reverb.preset?.rawValue ?? ""
+        st.echo = e.mixer.echo
         st.key = RemoteState.Key(e.keySnapshot)
         st.sources = RemoteState.sourceChoices(inputChannels: m.devices.selectedInput?.inputChannels ?? 0,
                                                apps: m.audioApps, assigned: routing.map(\.source))
@@ -276,7 +278,8 @@ final class RemoteControl {
         var refused: [String] = []
         if let patch = c.settingsPatch { refused += try RemoteLegacy.apply(patch: patch, to: &mixer) }
         for (i, p) in patches { refused += try p.apply(channel: i, mixer: &mixer, routing: &routing) }
-        if let patch = c.fxPatch { mixer.fx = try mixer.fx.applying(patch: patch) }
+        if let patch = c.reverbPatch { mixer.reverb = try mixer.reverb.applying(patch: patch) }
+        if let patch = c.echoPatch { mixer.echo = try mixer.echo.applying(patch: patch) }
         let mainEQ = try c.mainEQPatch.map { try e.mainEQ.applying(patch: $0) }
         let sub = try c.subPatch.map { try e.sub.applying(patch: $0) }
 

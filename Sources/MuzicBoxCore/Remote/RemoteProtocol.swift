@@ -13,7 +13,8 @@ import Foundation
 //         "sub": {…partial SubOutSettings…}, "subDevice": "<device UID>" | "",
 //         "mainEQ": {…partial PEQ…}, "mainOutMuted": bool,
 //         "micEnabled": bool,     ← MIC ON/OFF (OFF = the mic device is not opened; restarts the audio)
-//         "channels": {"<0…7>": {…RemoteChannelPatch…}}, "fx": {…partial FXBusSettings…},
+//         "channels": {"<0…7>": {…RemoteChannelPatch…}},
+//         "reverb": {…partial ReverbSettings, "preset": "<ReverbPreset>"…}, "echo": {…partial EchoSettings…},
 //         "monitorDb": −90…10, "monitorMuted": bool, "monitorDevice": "<device UID>" | "",
 //         "ch": 0…7 (channel of learn/stopLearn/resetNotches, default 0)}
 //      or one channel parameter: {"cmd": "channel", "ch": 3, "param": "faderDb", "value": −6}
@@ -67,9 +68,12 @@ public struct RemoteState: Codable, Equatable, Sendable {
         public var status: String?
         public init() {}
     }
-    /// The 8 channel strips, the FX bus, the monitor master and the sources a channel can take.
+    /// The 8 channel strips, the reverb and echo buses, the monitor master and the sources a channel can take.
     public var channels: [Channel] = []
-    public var fx = FXBusSettings()
+    public var reverb = ReverbSettings()
+    /// `ReverbPreset` raw value the reverb parameters match, "" = edited.
+    public var reverbPreset = ""
+    public var echo = EchoSettings()
     public var monitor = Monitor()
     /// [key, label, "1" if playing] — `ChannelSource.remoteKey` values.
     public var sources: [[String]] = []
@@ -164,7 +168,8 @@ public struct RemoteCommand: Equatable {
     public var micEnabled: Bool?
     /// Channel-indexed changes (0…7).
     public var channels: [Int: RemoteChannelPatch] = [:]
-    public var fxPatch: [String: Any]?
+    public var reverbPatch: [String: Any]?
+    public var echoPatch: [String: Any]?
     public var monitorDb: Float?
     public var monitorMuted: Bool?
     public var monitorDevice: String?
@@ -185,7 +190,8 @@ public struct RemoteCommand: Equatable {
             && a.mainOutMuted == b.mainOutMuted && a.micEnabled == b.micEnabled
             && a.channels == b.channels && a.monitorDb == b.monitorDb && a.monitorMuted == b.monitorMuted
             && a.monitorDevice == b.monitorDevice && a.actionChannel == b.actionChannel
-            && (a.fxPatch.map { NSDictionary(dictionary: $0) } == b.fxPatch.map { NSDictionary(dictionary: $0) })
+            && (a.reverbPatch.map { NSDictionary(dictionary: $0) } == b.reverbPatch.map { NSDictionary(dictionary: $0) })
+            && (a.echoPatch.map { NSDictionary(dictionary: $0) } == b.echoPatch.map { NSDictionary(dictionary: $0) })
             && (a.settingsPatch.map { NSDictionary(dictionary: $0) } == b.settingsPatch.map { NSDictionary(dictionary: $0) })
     }
 
@@ -271,9 +277,13 @@ public struct RemoteCommand: Equatable {
                 c.channels[i] = p
             }
         }
-        if let v = obj["fx"] {
-            guard let d = v as? [String: Any] else { throw Invalid(description: "fx must be an object") }
-            c.fxPatch = d
+        if let v = obj["reverb"] {
+            guard let d = v as? [String: Any] else { throw Invalid(description: "reverb must be an object") }
+            c.reverbPatch = d
+        }
+        if let v = obj["echo"] {
+            guard let d = v as? [String: Any] else { throw Invalid(description: "echo must be an object") }
+            c.echoPatch = d
         }
         c.monitorDb = try float("monitorDb").map { min(channelRange.upperBound, max(channelRange.lowerBound, $0)) }
         c.monitorMuted = try bool("monitorMuted")

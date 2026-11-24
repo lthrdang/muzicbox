@@ -11,12 +11,12 @@ import MuzicBoxCore
     }
 
     @Test func noCollapsedChannelsKeepsTheOriginalSplit() {
-        // 1420 pt: masters 3 × 104 + 132 + 3 × 4 = 456, separator + gaps 14 → 950 pt for 8 strips.
+        // 1420 pt: masters 2 × 76 (REV, ECHO) + 2 × 104 + 132 + 4 × 4 = 508, separator + gaps 14 → 898 pt for 8 strips.
         let l = layout(1420)
-        #expect(l.masterWidth == 104)
+        #expect(l.masterWidth == 104 && l.returnWidth == 76)
         #expect(l.mainWidth == 132)
-        #expect(l.channelsViewport == 950)
-        #expect(l.channelWidth == 115)
+        #expect(l.channelsViewport == 898)
+        #expect(l.channelWidth == 108)
         #expect(l == MixerLayout(size: CGSize(width: 1420, height: 792), consoleFraction: MixerLayout.defaultConsoleFraction, screenCollapsed: false))
         // Narrow: strips stay at their minimum and the bank scrolls.
         let narrow = layout(880)

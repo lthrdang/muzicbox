@@ -88,8 +88,8 @@ struct EditorHeader: View {
     @ViewBuilder private func busTitle(_ context: MixerContext) -> some View {
         switch context {
         case .fx:
-            title("FX BUS")
-            secondary("Delay → Reverb → Return")
+            title("FX")
+            secondary("Reverb · Echo → Return → MAIN")
         case .monitor:
             title("MONITOR")
             secondary("Bus MON → thiết bị monitor")
@@ -213,7 +213,8 @@ struct SignalChainBar: View {
         if ch.sends.main { outs.append("MAIN") }
         if ch.sends.monDb > -90 { outs.append("MON") }
         if ch.sends.subDb > -90 { outs.append("SUB") }
-        if ch.sends.fxDb > -90 { outs.append("FX") }
+        if ch.sends.revDb > -90 { outs.append("REV") }
+        if ch.sends.echoDb > -90 { outs.append("ECHO") }
         return [
             ChainBlock(id: "source", name: "NGUỒN", readout: source.isOff ? "chưa chọn" : source.label),
             ChainBlock(id: "hpf", name: "HPF", readout: String(format: "%.0f Hz", ch.highPass.frequency), color: Console.hpf,
@@ -247,15 +248,16 @@ struct SignalChainBar: View {
     }
 
     private var fxBlocks: [ChainBlock] {
-        let fx = engine.mixer.fx
+        let r = engine.mixer.reverb, e = engine.mixer.echo
         let engine = engine
+        func level(_ muted: Bool, _ db: Float) -> String { muted ? "MUTE" : Fmt.db(db) + " dB" }
         return [
-            ChainBlock(id: "send", name: "FX SEND", readout: "\(MixerSettings.channelCount) kênh"),
-            ChainBlock(id: "delay", name: "DELAY", readout: String(format: "%.0f ms · fb %.0f %%", fx.delay.timeMs, fx.delay.feedbackPercent),
-                       color: Console.delay, enabled: fx.delay.enabled, toggle: { engine.mixer.fx.delay.enabled.toggle() }, page: .fx),
-            ChainBlock(id: "reverb", name: "REVERB", readout: fx.reverb.preset.label, color: Console.reverb,
-                       enabled: fx.reverb.enabled, toggle: { engine.mixer.fx.reverb.enabled.toggle() }, page: .fx),
-            ChainBlock(id: "return", name: "RETURN", readout: fx.returnMuted ? "MUTE" : Fmt.db(fx.returnDb) + " dB", color: Console.fx, page: .fx),
+            ChainBlock(id: "reverb", name: "REVERB", readout: r.preset?.label ?? "Tùy chỉnh", color: Console.reverb,
+                       enabled: r.enabled, toggle: { engine.mixer.reverb.enabled.toggle() }, page: .reverb),
+            ChainBlock(id: "revReturn", name: "REV RETURN", readout: level(r.returnMuted, r.returnDb), color: Console.reverb, page: .reverb),
+            ChainBlock(id: "echo", name: "ECHO", readout: String(format: "%.0f ms · fb %.0f %%", e.timeMs, e.feedbackPercent),
+                       color: Console.delay, enabled: e.enabled, toggle: { engine.mixer.echo.enabled.toggle() }, page: .echo),
+            ChainBlock(id: "echoReturn", name: "ECHO RETURN", readout: level(e.returnMuted, e.returnDb), color: Console.delay, page: .echo),
             ChainBlock(id: "main", name: "MAIN", readout: "vào tổng"),
         ]
     }

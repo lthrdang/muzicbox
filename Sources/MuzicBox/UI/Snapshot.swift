@@ -85,7 +85,7 @@ enum Snapshot {
         engine.mixer = MixerSettings()
         _ = engine.mixer.setAutotune(true, channel: 0)
         engine.mixer.channels[0].autotune.autoKey = true
-        engine.mixer.fx.delay.enabled = true
+        engine.mixer.echo.enabled = true
         renderQuick(model, directory, "menubar")
 
         var r = routing

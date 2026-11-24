@@ -109,7 +109,7 @@ import Testing
 
         // (API change: presets store a mixer scene; same checks on the scene.)
         var s = MixerSettings()
-        s.fx.delay.enabled = true
+        s.echo.enabled = true
         s.channels[0].notches = [.init(frequency: 2500, depthDb: -9, q: 30)]
         s.channels[4].sends.monDb = -6
         try store.save(name: "Phòng khách", mixer: s)
