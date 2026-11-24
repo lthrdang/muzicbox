@@ -327,6 +327,8 @@ extension MixerSettings {
         var m = (try? JSONDecoder().decode(MixerSettings.self, from: JSONSerialization.data(withJSONObject: withChannels)))
             ?? MixerSettings()
         m.version = Self.currentVersion
+        m.reverb = m.reverb.clamped()
+        m.echo = m.echo.clamped()
         m.channels = (0..<Self.channelCount).map { i in
             guard i < storedChannels.count else { return defaultChannel(i) }
             return decodeChannel(storedChannels[i], index: i)

@@ -374,7 +374,8 @@ enum RemoteBus {
 
 /// The old `settings` (a `ChainSettings`) view of the scene, for commands/pages of the single-channel
 /// protocol: CH 1 = the mic chain, CH 2 = the app channel's trim + 3-band EQ, delay = the echo bus,
-/// reverb = the reverb bus (its preset, nearest when edited), the old mix % = CH 1's echo / reverb send.
+/// reverb = the reverb bus (its preset; Phòng nhỏ when edited, and a patch only reloads the preset when it
+/// names one), the old mix % = CH 1's echo / reverb send.
 public enum RemoteLegacy {
     public static func chain(from m: MixerSettings) -> ChainSettings {
         var c = ChainSettings()

@@ -122,6 +122,15 @@ import Testing
         #expect(PresetStore(directory: dir).preset(named: "Show 2")?.mixer == p.mixer)
     }
 
+    @Test func loadedLevelsAreClamped() throws {
+        var obj = try JSONSerialization.jsonObject(with: JSONEncoder().encode(MixerSettings())) as! [String: Any]
+        obj["reverb"] = ["returnDb": 60, "decaySeconds": 99]
+        obj["echo"] = ["toReverbDb": 60, "returnDb": -500, "timeMs": 0]
+        let m = try Self.decode(obj)
+        #expect(m.reverb.returnDb == 10 && m.reverb.decaySeconds == 10)
+        #expect(m.echo.toReverbDb == 10 && m.echo.returnDb == -90 && m.echo.timeMs == 20)
+    }
+
     @Test func swiftAndCPresetListsMatch() {
         #expect(ReverbPreset.allCases.count == Int(MBReverbPresetCount.rawValue))
         for (i, p) in ReverbPreset.allCases.enumerated() {
