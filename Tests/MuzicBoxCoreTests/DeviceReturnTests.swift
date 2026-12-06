@@ -2,12 +2,10 @@ import Testing
 @testable import MuzicBoxCore
 
 @Suite struct DeviceReturnTests {
-    private let monitorLost = DeviceReturn(inputUID: nil, outputUID: "lg-monitor",
-                                           fallbackInputUID: "mic", fallbackOutputUID: "mac-speakers", wasMuted: false)
+    private let monitorLost = DeviceReturn(inputUID: nil, outputUID: "lg-monitor", selectionPicks: 3, wasMuted: false)
 
-    private func decide(_ watch: DeviceReturn, present: Set<String>,
-                        input: String? = "mic", output: String? = "mac-speakers") -> DeviceReturn.Decision {
-        watch.decide(present: present, selectedInputUID: input, selectedOutputUID: output)
+    private func decide(_ watch: DeviceReturn, present: Set<String>, picks: Int = 3) -> DeviceReturn.Decision {
+        watch.decide(present: present, selectionPicks: picks)
     }
 
     @Test func waitsWhileTheLostOutputIsAway() {
@@ -19,15 +17,34 @@ import Testing
     }
 
     @Test func waitsForBothDevicesWhenTheMicWasInUse() {
-        let both = DeviceReturn(inputUID: "usb-mic", outputUID: "usb-speakers",
-                                fallbackInputUID: "mic", fallbackOutputUID: "mac-speakers", wasMuted: true)
-        #expect(decide(both, present: ["mic", "mac-speakers", "usb-speakers"]) == .wait)
-        #expect(decide(both, present: ["mic", "mac-speakers", "usb-speakers", "usb-mic"]) == .restart)
+        let both = DeviceReturn(inputUID: "usb-mic", outputUID: "usb-speakers", selectionPicks: 0, wasMuted: true)
+        #expect(decide(both, present: ["mic", "mac-speakers", "usb-speakers"], picks: 0) == .wait)
+        #expect(decide(both, present: ["mic", "mac-speakers", "usb-speakers", "usb-mic"], picks: 0) == .restart)
     }
 
-    @Test func abandonsWhenTheUserPickedAnotherDevice() {
-        let present: Set<String> = ["mic", "mac-speakers", "lg-monitor", "headphones"]
-        #expect(decide(monitorLost, present: present, output: "headphones") == .abandon)
-        #expect(decide(monitorLost, present: present, input: "headphones") == .abandon)
+    @Test func abandonsWhenADeviceWasPicked() {
+        #expect(decide(monitorLost, present: ["mic", "mac-speakers", "lg-monitor"], picks: 4) == .abandon)
+    }
+}
+
+/// Sleep drops devices one after another; the fallback `refresh()` makes must not count as a pick,
+/// or the lost-device watch gives up and the engine never comes back after wake.
+@Suite struct DeviceSelectionPickTests {
+    @Test func countsOnlyRealChanges() {
+        let devices = DeviceManager(listen: false)
+        let start = devices.selectionPicks
+        devices.selectedOutputUID = devices.selectedOutputUID
+        #expect(devices.selectionPicks == start)
+        devices.selectedOutputUID = "picked-speakers"
+        #expect(devices.selectionPicks == start + 1)
+    }
+
+    @Test func automaticFallbackIsNotAPick() {
+        let devices = DeviceManager(listen: false)
+        devices.selectedOutputUID = "unplugged-speakers"
+        devices.selectedInputUID = "unplugged-mic"
+        let picks = devices.selectionPicks
+        devices.refresh()   // neither UID exists: refresh falls back to the defaults
+        #expect(devices.selectionPicks == picks)
     }
 }

@@ -13,8 +13,12 @@ public final class DeviceManager {
     public private(set) var changeCount = 0
 
     /// Selected devices are tracked by UID (stable across reconnects; AudioDeviceID is not).
-    public var selectedInputUID: String?
-    public var selectedOutputUID: String?
+    public var selectedInputUID: String? { didSet { countPick(oldValue, selectedInputUID) } }
+    public var selectedOutputUID: String? { didSet { countPick(oldValue, selectedOutputUID) } }
+    /// Counts main input/output changes made by the app or the user, not the automatic fallback in
+    /// `refresh()` when a selected device disappears (sleep can drop several devices one by one).
+    public private(set) var selectionPicks = 0
+    @ObservationIgnored private var autoSelecting = false
     /// Sub out device (must differ from the main output). Kept even while unplugged.
     public var selectedSubOutputUID: String?
     /// Monitor out device (headphones / wedge; must differ from the main output and the sub). Kept even
@@ -53,13 +57,19 @@ public final class DeviceManager {
         changeCount += 1
 
         // Keep the selection if the device still exists, otherwise fall back to the system default.
+        autoSelecting = true
         if selectedInput == nil || !(selectedInput?.hasInput ?? false) {
             selectedInputUID = devices.first { $0.id == defaultInputID }?.uid ?? inputDevices.first?.uid
         }
         if selectedOutput == nil || !(selectedOutput?.hasOutput ?? false) {
             selectedOutputUID = devices.first { $0.id == defaultOutputID }?.uid ?? outputDevices.first?.uid
         }
+        autoSelecting = false
         onDevicesChanged?()
+    }
+
+    private func countPick(_ old: String?, _ new: String?) {
+        if old != new && !autoSelecting { selectionPicks += 1 }
     }
 
     public static func fetchDevices() -> [AudioDevice] {

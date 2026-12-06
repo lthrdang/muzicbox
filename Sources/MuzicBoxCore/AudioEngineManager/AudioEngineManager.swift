@@ -1121,8 +1121,7 @@ public final class AudioEngineManager {
         if let uid = activeOutputUID, !present.contains(uid) { lost.append("loa") }
         guard !lost.isEmpty, let outputUID = activeOutputUID else { return }
         let watch = DeviceReturn(inputUID: activeInputUID, outputUID: outputUID,
-                                 fallbackInputUID: devices.selectedInputUID, fallbackOutputUID: devices.selectedOutputUID,
-                                 wasMuted: isMuted)
+                                 selectionPicks: devices.selectionPicks, wasMuted: isMuted)
         restartTask?.cancel()
         generation += 1
         isMuted = true
@@ -1143,8 +1142,7 @@ public final class AudioEngineManager {
     private func deviceReturnDecision() -> DeviceReturn.Decision? {
         guard let watch = deviceReturn else { return nil }
         guard case .failed = runState else { return .abandon }
-        return watch.decide(present: Set(devices.devices.map(\.uid)),
-                            selectedInputUID: devices.selectedInputUID, selectedOutputUID: devices.selectedOutputUID)
+        return watch.decide(present: Set(devices.devices.map(\.uid)), selectionPicks: devices.selectionPicks)
     }
 
     private func checkDeviceReturn() {
@@ -1153,7 +1151,9 @@ public final class AudioEngineManager {
             deviceReturnTask?.cancel()
             deviceReturnTask = nil
         case .abandon?:
-            record("Lost device watch dropped: the selection or the state changed")
+            record(devices.selectionPicks != deviceReturn?.selectionPicks
+                   ? "Lost device watch dropped: a device was picked"
+                   : "Lost device watch dropped: the engine state changed")
             cancelDeviceReturn()
         case .restart?:
             guard deviceReturnTask == nil else { return }
