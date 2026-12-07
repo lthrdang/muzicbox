@@ -226,14 +226,14 @@ struct QuickMixerView: View {
                 .help("Bật/tắt chống hú (tự cắt tần số hú) cho kênh mic đang chọn")
             }
             HStack(spacing: 6) {
-                LitButton(title: "DELAY", lit: engine.mixer.fx.delay.enabled, color: Console.delay, height: 28) {
-                    engine.mixer.fx.delay.enabled.toggle()
+                LitButton(title: "ECHO", lit: engine.mixer.echo.enabled, color: Console.delay, height: 28) {
+                    engine.mixer.echo.enabled.toggle()
                 }
-                .help("Bật/tắt hiệu ứng delay (vọng lặp) trên FX bus")
-                LitButton(title: "REVERB", lit: engine.mixer.fx.reverb.enabled, color: Console.reverb, height: 28) {
-                    engine.mixer.fx.reverb.enabled.toggle()
+                .help("Bật/tắt hiệu ứng echo (vọng lặp)")
+                LitButton(title: "REVERB", lit: engine.mixer.reverb.enabled, color: Console.reverb, height: 28) {
+                    engine.mixer.reverb.enabled.toggle()
                 }
-                .help("Bật/tắt hiệu ứng reverb (vang) trên FX bus")
+                .help("Bật/tắt hiệu ứng reverb (vang)")
             }
             if let tuneLimit { Hint(tuneLimit, color: Console.warn).frame(maxWidth: .infinity, alignment: .leading) }
             if let fbLimit { Hint(fbLimit, color: Console.warn).frame(maxWidth: .infinity, alignment: .leading) }

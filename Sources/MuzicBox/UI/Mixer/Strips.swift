@@ -84,7 +84,8 @@ struct ConsoleRow: View {
             Rectangle().fill(Color.white.opacity(0.08)).frame(width: 2).padding(.vertical, 20).padding(.horizontal, 2)
                 .frame(width: MixerLayout.separatorWidth, height: layout.rowHeight)
             HStack(spacing: s) {
-                FXReturnStrip(width: layout.masterWidth)
+                ReturnStrip(bus: .reverb, width: layout.returnWidth)
+                ReturnStrip(bus: .echo, width: layout.returnWidth)
                 if layout.showsMonitor { MonitorStrip(width: layout.masterWidth) }
                 SubStrip(width: layout.masterWidth)
                 MainStrip(width: layout.mainWidth)
@@ -281,11 +282,12 @@ struct ChannelStripView: View {
             indicators(ch)
         }
 
-        // Row 2: the three aux sends, each with its PRE switch (compact: the value lights up instead).
+        // Row 2: the four aux sends, each with its PRE switch (compact: the value lights up instead).
         grid {
             sendCell("MON", level: c.sends.monDb, pre: c.sends.monPre, color: Console.mon)
             sendCell("SUB", level: c.sends.subDb, pre: c.sends.subPre, color: Console.sub)
-            sendCell("FX", level: c.sends.fxDb, pre: c.sends.fxPre, color: Console.fx)
+            sendCell("REV", level: c.sends.revDb, pre: c.sends.revPre, color: Console.reverb)
+            sendCell("ECHO", level: c.sends.echoDb, pre: c.sends.echoPre, color: Console.delay)
         }
     }
 
@@ -306,6 +308,10 @@ struct ChannelStripView: View {
     private var column: CGFloat { MixerLayout.knobColumn(width: width) }
     /// Ø / MAIN / PRE switches: the column, at most 34 pt.
     private var switchWidth: CGFloat { min(column - 2, 34) }
+    /// The send row has four columns in the width of three.
+    private var sendColumn: CGFloat { (3 * column - MixerLayout.knobGridGap) / 4 }
+    private var sendKnob: CGFloat { min(knob, sendColumn) }
+    private var sendSwitchWidth: CGFloat { min(sendColumn - 2, 34) }
     /// Captions above the knobs (compact: in the tooltips only).
     private var showLabels: Bool { density != .compact }
 
@@ -348,12 +354,12 @@ struct ChannelStripView: View {
         return VStack(spacing: 0) {
             if showLabels { caption(label) }
             MiniKnob(id: "\(label)\(index)", value: level, range: -90...10, taper: .channel, defaultValue: -90,
-                     color: on ? color : Console.off, size: knob,
+                     color: on ? color : Console.off, size: sendKnob,
                      help: showLabels ? "Gửi \(label) (−∞…+10 dB). Nhấp đúp = tắt."
                                       : "Gửi \(label): \(state). Nhấp đúp = tắt. Bấm số = PRE/POST.")
             if showLabels {
                 valueText(Fmt.shortDb(level.wrappedValue))
-                TinyToggle(title: "PRE", lit: isPre, color: color, width: switchWidth, height: 13) { pre.wrappedValue.toggle() }
+                TinyToggle(title: "PRE", lit: isPre, color: color, width: sendSwitchWidth, height: 13) { pre.wrappedValue.toggle() }
                     .help(preHelp)
                     .padding(.top, 1)
             } else {
@@ -362,7 +368,7 @@ struct ChannelStripView: View {
                         .font(Console.monoFont(10))
                         .foregroundStyle(isPre ? Console.keyText : Console.value)
                         .lineLimit(1).minimumScaleFactor(0.8)
-                        .frame(width: switchWidth, height: 12)
+                        .frame(width: sendSwitchWidth, height: 12)
                         .background(RoundedRectangle(cornerRadius: 2).fill(isPre ? color : Color.clear))
                         .contentShape(Rectangle())
                 }
@@ -650,55 +656,64 @@ struct OutputDeviceMenu: View {
     }
 }
 
-// MARK: - FX return
+// MARK: - Reverb / echo returns
 
-/// The shared FX bus: delay/reverb on-off, return level, mute, return meter. Editing on the FX page.
-struct FXReturnStrip: View {
-    var width: CGFloat = MixerLayout.masterBase
+/// One effect bus: on/off, the send sum, return level, mute, return meter. Editing on its page.
+struct ReturnStrip: View {
+    enum Bus { case reverb, echo }
+    let bus: Bus
+    var width: CGFloat = MixerLayout.returnBase
     @Environment(AppModel.self) private var model
     @Environment(AudioEngineManager.self) private var engine
     @Environment(\.stripDensity) private var density
 
     var body: some View {
         @Bindable var engine = engine
-        let fx = engine.mixer.fx
+        let reverb = bus == .reverb
+        let page: MixerPage = reverb ? .reverb : .echo
+        let color = reverb ? Console.reverb : Console.delay
+        let r = engine.mixer.reverb, e = engine.mixer.echo
+        let enabled = reverb ? r.enabled : e.enabled
+        let muted = reverb ? r.returnMuted : e.returnMuted
+        let db = reverb ? r.returnDb : e.returnDb
+        let detail = reverb ? (r.preset?.label ?? "Tùy chỉnh") : String(format: "%.0f ms · fb %.0f%%", e.timeMs, e.feedbackPercent)
         let compact = density == .compact
         let simple = model.isSimple
-        StripPanel(width: width, spacing: compact ? 4 : 6, highlight: model.page == .fx ? Console.fx : nil) {
-            Scribble(title: "FX", subtitle: "DELAY → REVERB", color: Console.fx).onTapGesture { model.page = .fx }
-                .help("Bấm để mở trang FX")
+        StripPanel(width: width, spacing: compact ? 4 : 6, highlight: model.page == page ? color : nil) {
+            Scribble(title: reverb ? "REV" : "ECHO", subtitle: "RETURN", color: color).onTapGesture { model.page = page }
+                .help(reverb ? "Bấm để mở trang REVERB" : "Bấm để mở trang ECHO")
             if !simple {
-                LitButton(title: "DELAY", lit: fx.delay.enabled, color: Console.delay, height: 20) { engine.mixer.fx.delay.enabled.toggle() }
-                    .help(String(format: "Delay %.0f ms · feedback %.0f%%", fx.delay.timeMs, fx.delay.feedbackPercent))
-                if !compact {
-                    Text(String(format: "%.0f ms · fb %.0f%%", fx.delay.timeMs, fx.delay.feedbackPercent))
-                        .font(Console.monoFont(9)).foregroundStyle(Console.label).lineLimit(1).minimumScaleFactor(0.8)
+                LitButton(title: "ON", lit: enabled, color: color, height: 20) {
+                    if reverb { engine.mixer.reverb.enabled.toggle() } else { engine.mixer.echo.enabled.toggle() }
                 }
-                LitButton(title: "REVERB", lit: fx.reverb.enabled, color: Console.reverb, height: 20) { engine.mixer.fx.reverb.enabled.toggle() }
-                    .help("Reverb: " + fx.reverb.preset.label)
+                .help((reverb ? "Reverb: " : "Echo: ") + detail)
                 if !compact {
-                    Text(fx.reverb.preset.label).font(Console.labelFont(10)).foregroundStyle(Console.label).lineLimit(1)
+                    Text(detail).font(Console.monoFont(9)).foregroundStyle(Console.label).lineLimit(1).minimumScaleFactor(0.8)
                 }
                 HStack(spacing: 3) {
                     StripStyle.caption("SEND")
                     FastHBar(read: {
-                        let m = engine.live.buses.fx
+                        let m = reverb ? engine.live.buses.reverb : engine.live.buses.echo
                         return (Fmt.meterFraction(m.rmsDb), Fmt.meterFraction(m.peakDb))
                     }, colors: StripStyle.meterColors(), height: 4)
                 }
-                .help("Tổng FX send từ các kênh (vào delay/reverb)")
+                .help(reverb ? "Tổng reverb send từ các kênh" : "Tổng echo send từ các kênh")
             }
             Spacer(minLength: 0)
-            LitButton(title: "MUTE", lit: fx.returnMuted, color: Console.mute, height: 20) { engine.mixer.fx.returnMuted.toggle() }
+            LitButton(title: "MUTE", lit: muted, color: Console.mute, height: 20) {
+                if reverb { engine.mixer.reverb.returnMuted.toggle() } else { engine.mixer.echo.returnMuted.toggle() }
+            }
             HStack(alignment: .bottom, spacing: 2) {
-                Fader(id: "fxret", value: $engine.mixer.fx.returnDb, taper: .channel, defaultValue: 0, color: Console.fx)
-                FastVMeter(read: { engine.live.buses.fxReturn }, width: 8)
+                Fader(id: reverb ? "revret" : "echoret", value: reverb ? $engine.mixer.reverb.returnDb : $engine.mixer.echo.returnDb,
+                      taper: .channel, defaultValue: 0, color: color)
+                FastVMeter(read: { reverb ? engine.live.buses.reverbReturn : engine.live.buses.echoReturn }, width: 8)
             }
             .frame(maxHeight: .infinity).frame(minHeight: StripStyle.faderMin(density))
-            LCDReadout(text: Fmt.db(fx.returnDb) + " dB", muted: fx.returnMuted, fill: true)
+            LCDReadout(text: Fmt.db(db) + " dB", muted: muted, fill: true)
             if !compact && !simple {
-                let silent = fx.returnsSilence && !fx.returnMuted
-                StripStyle.masterStatus(silent ? "Delay & reverb tắt" : "RETURN → MAIN", color: silent ? Console.warn : Console.label)
+                let silent = !enabled && !muted
+                StripStyle.masterStatus(silent ? (reverb ? "Reverb tắt" : "Echo tắt") : "RETURN → MAIN",
+                                        color: silent ? Console.warn : Console.label)
             }
         }
     }

@@ -226,7 +226,7 @@ final class AppModel {
         let target: MixerPage
         switch context {
         case .channel: target = lastChannelPage
-        case .fx: target = .fx
+        case .fx: target = .reverb
         case .monitor: target = .monitor
         case .sub: target = .sub
         case .main: target = .mainEQ

@@ -131,8 +131,9 @@ final class HardwareIO {
 
     /// The app-audio channels of the capture (for the app-channel stage). Stable while allocated.
     var appView: UnsafePointer<AudioBufferList>? { mb_io_app_view(io) }
-    /// The mixer FX bus (for the FX source stage). Stable while the mixer is attached.
-    var fxView: UnsafePointer<AudioBufferList>? { mb_io_fx_view(io) }
+    /// The mixer REVERB / ECHO buses (for their source stages). Stable while the mixer is attached.
+    var reverbView: UnsafePointer<AudioBufferList>? { mb_io_reverb_view(io) }
+    var echoView: UnsafePointer<AudioBufferList>? { mb_io_echo_view(io) }
 
     func start() throws {
         guard let unit else { return }

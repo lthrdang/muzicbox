@@ -5,7 +5,7 @@
 //
 // Two engine feeds:
 // - mixer attached (the app): capture → mb_mixer_process (8 strips + buses) → the engine's input node
-//   serves the mixer MAIN bus (stereo) and the FX source stage reads the FX bus; after the engine the
+//   serves the mixer MAIN bus (stereo) and the reverb / echo source stages read their buses; after the engine the
 //   sub (crossover from main, or aux from the SUB bus) and the monitor (MON bus) go to their outputs.
 // - no mixer (legacy single-mic path, kept for tests): the input node serves `micView`.
 #pragma once
@@ -34,7 +34,8 @@ typedef struct {
     // 8-input mixer (permanent, owned by the caller; NULL = legacy path). Set before the AUHAL starts.
     MBMixer *mixer;
     AudioBufferList *mainView; // 2 buffers onto the mixer MAIN bus: what the engine's input node serves
-    AudioBufferList *fxView;   // 2 buffers onto the mixer FX bus: read by the FX source stage
+    AudioBufferList *reverbView;   // 2 buffers onto the mixer REVERB bus: read by the reverb source stage
+    AudioBufferList *echoView;     // 2 buffers onto the mixer ECHO bus: read by the echo source stage
 
     // Sub out: the sub stage runs on the engine output; its signal goes to `subChannels` device outputs
     // starting at `subOffset` (0 channels = no sub device). Set before the AUHAL starts.
@@ -96,8 +97,10 @@ void mb_io_set_monitor(MBIO *io, MBMonitorStage *monitor, uint32_t monOffset, ui
 void mb_io_set_recorder(MBIO *io, MBRecorder *recorder);
 /// Stable pointer (valid while allocated) for mb_app_set_source.
 const AudioBufferList *mb_io_app_view(const MBIO *io);
-/// The FX bus view (2 buffers, valid while a mixer is attached) for mb_app_set_source of the FX source.
-const AudioBufferList *mb_io_fx_view(const MBIO *io);
+/// The REVERB / ECHO bus views (2 buffers, valid while a mixer is attached) for mb_app_set_source of
+/// the reverb and echo source stages.
+const AudioBufferList *mb_io_reverb_view(const MBIO *io);
+const AudioBufferList *mb_io_echo_view(const MBIO *io);
 /// The MAIN bus view the engine's input node serves (tests / debugging).
 const AudioBufferList *mb_io_main_view(const MBIO *io);
 void mb_io_deallocate(MBIO *io);

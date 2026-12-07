@@ -30,14 +30,16 @@ public struct StripMeters: Equatable, Sendable {
     public init() {}
 }
 
-/// Mixer bus meters. `fx` is the FX send sum (into delay/reverb), `fxReturn` what comes back into MAIN,
-/// `monitor` the monitor device output (post level/limiter).
+/// Mixer bus meters. `reverb` / `echo` are the send sums into each effect, `reverbReturn` /
+/// `echoReturn` what comes back into MAIN, `monitor` the monitor device output (post level/limiter).
 public struct BusMeters: Equatable, Sendable {
     public var main = MeterReading.silent
     public var mon = MeterReading.silent
     public var sub = MeterReading.silent
-    public var fx = MeterReading.silent
-    public var fxReturn = MeterReading.silent
+    public var reverb = MeterReading.silent
+    public var reverbReturn = MeterReading.silent
+    public var echo = MeterReading.silent
+    public var echoReturn = MeterReading.silent
     public var monitor = MeterReading.silent
     public init() {}
 }
@@ -122,11 +124,13 @@ public struct SessionInfo: Equatable, Sendable {
 }
 
 /// Owns the audio: the C mixer (8 strips + buses, run inside the IO callback) and the AVAudioEngine
-/// graph that finishes MAIN (FX bus delay/reverb, main PEQ, limiter, master). Main-thread only; the
+/// graph that finishes MAIN (reverb and echo returns, main PEQ, limiter, master). Main-thread only; the
 /// audio thread only ever sees the C kernels.
 ///
-///   capture → mb_mixer_process ─ MAIN ──→ inputNode ───────────────────────────┐
-///                              ─ FX ───→ FX source → delay → reverb → FX return ┤→ bus → main PEQ → limiter → master
+///   capture → mb_mixer_process ─ MAIN ──→ inputNode ──────────────────────────────────────┐
+///                              ─ REVERB → source → (+ echo → reverb) → FDN → reverb return ┤→ bus → main PEQ → limiter → master
+///                              ─ ECHO ─→ source → delay ─┬→ echo return ─────────────────┘
+///                                                        └→ echo → reverb send
 ///                              ─ SUB ──→ sub (aux mode)          (crossover mode: from MAIN after master)
 ///                              ─ MON ──→ monitor stage → monitor device
 @MainActor
@@ -299,8 +303,10 @@ public final class AudioEngineManager {
     private var deviceListeners: [(AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
     private var aggregate: AggregateDevice?
     private var outputUnit: OutputStageUnit?
-    private var fxSourceUnit: AppSourceUnit?
-    private var fxReturnUnit: GainStageUnit?
+    private var reverbUnit: ReverbStageUnit?
+    private var reverbReturnUnit: GainStageUnit?
+    private var echoReturnUnit: GainStageUnit?
+    private var echoToReverbUnit: GainStageUnit?
     /// The mixer is permanent (~1.3 MB, allocated once); its buffers/kernels are (re)allocated per run.
     private let mixerKernel: UnsafeMutablePointer<MBMixer> = {
         let m = UnsafeMutablePointer<MBMixer>.allocate(capacity: 1)
@@ -321,7 +327,7 @@ public final class AudioEngineManager {
     @ObservationIgnored private var keySourceFlags = [Bool](repeating: false, count: AudioEngineManager.channelCount)
     private var stripInHold = [PeakHold](repeating: PeakHold(), count: AudioEngineManager.channelCount)
     private var stripOutHold = [PeakHold](repeating: PeakHold(), count: AudioEngineManager.channelCount)
-    private var busHold = [PeakHold](repeating: PeakHold(), count: 5)
+    private var busHold = [PeakHold](repeating: PeakHold(), count: 7)
     @ObservationIgnored var suppressRoutingRestart = false
     private var ioDevice = AudioDeviceID(kAudioObjectUnknown)
     private var activeInputUID: String?
@@ -686,35 +692,58 @@ public final class AudioEngineManager {
             try hardware.bind(engine: engine, micFormat: stereo)
 
             let outAV = try await AVAudioUnit.instantiate(with: StageUnits.outputDescription, options: [])
-            let fxSrcAV = try await AVAudioUnit.instantiate(with: StageUnits.fxSourceDescription, options: [])
-            let fxRetAV = try await AVAudioUnit.instantiate(with: StageUnits.gainDescription, options: [])
+            let revSrcAV = try await AVAudioUnit.instantiate(with: StageUnits.busSourceDescription, options: [])
+            let echoSrcAV = try await AVAudioUnit.instantiate(with: StageUnits.busSourceDescription, options: [])
+            let reverbAV = try await AVAudioUnit.instantiate(with: StageUnits.reverbDescription, options: [])
+            let revRetAV = try await AVAudioUnit.instantiate(with: StageUnits.gainDescription, options: [])
+            let echoRetAV = try await AVAudioUnit.instantiate(with: StageUnits.gainDescription, options: [])
+            let echoToRevAV = try await AVAudioUnit.instantiate(with: StageUnits.gainDescription, options: [])
             guard myGeneration == generation else { return }
-            guard let outStage = outAV.auAudioUnit as? OutputStageUnit, let fxSrc = fxSrcAV.auAudioUnit as? AppSourceUnit,
-                  let fxRet = fxRetAV.auAudioUnit as? GainStageUnit else {
+            guard let outStage = outAV.auAudioUnit as? OutputStageUnit,
+                  let revSrc = revSrcAV.auAudioUnit as? AppSourceUnit, let echoSrc = echoSrcAV.auAudioUnit as? AppSourceUnit,
+                  let reverbStage = reverbAV.auAudioUnit as? ReverbStageUnit,
+                  let revRet = revRetAV.auAudioUnit as? GainStageUnit, let echoRet = echoRetAV.auAudioUnit as? GainStageUnit,
+                  let echoToRev = echoToRevAV.auAudioUnit as? GainStageUnit else {
                 throw Failure("Không nạp được DSP stage nội bộ.")
             }
             outputUnit = outStage
-            fxSourceUnit = fxSrc
-            fxReturnUnit = fxRet
-            // The FX source reads the mixer FX bus of the same cycle (the mixer ran before the engine).
-            mb_app_set_source(fxSrc.kernel, hardware.fxView)
-            mb_app_set(fxSrc.kernel, 0, 0, false)
+            reverbUnit = reverbStage
+            reverbReturnUnit = revRet
+            echoReturnUnit = echoRet
+            echoToReverbUnit = echoToRev
+            if reverbStage.kernel.pointee.reverb == nil { record("REVERB: kernel allocation failed, the reverb stays silent") }
+            // The sources read the mixer buses of the same cycle (the mixer ran before the engine).
+            mb_app_set_source(revSrc.kernel, hardware.reverbView)
+            mb_app_set(revSrc.kernel, 0, 0, false)
+            mb_app_set_source(echoSrc.kernel, hardware.echoView)
+            mb_app_set(echoSrc.kernel, 0, 0, false)
             let fx = BusEffects()
             busFX = fx
             pushParameters()
 
-            // MAIN bus (input node) ─────────────────────────────────────────────┐
-            // FX bus → FX source → delay → reverb (100 % wet) → FX return ───────┤ bus → main PEQ → limiter → master → out
+            // MAIN bus (input node) ───────────────────────────────────────────────────────┐ in 0
+            // REVERB → source → reverbIn ─→ FDN (100 % wet) → reverb return ────────────────┤ in 1
+            // ECHO → source → delay (100 % wet) ─┬→ echo return ───────────────────────────┤ in 2 → bus → main PEQ → limiter → master → out
+            //                                    └→ echo → reverb send → reverbIn
+            // Both split paths are plain effects at one format and meet again at `bus`, as the engine requires.
             let bus = AVAudioMixerNode()
+            let reverbIn = AVAudioMixerNode()
             let mainEQ = BusEffects.makePEQ()
             BusEffects.configure(mainEQ, self.mainEQ)
             mainEQNode = mainEQ
-            [bus, fxSrcAV, fx.delay, fx.reverb, fxRetAV, mainEQ, fx.limiter, outAV].forEach(engine.attach)
+            [bus, reverbIn, revSrcAV, echoSrcAV, reverbAV, revRetAV, echoRetAV, echoToRevAV, fx.delay, mainEQ, fx.limiter, outAV]
+                .forEach(engine.attach)
             engine.connect(engine.inputNode, to: bus, fromBus: 0, toBus: 0, format: stereo)
-            engine.connect(fxSrcAV, to: fx.delay, format: stereo)
-            engine.connect(fx.delay, to: fx.reverb, format: stereo)
-            engine.connect(fx.reverb, to: fxRetAV, format: stereo)
-            engine.connect(fxRetAV, to: bus, fromBus: 0, toBus: 1, format: stereo)
+            engine.connect(revSrcAV, to: reverbIn, fromBus: 0, toBus: 0, format: stereo)
+            engine.connect(echoToRevAV, to: reverbIn, fromBus: 0, toBus: 1, format: stereo)
+            engine.connect(reverbIn, to: reverbAV, format: stereo)
+            engine.connect(reverbAV, to: revRetAV, format: stereo)
+            engine.connect(revRetAV, to: bus, fromBus: 0, toBus: 1, format: stereo)
+            engine.connect(echoSrcAV, to: fx.delay, format: stereo)
+            engine.connect(fx.delay, to: [AVAudioConnectionPoint(node: echoRetAV, bus: 0), AVAudioConnectionPoint(node: echoToRevAV, bus: 0)],
+                           fromBus: 0, format: stereo)
+            engine.connect(echoRetAV, to: bus, fromBus: 0, toBus: 2, format: stereo)
+            record("FX graph: delay output feeds \(engine.outputConnectionPoints(for: fx.delay, outputBus: 0).count) nodes (echo return, echo → reverb)")
             engine.connect(bus, to: mainEQ, format: stereo)
             engine.connect(mainEQ, to: fx.limiter, format: stereo)
             engine.connect(fx.limiter, to: outAV, format: stereo)
@@ -782,8 +811,10 @@ public final class AudioEngineManager {
         engine = nil
         mb_mixer_deallocate(mixerKernel)   // after the AUHAL stopped: nothing renders any more
         outputUnit = nil
-        fxSourceUnit = nil
-        fxReturnUnit = nil
+        reverbUnit = nil
+        reverbReturnUnit = nil
+        echoReturnUnit = nil
+        echoToReverbUnit = nil
         busFX = nil
         mainEQNode = nil
         channelActive = [Bool](repeating: false, count: Self.channelCount)
@@ -869,14 +900,22 @@ public final class AudioEngineManager {
             StripPush.push(strip(i), mixer.channels[i], old: previous, fsAllowed: fsAllowed, tuneAllowed: tuneAllowed,
                            oldFSAllowed: oldFSAllowed, oldTuneAllowed: oldTuneAllowed)
         }
-        if old?.fx != mixer.fx || old?.limiter != mixer.limiter {
-            busFX?.apply(mixer.fx, limiter: mixer.limiter)
-            pushFXReturn()
+        if old?.reverb != mixer.reverb || old?.echo != mixer.echo || old?.limiter != mixer.limiter {
+            pushEffects()
         }
     }
 
-    private func pushFXReturn() {
-        if let k = fxReturnUnit?.kernel { mb_gain_set(k, mixer.fx.returnDb, mixer.fx.returnsSilence) }
+    private func pushEffects() {
+        busFX?.apply(echo: mixer.echo, limiter: mixer.limiter)
+        let r = mixer.reverb, e = mixer.echo
+        if let k = reverbUnit?.kernel {
+            var p = r.kernelParams
+            mb_reverb_stage_set_params(k, &p)
+            mb_reverb_stage_set_enabled(k, r.enabled)
+        }
+        if let k = reverbReturnUnit?.kernel { mb_gain_set(k, r.returnDb, r.returnsSilence) }
+        if let k = echoReturnUnit?.kernel { mb_gain_set(k, e.returnDb, e.returnsSilence) }
+        if let k = echoToReverbUnit?.kernel { mb_gain_set(k, e.toReverbDb, !e.feedsReverb) }
     }
 
     private func routingChanged(from old: [ChannelRouting]) {
@@ -917,8 +956,7 @@ public final class AudioEngineManager {
         pushMixer(old: nil)
         pushAllRouting()
         pushSub()
-        busFX?.apply(mixer.fx, limiter: mixer.limiter)
-        pushFXReturn()
+        pushEffects()
         mb_monitor_set_level(monitorKernel, monitorLevelDb)
         mb_monitor_set_muted(monitorKernel, monitorMuted)
         mb_monitor_set_panic(monitorKernel, isMuted)
@@ -1428,11 +1466,14 @@ public final class AudioEngineManager {
             live.buses.main = bus(MBBusMain, 0)
             live.buses.mon = bus(MBBusMon, 1)
             live.buses.sub = bus(MBBusSub, 2)
-            live.buses.fx = bus(MBBusFX, 3)
+            live.buses.reverb = bus(MBBusReverb, 3)
+            live.buses.echo = bus(MBBusEcho, 5)
         }
-        if let k = fxReturnUnit?.kernel {
-            live.buses.fxReturn = busHold[4].update(MeterReading(peak: mb_gain_peak(k), rms: mb_gain_rms(k)), clips: mb_gain_clips(k), now: now)
+        func ret(_ k: UnsafeMutablePointer<MBGainStage>, _ h: Int) -> MeterReading {
+            busHold[h].update(MeterReading(peak: mb_gain_peak(k), rms: mb_gain_rms(k)), clips: mb_gain_clips(k), now: now)
         }
+        if let k = reverbReturnUnit?.kernel { live.buses.reverbReturn = ret(k, 4) }
+        if let k = echoReturnUnit?.kernel { live.buses.echoReturn = ret(k, 6) }
         if monitorActive {
             live.buses.monitor = monitorHold.update(MeterReading(peak: mb_monitor_peak(monitorKernel), rms: mb_monitor_rms(monitorKernel)),
                                                     clips: mb_monitor_clips(monitorKernel), now: now)
@@ -1514,8 +1555,9 @@ public final class AudioEngineManager {
             if ch.eq.enabled && !ch.eq.isFlat { parts.append("EQ") }
             if ch.compressor.enabled { parts.append(String(format: "comp %.0f dB %.1f:1", ch.compressor.thresholdDb, ch.compressor.ratio)) }
             let s = ch.sends
-            parts.append(String(format: "→ MAIN %@, MON %.0f%@, SUB %.0f%@, FX %.1f%@", s.main ? "on" : "off",
-                                s.monDb, s.monPre ? " pre" : "", s.subDb, s.subPre ? " pre" : "", s.fxDb, s.fxPre ? " pre" : ""))
+            parts.append(String(format: "→ MAIN %@, MON %.0f%@, SUB %.0f%@, REV %.1f%@, ECHO %.1f%@", s.main ? "on" : "off",
+                                s.monDb, s.monPre ? " pre" : "", s.subDb, s.subPre ? " pre" : "", s.revDb, s.revPre ? " pre" : "",
+                                s.echoDb, s.echoPre ? " pre" : ""))
             return parts.joined(separator: ", ")
         }
     }
@@ -1551,10 +1593,14 @@ public final class AudioEngineManager {
         lines.append(String(format: "Params: muted %@, master %.1f dB, main out %@, monitor %.1f dB%@ (%@), sub %@ (%@)",
                             isMuted ? "yes" : "no", masterVolumeDb, mainOutMuted ? "MUTE" : "on", monitorLevelDb, monitorMuted ? " MUTE" : "",
                             monitorActive ? "active" : (monitorStatus ?? "none"), sub.source.rawValue, subActive ? "active" : (subStatus ?? "none")))
-        let f = mixer.fx
-        lines.append(String(format: "FX bus: delay %@ %.0f ms fb %.0f%%, reverb %@ %@, return %.1f dB%@",
-                            f.delay.enabled ? "on" : "off", f.delay.timeMs, f.delay.feedbackPercent, f.reverb.enabled ? "on" : "off",
-                            f.reverb.preset.rawValue, f.returnDb, f.returnsSilence ? " (silent)" : ""))
+        let r = mixer.reverb, e = mixer.echo
+        lines.append(String(format: "Reverb: %@ %@ (pre %.0f ms, size %.2f, decay %.2f s, damp %.2f, cut %.0f–%.0f Hz, width %.2f, ER %.2f, mod %.2f), return %.1f dB%@, faults %llu",
+                            r.enabled ? "on" : "off", r.preset?.rawValue ?? "custom", r.preDelayMs, r.size, r.decaySeconds, r.damping,
+                            r.lowCutHz, r.highCutHz, r.width, r.earlyLevel, r.modDepth, r.returnDb, r.returnsSilence ? " (silent)" : "",
+                            reverbUnit?.kernel.pointee.reverb.map { mb_reverb_faults($0) } ?? 0))
+        lines.append(String(format: "Echo: %@ %.0f ms fb %.0f%% lp %.0f Hz, into reverb %@ %.1f dB, return %.1f dB%@",
+                            e.enabled ? "on" : "off", e.timeMs, e.feedbackPercent, e.lowPassCutoff, e.toReverb ? "on" : "off",
+                            e.toReverbDb, e.returnDb, e.returnsSilence ? " (silent)" : ""))
         lines.append(contentsOf: channelSummary())
         lines.append(keySummary())
         let rec = recording

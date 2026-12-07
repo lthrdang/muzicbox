@@ -49,10 +49,10 @@ import MuzicBoxCore
             #expect(!ch.highPass.enabled && !ch.gate.enabled && !ch.preampComp.enabled && !ch.feedback.enabled)
             #expect(ch.notches.isEmpty && !ch.autotune.enabled && !ch.compressor.enabled)
             #expect(ch.eq.enabled && ch.eq.isFlat && ch.eq == PEQ())
-            #expect(ch.sends.monDb == -90 && ch.sends.subDb == -90 && ch.sends.fxDb == -90 && ch.sends.main)
+            #expect(ch.sends.monDb == -90 && ch.sends.subDb == -90 && ch.sends.revDb == -90 && ch.sends.echoDb == -90 && ch.sends.main)
             #expect(ch.inputGainDb == 0 && ch.balance == 0 && !ch.invert)
         }
-        #expect(m.fx.returnMuted && m.fx.returnsSilence)
+        #expect(m.reverb.returnMuted && m.reverb.returnsSilence && m.echo.returnMuted && m.echo.returnsSilence)
         #expect(!m.advancedEffectsActive(routing: LaunchState.simpleRouting))
     }
 
@@ -139,11 +139,19 @@ import MuzicBoxCore
         m.channels[1].gate.enabled = true
         #expect(m.advancedEffectsActive(routing: routing))
         m = PresetStore.simpleScene
-        m.channels[1].sends.fxDb = -10
-        #expect(!m.advancedEffectsActive(routing: routing), "FX return muted")
-        m.fx.returnMuted = false
-        m.fx.reverb.enabled = true
+        m.channels[1].sends.revDb = -10
+        #expect(!m.advancedEffectsActive(routing: routing), "reverb return muted")
+        m.reverb.returnMuted = false
+        m.reverb.enabled = true
         #expect(m.advancedEffectsActive(routing: routing))
+        m = PresetStore.simpleScene
+        m.channels[1].sends.echoDb = -10
+        m.echo.enabled = true
+        #expect(!m.advancedEffectsActive(routing: routing), "echo return muted")
+        m.echo.toReverb = true
+        m.reverb.enabled = true
+        m.reverb.returnMuted = false
+        #expect(m.advancedEffectsActive(routing: routing), "echo heard through the reverb")
         m = PresetStore.simpleScene
         m.channels[1].sends.main = false
         #expect(m.advancedEffectsActive(routing: routing), "CH 2 off MAIN is silent in simple mode")

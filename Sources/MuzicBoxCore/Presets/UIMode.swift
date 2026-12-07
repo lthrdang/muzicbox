@@ -81,14 +81,17 @@ public struct LaunchState: Equatable, Sendable {
 }
 
 extension MixerSettings {
-    /// A processor, or an FX send with an audible return, is on for a channel that has a source:
+    /// A processor, or a reverb / echo send that is heard, is on for a channel that has a source:
     /// simple mode hides these controls, so it points the user to Advanced.
     public func advancedEffectsActive(routing: [ChannelRouting]) -> Bool {
-        channels.indices.contains { i in
+        let reverbHeard = !reverb.returnsSilence
+        let echoHeard = !echo.returnsSilence || (echo.feedsReverb && reverbHeard)
+        return channels.indices.contains { i in
             guard i < routing.count, !routing[i].source.isOff else { return false }
             let ch = channels[i]
             return !ch.sends.main || ch.highPass.enabled || ch.gate.enabled || ch.preampComp.enabled || ch.feedback.enabled
-                || ch.autotune.enabled || ch.compressor.enabled || (ch.sends.fxDb > -90 && !fx.returnsSilence)
+                || ch.autotune.enabled || ch.compressor.enabled
+                || (ch.sends.revDb > -90 && reverbHeard) || (ch.sends.echoDb > -90 && echoHeard)
         }
     }
 }

@@ -31,11 +31,12 @@ import Testing
         #expect(ch.inputGainDb == 4 && ch.highPass == old.highPass && ch.gate == old.gate && ch.preampComp == old.preampComp)
         #expect(ch.feedback == old.feedback && ch.notches == old.notches && ch.autotune == old.autotune)
         #expect(ch.eq == old.eq && ch.compressor == old.compressor)
-        // FX: parameters moved; the old mixes became CH 1's send (delay 10 % + reverb 20 % → W = 0.28).
-        #expect(m.fx.delay.enabled && m.fx.delay.timeMs == 180 && m.fx.delay.feedbackPercent == 20 && m.fx.delay.lowPassCutoff == 6000)
-        #expect(m.fx.reverb.enabled && m.fx.reverb.preset == .mediumHall)
-        let w: Float = 1 - 0.9 * 0.8
-        #expect(abs(ch.sends.fxDb - 20 * log10(w / (1 - w))) < 0.01, "fx send \(ch.sends.fxDb)")
+        // Delay → echo, reverb preset → reverb parameters; each old mix became CH 1's own send to that effect.
+        #expect(m.echo.enabled && m.echo.timeMs == 180 && m.echo.feedbackPercent == 20 && m.echo.lowPassCutoff == 6000)
+        #expect(!m.echo.toReverb)
+        #expect(m.reverb.enabled && m.reverb.preset == .mediumHall)
+        #expect(abs(ch.sends.revDb - 20 * log10(Float(0.2) / 0.8)) < 0.01, "reverb send \(ch.sends.revDb)")
+        #expect(abs(ch.sends.echoDb - 20 * log10(Float(0.1) / 0.9)) < 0.01, "echo send \(ch.sends.echoDb)")
         #expect(ch.sends.main && ch.sends.monDb <= -90 && ch.sends.subDb <= -90)
         // CH 2 from appChannel: trim + 3-band EQ → PEQ with the same response.
         let app = m.channels[1]
@@ -45,7 +46,7 @@ import Testing
         for f in [60.0, 400, 1000, 3000, 12_000] {
             #expect(abs(Response.eqDb(old.appChannel.eq, at: f) - Response.peqDb(app.eq, at: f)) < 0.3, "CH 2 EQ at \(f) Hz")
         }
-        #expect(app.sends.fxDb <= -90, "app channel had no reverb")
+        #expect(app.sends.revDb <= -90 && app.sends.echoDb <= -90, "app channel had no reverb or delay")
         // CH 3–8 neutral, limiter kept.
         #expect(m.channels[2...].allSatisfy { !$0.highPass.enabled && !$0.compressor.enabled && !$0.feedback.enabled })
         #expect(m.limiter == old.limiter)
@@ -76,8 +77,9 @@ import Testing
         #expect(k.mixer.channels[0].highPass.frequency == 90)
         // Ballad: delay 14 % + reverb 35 %.
         let b = PresetStore.builtIns.first { $0.name == "Ballad nhiều reverb" }!
-        let w: Float = 1 - 0.86 * 0.65
-        #expect(abs(b.mixer.channels[0].sends.fxDb - 20 * log10(w / (1 - w))) < 0.01)
+        #expect(abs(b.mixer.channels[0].sends.revDb - 20 * log10(Float(0.35) / 0.65)) < 0.01)
+        #expect(abs(b.mixer.channels[0].sends.echoDb - 20 * log10(Float(0.14) / 0.86)) < 0.01)
+        #expect(b.mixer.reverb.preset == .largeHall2 && b.mixer.echo.timeMs == 320)
     }
 
     @Test func sceneRoundTripsThroughJSON() throws {
@@ -88,8 +90,11 @@ import Testing
         m.channels[3].sends.monDb = -3
         m.channels[3].sends.subPre = true
         m.channels[5].eq.highMid.gainDb = 4.5
-        m.fx.returnDb = -2
-        m.fx.reverb.preset = .plate
+        m.reverb.returnDb = -2
+        m.reverb.load(.plate)
+        m.reverb.decaySeconds = 2.37
+        m.echo.toReverb = true
+        m.channels[3].sends.echoDb = -7.5
         let data = try JSONEncoder().encode(m)
         #expect(try JSONDecoder().decode(MixerSettings.self, from: data) == m)
         #expect(try MixerSettings.decodeLenient(from: data) == m)
@@ -100,17 +105,19 @@ import Testing
     }
 
     @Test func partialJSONKeepsDefaultsAndPadsChannels() throws {
-        let json = #"{"channels": [{"inputGainDb": 6, "sends": {"fxDb": -12}}, {"name": "Nhạc", "bogus": 1}, "garbage"], "fx": {"returnDb": -4}, "future": true}"#
+        let json = #"{"channels": [{"inputGainDb": 6, "sends": {"revDb": -12}}, {"name": "Nhạc", "bogus": 1}, "garbage"], "reverb": {"returnDb": -4}, "future": true}"#
         let m = try MixerSettings.decodeLenient(from: Data(json.utf8))
         let d = MixerSettings()
         #expect(m.channels.count == 8)
-        #expect(m.channels[0].inputGainDb == 6 && m.channels[0].sends.fxDb == -12)
+        #expect(m.channels[0].inputGainDb == 6 && m.channels[0].sends.revDb == -12)
         #expect(m.channels[0].highPass == d.channels[0].highPass, "missing key → CH 1's default (the mic chain)")
         #expect(m.channels[0].sends.monPre, "missing nested key → default")
         #expect(m.channels[1].name == "Nhạc" && m.channels[1].eq == d.channels[1].eq)
         #expect(m.channels[2] == d.channels[2], "undecodable entry → default")
         #expect(Array(m.channels[3...]) == Array(d.channels[3...]), "padded")
-        #expect(m.fx.returnDb == -4 && m.fx.reverb == d.fx.reverb)
+        var r = d.reverb
+        r.returnDb = -4
+        #expect(m.reverb == r && m.echo == d.echo)
         // Truncated to 8.
         let ten = "{\"channels\": [" + Array(repeating: "{}", count: 10).joined(separator: ",") + "]}"
         #expect(try MixerSettings.decodeLenient(from: Data(ten.utf8)).channels.count == 8)
@@ -123,9 +130,10 @@ import Testing
         let old = ChainSettings()
         var mic = ChannelSettings(chain: old)
         mic.name = "MIC"
-        mic.sends.fxDb = MixerSettings.fxSendDb(delay: old.delay, reverb: old.reverb)
+        mic.sends.revDb = MixerSettings.sendDb(mixPercent: old.reverb.mixPercent)
         #expect(m.channels[0] == mic)
-        #expect(abs(m.channels[0].sends.fxDb - (-19.085)) < 0.01, "reverb 10 % → −19.1 dB")
+        #expect(abs(m.channels[0].sends.revDb - (-19.085)) < 0.01, "reverb 10 % → −19.1 dB")
+        #expect(m.channels[0].sends.echoDb == -90, "the delay is off in the old default chain")
         #expect(m.channels[0].feedback.enabled && m.channels[0].compressor.enabled && m.channels[0].highPass.enabled)
         #expect(!m.channels[1].feedback.enabled && !m.channels[1].compressor.enabled && !m.channels[1].highPass.enabled)
         let r = ChannelRouting.defaults(appSource: .allApps)
@@ -139,19 +147,28 @@ import Testing
         #expect(ChannelRouting.normalized([ChannelRouting(faderDb: 40)])[0].faderDb == 10)
     }
 
-    @Test func fxSendFormula() {
-        #expect(MixerSettings.fxSendDb(delayMix: 0, delayOn: false, reverbMix: 50, reverbOn: true) == 0)
-        #expect(abs(MixerSettings.fxSendDb(delayMix: 12, delayOn: false, reverbMix: 35, reverbOn: true) - (-5.37)) < 0.01,
-                "disabled delay does not count")
-        #expect(MixerSettings.fxSendDb(delayMix: 0, delayOn: true, reverbMix: 0, reverbOn: true) == -90)
-        #expect(MixerSettings.fxSendDb(delayMix: 0, delayOn: false, reverbMix: 95, reverbOn: true) == 10, "clamped")
-        // Both off: the mixes still count (re-enabling restores the level; the return is silent meanwhile).
-        #expect(abs(MixerSettings.fxSendDb(delayMix: 0, delayOn: false, reverbMix: 10, reverbOn: false) - (-19.085)) < 0.01)
-        var fx = FXBusSettings()
-        fx.reverb.enabled = false
-        #expect(fx.returnsSilence)
-        fx.delay.enabled = true
-        #expect(!fx.returnsSilence)
+    @Test func sendFormula() {
+        #expect(MixerSettings.sendDb(mixPercent: 50) == 0)
+        #expect(abs(MixerSettings.sendDb(mixPercent: 35) - (-5.37)) < 0.01)
+        #expect(MixerSettings.sendDb(mixPercent: 0) == -90)
+        #expect(MixerSettings.sendDb(mixPercent: 95) == 10, "clamped")
+        var d = ChainSettings.Delay(), r = ChainSettings.Reverb()
+        d.enabled = false; d.mixPercent = 12; r.enabled = true; r.mixPercent = 35
+        #expect(MixerSettings.legacySends(delay: d, reverb: r).echo == -90, "disabled delay does not count")
+        // Both off: the mixes still count (re-enabling restores the level; the returns are silent meanwhile).
+        r.enabled = false
+        let both = MixerSettings.legacySends(delay: d, reverb: r)
+        #expect(abs(both.rev - (-5.37)) < 0.01 && abs(both.echo - MixerSettings.sendDb(mixPercent: 12)) < 0.01)
+        var rv = ReverbSettings()
+        rv.enabled = false
+        #expect(rv.returnsSilence)
+        rv.enabled = true
+        #expect(!rv.returnsSilence)
+        var e = EchoSettings()
+        #expect(e.returnsSilence && !e.feedsReverb)
+        e.enabled = true
+        e.toReverb = true
+        #expect(!e.returnsSilence && e.feedsReverb)
         // Inverse.
         #expect(MixerSettings.legacyMixPercent(fromSendDb: 0) == 50)
         #expect(abs(MixerSettings.legacyMixPercent(fromSendDb: -19.085) - 10) < 0.05)
@@ -263,8 +280,10 @@ import Testing
         #expect(e.mixer == expected, "nothing else moved")
         e.mixer.channels[1].inputGainDb = 6
         #expect(e.mixer.channels[1].inputGainDb == 6)
-        e.mixer.fx.delay.timeMs = 375
-        #expect(e.mixer.fx.delay.timeMs == 375)
+        e.mixer.echo.timeMs = 375
+        #expect(e.mixer.echo.timeMs == 375)
+        e.mixer.reverb.load(.cathedral)
+        #expect(e.mixer.reverb.preset == .cathedral)
     }
 }
 

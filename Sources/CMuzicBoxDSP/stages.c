@@ -583,6 +583,81 @@ void mb_gain_set(MBGainStage *s, float levelDb, bool muted) {
     mb_store_i32(&s->muted, muted ? 1 : 0);
 }
 
+// MARK: - Reverb stage
+
+void mb_reverb_stage_init(MBReverbStage *s) {
+    memset(s, 0, sizeof(*s));
+    s->sampleRate = 48000.0;
+    s->reverb = mb_reverb_create();
+}
+
+void mb_reverb_stage_destroy(MBReverbStage *s) {
+    mb_reverb_stage_deallocate(s);
+    mb_reverb_destroy(s->reverb);
+    s->reverb = NULL;
+}
+
+bool mb_reverb_stage_allocate(MBReverbStage *s, uint32_t inChannels, uint32_t outChannels, uint32_t maxFrames, double sampleRate) {
+    mb_reverb_stage_deallocate(s);
+    s->sampleRate = sampleRate > 0 ? sampleRate : 48000.0;
+    s->wetStep = (float)(1.0 / (0.010 * s->sampleRate));
+    s->wet = 0.0f;
+    s->ran = 0;
+    if (s->reverb) mb_reverb_reset(s->reverb, s->sampleRate);
+    s->scratch = (float *)calloc(maxFrames ? maxFrames : 1, sizeof(float));
+    if (!s->scratch) return false;
+    return mb_inbuffer_alloc(&s->in, inChannels, outChannels, maxFrames);
+}
+
+void mb_reverb_stage_deallocate(MBReverbStage *s) {
+    mb_inbuffer_free(&s->in);
+    free(s->scratch);
+    s->scratch = NULL;
+}
+
+AudioBufferList *mb_reverb_stage_prepare(MBReverbStage *s, uint32_t frames) { return mb_inbuffer_prepare(&s->in, frames); }
+
+void mb_reverb_stage_process(MBReverbStage *s, const AudioBufferList *in, AudioBufferList *out, uint32_t frames) {
+    route_output(&s->in, out, frames);
+    const uint32_t inCh = in->mNumberBuffers, outCh = out->mNumberBuffers;
+    if (outCh == 0) return;
+    for (uint32_t c = 2; c < outCh; c++)
+        if (out->mBuffers[c].mData) memset(out->mBuffers[c].mData, 0, frames * sizeof(float));
+    float *oL = (float *)out->mBuffers[0].mData;
+    float *oR = outCh > 1 ? (float *)out->mBuffers[1].mData : s->scratch;
+    if (!oL || !oR || (outCh == 1 && frames > s->in.capacity)) return;
+    const float target = (mb_load_i32(&s->enabled) && s->reverb) ? 1.0f : 0.0f;
+    if (s->wet == 0.0f && target == 0.0f) {
+        memset(oL, 0, frames * sizeof(float));
+        if (outCh > 1) memset(oR, 0, frames * sizeof(float));
+        s->ran = 0;
+        return;
+    }
+    if (s->wet == 0.0f) mb_reverb_clear(s->reverb);
+    const float *iL = inCh > 0 ? (const float *)in->mBuffers[0].mData : NULL;
+    const float *iR = inCh > 1 ? (const float *)in->mBuffers[1].mData : NULL;
+    if (!iL) {
+        memset(oL, 0, frames * sizeof(float));
+        iL = oL;
+        iR = NULL;
+    }
+    mb_reverb_process(s->reverb, iL, iR, oL, oR, frames);
+    float w = s->wet;
+    const float step = s->wetStep;
+    for (uint32_t i = 0; i < frames; i++) {
+        if (w < target) { w += step; if (w > target) w = target; }
+        else if (w > target) { w -= step; if (w < target) w = target; }
+        oL[i] *= w;
+        oR[i] *= w;
+    }
+    s->wet = w;
+    s->ran = 1;
+}
+
+void mb_reverb_stage_set_enabled(MBReverbStage *s, bool enabled) { mb_store_i32(&s->enabled, enabled ? 1 : 0); }
+void mb_reverb_stage_set_params(MBReverbStage *s, const MBReverbParams *p) { if (s->reverb) mb_reverb_set_params(s->reverb, p); }
+bool mb_reverb_stage_ran(const MBReverbStage *s) { return s->ran != 0; }
+
 float mb_gain_peak(const MBGainStage *s) { return mb_load_f(&s->meter.peak); }
 float mb_gain_rms(const MBGainStage *s) { return mb_load_f(&s->meter.rms); }
 uint64_t mb_gain_clips(const MBGainStage *s) { return mb_load_u64(&s->meter.clips); }
