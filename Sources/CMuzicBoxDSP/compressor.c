@@ -42,11 +42,7 @@ float mb_comp_gain_db(float x, float t, float r, float w) {
 
 void mb_comp_process(MBCompStage *s, const AudioBufferList *in, AudioBufferList *out, uint32_t frames) {
     uint32_t inCh = in->mNumberBuffers, outCh = out->mNumberBuffers;
-    for (uint32_t c = 0; c < outCh; c++) {
-        if (out->mBuffers[c].mData == NULL && c < s->in.storageChannels)
-            out->mBuffers[c].mData = s->in.storage + (size_t)c * s->in.capacity;
-        out->mBuffers[c].mDataByteSize = frames * sizeof(float);
-    }
+    if (!mb_inbuffer_route_output(&s->in, out, frames)) return;
     if (inCh == 0 || outCh == 0) return;
 
     const float t = mb_load_f(&s->thresholdDb), r = mb_load_f(&s->ratio), w = mb_load_f(&s->kneeDb);

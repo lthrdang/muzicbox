@@ -54,6 +54,26 @@ void mb_inbuffer_free(MBInBuffer *b);
 /// Resets `abl` to point at our storage with `frames` valid frames. NULL if frames > capacity.
 AudioBufferList *mb_inbuffer_prepare(MBInBuffer *b, uint32_t frames);
 
+/// Binds a stage's output: the host may hand over buffers with NULL mData ("render in place"), which
+/// are pointed at `b`'s storage, and every buffer's size is set to `frames`. False if a NULL buffer is
+/// left that the storage cannot cover (more output channels than allocated); the stage must then not
+/// process, so the buffers that do exist are zeroed instead of left stale. Real-time safe.
+static inline bool mb_inbuffer_route_output(const MBInBuffer *b, AudioBufferList *out, uint32_t frames) {
+    bool complete = true;
+    for (uint32_t c = 0; c < out->mNumberBuffers; c++) {
+        if (out->mBuffers[c].mData == NULL) {
+            if (c < b->storageChannels) out->mBuffers[c].mData = b->storage + (size_t)c * b->capacity;
+            else complete = false;
+        }
+        out->mBuffers[c].mDataByteSize = frames * sizeof(float);
+    }
+    if (complete) return true;
+    for (uint32_t c = 0; c < out->mNumberBuffers; c++) {
+        if (out->mBuffers[c].mData) __builtin_memset(out->mBuffers[c].mData, 0, frames * sizeof(float));
+    }
+    return false;
+}
+
 // MARK: - Meter (audio → UI)
 
 typedef struct {

@@ -42,11 +42,7 @@ AudioBufferList *mb_fs_prepare(MBFSStage *s, uint32_t frames) { return mb_inbuff
 
 void mb_fs_process(MBFSStage *s, const AudioBufferList *in, AudioBufferList *out, uint32_t frames) {
     uint32_t inCh = in->mNumberBuffers, outCh = out->mNumberBuffers;
-    for (uint32_t c = 0; c < outCh; c++) {
-        if (out->mBuffers[c].mData == NULL && c < s->in.storageChannels)
-            out->mBuffers[c].mData = s->in.storage + (size_t)c * s->in.capacity;
-        out->mBuffers[c].mDataByteSize = frames * sizeof(float);
-    }
+    if (!mb_inbuffer_route_output(&s->in, out, frames)) return;
     if (inCh == 0 || outCh == 0) return;
 
     // 1. Analysis tap: the stage's input, channel 0 (the chain carries the same mono signal on both).
