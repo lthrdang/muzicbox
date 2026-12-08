@@ -119,13 +119,15 @@ OSStatus mb_io_render(void *refCon, AudioUnitRenderActionFlags *flags, const Aud
     void *blockPtr = io->renderBlock;
     MBMixer *mixer = io->mixer;
     // No inputs captured (MIC OFF, no tap): there is no capture buffer and the AUHAL's input element
-    // is disabled, so AudioUnitRender(bus 1) must not be called at all.
-    AudioBufferList *capture = io->inputChannels > 0 ? mb_inbuffer_prepare(&io->capture, frames) : NULL;
+    // is disabled, so AudioUnitRender(bus 1) must not be called at all. The configuration is read
+    // once per cycle so every decision below sees the same values.
+    const bool captures = io->inputChannels > 0, micFromDevice = io->micFromDevice;
+    AudioBufferList *capture = captures ? mb_inbuffer_prepare(&io->capture, frames) : NULL;
     AudioBufferList *engineOut = mb_inbuffer_prepare(&io->engineOut, frames);
-    AudioBufferList *silence = (mixer || io->micFromDevice) ? NULL : mb_inbuffer_prepare(&io->micSilence, frames);
-    bool ready = blockPtr && (io->inputChannels == 0 || capture) && engineOut;
+    AudioBufferList *silence = (mixer || micFromDevice) ? NULL : mb_inbuffer_prepare(&io->micSilence, frames);
+    bool ready = blockPtr && (!captures || capture) && engineOut;
     if (mixer) ready = ready && io->mainView && io->reverbView && io->echoView && frames <= mixer->maxFrames;
-    else ready = ready && io->micView && (io->micFromDevice ? capture != NULL : silence != NULL);
+    else ready = ready && io->micView && (micFromDevice ? capture != NULL : silence != NULL);
     if (!ready) {
         if (rec) mb_rec_commit(rec, false);   // no tap ran: the take gets `frames` of silence
         zero_abl(ioData, frames);
@@ -133,8 +135,9 @@ OSStatus mb_io_render(void *refCon, AudioUnitRenderActionFlags *flags, const Aud
     }
 
     // 1. Inputs (mic and/or app taps): pull the device's input element (bus 1) for this same cycle.
+    // The HAL always passes a timestamp; without one there is nothing to pull, so count an input error.
     if (capture && !io->testCapture) {
-        OSStatus st = AudioUnitRender(io->unit, flags, ts, 1, frames, capture);
+        OSStatus st = ts ? AudioUnitRender(io->unit, flags, ts, 1, frames, capture) : kAudio_ParamError;
         if (st != noErr) {
             mb_add_u64(&io->inputErrors, 1);
             zero_abl(capture, frames);
@@ -156,7 +159,7 @@ OSStatus mb_io_render(void *refCon, AudioUnitRenderActionFlags *flags, const Aud
             }
             views[v]->mNumberBuffers = 2;
         }
-    } else if (io->micFromDevice) {
+    } else if (micFromDevice) {
         for (uint32_t c = 0; c < io->micChannels; c++) {
             io->micView->mBuffers[c] = capture->mBuffers[io->micOffset + c];
         }
