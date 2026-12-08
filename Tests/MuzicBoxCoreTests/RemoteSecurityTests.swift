@@ -34,7 +34,20 @@ import Testing
         var closedByServer: Bool
     }
 
-    static func raw(port: UInt16, _ bytes: Data, timeout: TimeInterval = 5) -> Reply {
+    /// Socket I/O blocks, so it runs on GCD, never on the Swift concurrency pool: the server's
+    /// handler runs in a `Task`, and a test holding a pool thread in `recv` while CPU-heavy suites
+    /// hold the rest starves it (CI saw 5 s timeouts with no reply).
+    private static let io = DispatchQueue(label: "RemoteSecurityTests.io", attributes: .concurrent)
+
+    /// The read timeout only bounds a hung test; replies normally take milliseconds. It is long so a
+    /// loaded runner that is slow to schedule the handler still gets a reply.
+    static func raw(port: UInt16, _ bytes: Data, timeout: TimeInterval = 30) async -> Reply {
+        await withCheckedContinuation { done in
+            io.async { done.resume(returning: rawBlocking(port: port, bytes, timeout: timeout)) }
+        }
+    }
+
+    private static func rawBlocking(port: UInt16, _ bytes: Data, timeout: TimeInterval) -> Reply {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { return Reply(status: nil, text: "socket failed", closedByServer: false) }
         defer { close(fd) }
@@ -73,38 +86,38 @@ import Testing
     }
 
     static func request(port: UInt16, _ method: String, _ target: String, headers: [String: String] = [:],
-                        body: Data = Data()) -> Reply {
+                        body: Data = Data()) async -> Reply {
         var head = "\(method) \(target) HTTP/1.1\r\nHost: 127.0.0.1\r\n"
         for (k, v) in headers { head += "\(k): \(v)\r\n" }
         if !body.isEmpty { head += "Content-Length: \(body.count)\r\n" }
         head += "\r\n"
-        return raw(port: port, Data(head.utf8) + body)
+        return await raw(port: port, Data(head.utf8) + body)
     }
 
     @Test func missingAndWrongPINAreRejected() async throws {
         let f = try await Fixture()
         defer { f.server.stop() }
-        #expect(Self.request(port: f.port, "GET", "/api/auth").status == 401, "no pin")
-        #expect(Self.request(port: f.port, "GET", "/api/auth?pin=").status == 401, "empty pin")
-        #expect(Self.request(port: f.port, "GET", "/api/auth?pin=0000").status == 401, "wrong pin")
-        #expect(Self.request(port: f.port, "POST", "/api/cmd", body: Data(#"{"action":"panic"}"#.utf8)).status == 401,
+        #expect(await Self.request(port: f.port, "GET", "/api/auth").status == 401, "no pin")
+        #expect(await Self.request(port: f.port, "GET", "/api/auth?pin=").status == 401, "empty pin")
+        #expect(await Self.request(port: f.port, "GET", "/api/auth?pin=0000").status == 401, "wrong pin")
+        #expect(await Self.request(port: f.port, "POST", "/api/cmd", body: Data(#"{"action":"panic"}"#.utf8)).status == 401,
                 "a command without X-PIN")
-        #expect(Self.request(port: f.port, "POST", "/api/cmd", headers: ["X-PIN": "1"], body: Data(#"{"action":"panic"}"#.utf8)).status == 401,
+        #expect(await Self.request(port: f.port, "POST", "/api/cmd", headers: ["X-PIN": "1"], body: Data(#"{"action":"panic"}"#.utf8)).status == 401,
                 "a command with a wrong X-PIN")
-        #expect(Self.request(port: f.port, "GET", "/api/state").status == 401)
-        #expect(Self.request(port: f.port, "GET", "/api/debug").status == 401)
-        #expect(Self.request(port: f.port, "POST", "/api/cmd?pin=\(Self.pin)", body: Data(#"{"action":"panic"}"#.utf8)).status == 401)
-        #expect(Self.request(port: f.port, "GET", "/api/auth?pin=\(Self.pin)").status == 204, "the right PIN works")
+        #expect(await Self.request(port: f.port, "GET", "/api/state").status == 401)
+        #expect(await Self.request(port: f.port, "GET", "/api/debug").status == 401)
+        #expect(await Self.request(port: f.port, "POST", "/api/cmd?pin=\(Self.pin)", body: Data(#"{"action":"panic"}"#.utf8)).status == 401)
+        #expect(await Self.request(port: f.port, "GET", "/api/auth?pin=\(Self.pin)").status == 204, "the right PIN works")
     }
 
     @Test func repeatedWrongPINsLockTheClientOut() async throws {
         let f = try await Fixture()
         defer { f.server.stop() }
         for _ in 0..<RemoteAuth.maxFailures {
-            #expect(Self.request(port: f.port, "GET", "/api/auth?pin=0000").status == 401)
+            #expect(await Self.request(port: f.port, "GET", "/api/auth?pin=0000").status == 401)
         }
-        #expect(Self.request(port: f.port, "GET", "/api/auth?pin=0000").status == 429, "locked")
-        #expect(Self.request(port: f.port, "GET", "/api/auth?pin=\(Self.pin)").status == 429, "the right PIN waits out the lockout too")
+        #expect(await Self.request(port: f.port, "GET", "/api/auth?pin=0000").status == 429, "locked")
+        #expect(await Self.request(port: f.port, "GET", "/api/auth?pin=\(Self.pin)").status == 429, "the right PIN waits out the lockout too")
     }
 
     @Test func bodyOverTheLimitIsRejected() async throws {
@@ -112,10 +125,10 @@ import Testing
         defer { f.server.stop() }
         let limit = HTTPServer.maxBodyBytes
         let head = "POST /api/cmd HTTP/1.1\r\nX-PIN: \(Self.pin)\r\nContent-Length: \(limit + 1)\r\n\r\n"
-        #expect(Self.raw(port: f.port, Data(head.utf8)).status == 413)
+        #expect(await Self.raw(port: f.port, Data(head.utf8)).status == 413)
         let huge = "POST /api/cmd HTTP/1.1\r\nX-PIN: \(Self.pin)\r\nContent-Length: 99999999999\r\n\r\n"
-        #expect(Self.raw(port: f.port, Data(huge.utf8)).status == 413)
-        let atLimit = Self.request(port: f.port, "POST", "/api/cmd", headers: ["X-PIN": Self.pin],
+        #expect(await Self.raw(port: f.port, Data(huge.utf8)).status == 413)
+        let atLimit = await Self.request(port: f.port, "POST", "/api/cmd", headers: ["X-PIN": Self.pin],
                                    body: Data(repeating: UInt8(ascii: " "), count: limit))
         #expect(atLimit.status == 400, "a body of exactly the limit reaches the handler")
     }
@@ -132,14 +145,14 @@ import Testing
             ("headers over 16 kB", Data(("GET / HTTP/1.1\r\nX-Pad: " + String(repeating: "a", count: 20_000)).utf8)),
         ]
         for (name, bytes) in cases {
-            let r = Self.raw(port: f.port, bytes)
+            let r = await Self.raw(port: f.port, bytes)
             #expect(r.status.map { (400...499).contains($0) } == true, "\(name): expected a 4xx, got \(r.status.map(String.init) ?? "none")")
         }
-        let odd = Self.raw(port: f.port, Data("GET / HTTP/1.1\r\nnot a header\r\nX-A: b\u{0}c\r\n\r\n".utf8))
+        let odd = await Self.raw(port: f.port, Data("GET / HTTP/1.1\r\nnot a header\r\nX-A: b\u{0}c\r\n\r\n".utf8))
         #expect(odd.status != nil)
-        let bad = Self.request(port: f.port, "POST", "/api/cmd", headers: ["X-PIN": Self.pin], body: Data("{not json".utf8))
+        let bad = await Self.request(port: f.port, "POST", "/api/cmd", headers: ["X-PIN": Self.pin], body: Data("{not json".utf8))
         #expect(bad.status == 400)
-        #expect(Self.request(port: f.port, "GET", "/").status == 200, "still serving afterwards")
+        #expect(await Self.request(port: f.port, "GET", "/").status == 200, "still serving afterwards")
     }
 
     @Test func pathTraversalDoesNotServeFiles() async throws {
@@ -151,7 +164,7 @@ import Testing
             "/Package.swift", "/../Package.swift",
         ]
         for t in targets {
-            let r = Self.request(port: f.port, "GET", t)
+            let r = await Self.request(port: f.port, "GET", t)
             #expect(r.status == 404 || r.status == 400, "\(t) → \(r.status.map(String.init) ?? "none")")
             #expect(!r.text.contains("root:") && !r.text.contains("swift-tools-version"), "\(t) leaked a file")
         }
@@ -162,12 +175,12 @@ import Testing
         defer { f.server.stop() }
         for m in ["PUT", "DELETE", "PATCH", "TRACE", "CONNECT", "BREW", "OPTIONS", "HEAD"] {
             for path in ["/", "/api/cmd", "/api/state"] {
-                let r = Self.request(port: f.port, m, path, headers: ["X-PIN": Self.pin])
+                let r = await Self.request(port: f.port, m, path, headers: ["X-PIN": Self.pin])
                 #expect(r.status == 405, "\(m) \(path) → \(r.status.map(String.init) ?? "none")")
             }
         }
-        #expect(Self.request(port: f.port, "GET", "/api/cmd", headers: ["X-PIN": Self.pin]).status == 405)
-        #expect(Self.request(port: f.port, "GET", "/nope").status == 404)
+        #expect(await Self.request(port: f.port, "GET", "/api/cmd", headers: ["X-PIN": Self.pin]).status == 405)
+        #expect(await Self.request(port: f.port, "GET", "/nope").status == 404)
     }
 
     @Test func stalledPartialRequestDoesNotBlockOtherClients() async throws {
@@ -187,24 +200,24 @@ import Testing
         }
         defer { fds.forEach { close($0) } }
         let start = Date()
-        let r = Self.request(port: f.port, "GET", "/")
+        let r = await Self.request(port: f.port, "GET", "/")
         #expect(r.status == 200, "a healthy client is still served")
         #expect(Date().timeIntervalSince(start) < 3)
         fds.forEach { close($0) }
         fds.removeAll()
-        #expect(Self.request(port: f.port, "GET", "/").status == 200)
+        #expect(await Self.request(port: f.port, "GET", "/").status == 200)
     }
 
     @Test func authorizedRoutesReachTheBackend() async throws {
         let f = try await Fixture()
         defer { f.server.stop() }
-        let page = Self.request(port: f.port, "GET", "/")
+        let page = await Self.request(port: f.port, "GET", "/")
         #expect(page.text.contains("<html>page</html>"))
-        #expect(Self.request(port: f.port, "GET", "/api/state", headers: ["X-PIN": Self.pin]).text.hasSuffix("{}"))
-        #expect(Self.request(port: f.port, "GET", "/api/debug?pin=\(Self.pin)").text.hasSuffix("debug"))
-        let cmd = Self.request(port: f.port, "POST", "/api/cmd", headers: ["X-PIN": Self.pin], body: Data(#"{"action":"panic"}"#.utf8))
+        #expect(await Self.request(port: f.port, "GET", "/api/state", headers: ["X-PIN": Self.pin]).text.hasSuffix("{}"))
+        #expect(await Self.request(port: f.port, "GET", "/api/debug?pin=\(Self.pin)").text.hasSuffix("debug"))
+        let cmd = await Self.request(port: f.port, "POST", "/api/cmd", headers: ["X-PIN": Self.pin], body: Data(#"{"action":"panic"}"#.utf8))
         #expect(cmd.status == 200)
-        #expect(Self.request(port: f.port, "GET", "/api/events").status == 401, "the event stream needs the PIN too")
+        #expect(await Self.request(port: f.port, "GET", "/api/events").status == 401, "the event stream needs the PIN too")
     }
 
     @Test func changingThePINInvalidatesTheOldOne() async {
@@ -222,7 +235,7 @@ import Testing
     @Test func stalledPartialRequestIsClosedByTheServer() async throws {
         let f = try await Fixture(requestTimeout: 1)
         defer { f.server.stop() }
-        let r = Self.raw(port: f.port, Data("GET / HTT".utf8), timeout: 8)
+        let r = await Self.raw(port: f.port, Data("GET / HTT".utf8), timeout: 8)
         #expect(r.closedByServer, "the server must close a connection that stays silent mid-request")
     }
 }
