@@ -21,6 +21,7 @@ enum MuzicBoxMain {
         if args.contains("--selftest") {
             MainActor.assumeIsolated { SelfTest.run(arguments: args) }
         }
+        SingleInstance.handOverIfAlreadyRunning()
         MuzicBoxApp.main()
     }
 }

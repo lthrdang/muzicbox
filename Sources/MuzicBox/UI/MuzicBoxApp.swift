@@ -475,8 +475,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         watchWindowClose()
         watchVisibility()
         watchFullScreen()
+        watchSleep()
         model.remote.startIfEnabled()
         if model.startsEngineAtLaunch { Task { await model.engine.start() } }
+    }
+
+    private func watchSleep() {
+        let nc = NSWorkspace.shared.notificationCenter
+        nc.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.model.engine.prepareForSleep() }
+        }
+        nc.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let engine = self?.model.engine else { return }
+                Task { await engine.resumeAfterWake() }
+            }
+        }
     }
 
     /// Space = toggle mute, Esc = mute now. Handled before any control sees the key,

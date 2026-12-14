@@ -114,8 +114,32 @@ enum SelfTest {
                 engine.stop()
                 exit(1)
             }
+            // `--unplug-at N`: simulated unplug of the mic at N, back at N + 3, output unplugged at N + 6, back at N + 9.
+            let unplugAt = value(after: "--unplug-at").flatMap(Int.init)
+            // `--sleep-at N`: system sleep at N, wake at N + 2 (stays muted throughout).
+            let sleepAt = value(after: "--sleep-at").flatMap(Int.init)
+            let micUID = devices.selectedInputUID, outUID = devices.selectedOutputUID
             for t in 1...seconds {
                 try? await Task.sleep(for: .seconds(1))
+                if let z = sleepAt, t == z || t == z + 2 {
+                    let before = engine.log.count
+                    if t == z { engine.prepareForSleep() } else { await engine.resumeAfterWake(delay: .milliseconds(500)) }
+                    try? await Task.sleep(for: .milliseconds(1000))
+                    print("── \(t == z ? "sleep" : "wake"): \(engine.runState) muted \(engine.isMuted) taps \(ProcessTap.ownTapCount())")
+                    engine.log.dropFirst(before).filter { !$0.contains("latency") }.forEach { print("   \($0)") }
+                }
+                if let u = unplugAt, [u, u + 3, u + 6, u + 9].contains(t) {
+                    let before = engine.log.count
+                    switch t - u {
+                    case 0: devices.simulatedUnplugged = Set([micUID].compactMap { $0 })
+                    case 3, 9: devices.simulatedUnplugged = []
+                    default: devices.simulatedUnplugged = Set([outUID].compactMap { $0 })
+                    }
+                    try? await Task.sleep(for: .milliseconds(t - u == 9 ? 3500 : 1500))
+                    print("── unplug step \(t - u): \(engine.runState) muted \(engine.isMuted) micMissing \(engine.micMissing) taps \(ProcessTap.ownTapCount())"
+                          + (engine.micStatus.map { " — \($0)" } ?? ""))
+                    engine.log.dropFirst(before).forEach { print("   \($0)") }
+                }
                 if let r = restartAt, t == r || t == r + 2 {
                     let before = engine.log.count
                     await engine.setMicEnabled(!engine.micEnabled)

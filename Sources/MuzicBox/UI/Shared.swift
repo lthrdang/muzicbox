@@ -86,7 +86,7 @@ struct RoutingView: View {
                 Button((selected == d.uid ? "✓ " : "") + d.name) { set(d.uid) }
             }
         } label: {
-            ConsoleMenuLabel(text: list.first { $0.uid == selected }?.name ?? "Chưa chọn", large: true)
+            ConsoleMenuLabel(text: list.first { $0.uid == selected }?.name ?? (selected == nil ? "Chưa chọn" : "Đã rút (chờ cắm lại)"), large: true)
         }
     }
 

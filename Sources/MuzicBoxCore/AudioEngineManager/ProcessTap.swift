@@ -142,6 +142,11 @@ public final class ProcessTap {
 
     /// kAudioProcessPropertyIsRunningInput of THIS process: whether MuzicBox itself does input IO on any
     /// device. Unlike the device's IsRunningSomewhere it ignores other apps using the mic (MIC OFF check).
+    /// Taps that exist right now (private ones only show up in the process that made them).
+    public static func ownTapCount() -> Int {
+        CA.getArray(AudioObjectID(kAudioObjectSystemObject), CA.address(kAudioHardwarePropertyTapList), of: AudioObjectID.self).count
+    }
+
     public static func ownProcessIsRunningInput() -> Bool? {
         guard let obj = processObject(pid: getpid()) else { return nil }
         return CA.get(obj, CA.address(kAudioProcessPropertyIsRunningInput), as: UInt32.self).map { $0 != 0 }
