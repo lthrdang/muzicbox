@@ -436,6 +436,12 @@ public final class AudioEngineManager {
         resumeOnWake = false
         try? await Task.sleep(for: delay)
         guard runState == .stopped else { return }
+        if let uid = devices.selectedOutputUID, devices.outputMissing {
+            record("System wake — output \(uid) not back yet, waiting for it")
+            runState = .failed("Chưa thấy loa sau khi máy thức — sẽ tự chạy lại (MUTE) khi loa sẵn sàng.")
+            deviceReturn = DeviceReturn(inputUID: nil, outputUID: uid, selectionPicks: devices.selectionPicks, wasMuted: true)
+            return
+        }
         record("System wake — starting again, muted")
         await start()
     }

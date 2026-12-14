@@ -116,16 +116,26 @@ enum SelfTest {
             }
             // `--unplug-at N`: simulated unplug of the mic at N, back at N + 3, output unplugged at N + 6, back at N + 9.
             let unplugAt = value(after: "--unplug-at").flatMap(Int.init)
-            // `--sleep-at N`: system sleep at N, wake at N + 2 (stays muted throughout).
+            // `--sleep-at N`: system sleep at N, wake at N + 2 (stays muted throughout). With `--sleep-unplug` the
+            // output is gone during sleep and comes back at N + 4.
             let sleepAt = value(after: "--sleep-at").flatMap(Int.init)
             let micUID = devices.selectedInputUID, outUID = devices.selectedOutputUID
             for t in 1...seconds {
                 try? await Task.sleep(for: .seconds(1))
-                if let z = sleepAt, t == z || t == z + 2 {
+                let sleepUnplug = arguments.contains("--sleep-unplug")
+                if let z = sleepAt, t == z || t == z + 2 || (sleepUnplug && t == z + 4) {
                     let before = engine.log.count
-                    if t == z { engine.prepareForSleep() } else { await engine.resumeAfterWake(delay: .milliseconds(500)) }
+                    if t == z {
+                        engine.prepareForSleep()
+                        if sleepUnplug { devices.simulatedUnplugged = Set([outUID].compactMap { $0 }) }
+                    } else if t == z + 2 {
+                        await engine.resumeAfterWake(delay: .milliseconds(500))
+                    } else {
+                        devices.simulatedUnplugged = []
+                        try? await Task.sleep(for: .milliseconds(2000))
+                    }
                     try? await Task.sleep(for: .milliseconds(1000))
-                    print("── \(t == z ? "sleep" : "wake"): \(engine.runState) muted \(engine.isMuted) taps \(ProcessTap.ownTapCount())")
+                    print("── \(t == z ? "sleep" : t == z + 2 ? "wake" : "output back"): \(engine.runState) muted \(engine.isMuted) taps \(ProcessTap.ownTapCount())")
                     engine.log.dropFirst(before).filter { !$0.contains("latency") }.forEach { print("   \($0)") }
                 }
                 if let u = unplugAt, [u, u + 3, u + 6, u + 9].contains(t) {
