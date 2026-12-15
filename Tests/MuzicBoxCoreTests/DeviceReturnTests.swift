@@ -27,6 +27,38 @@ import Testing
     }
 }
 
+@Suite struct DeviceReturnMuteTests {
+    private func watch(wasMuted: Bool) -> DeviceReturn {
+        DeviceReturn(inputUID: nil, outputUID: "lg-monitor", selectionPicks: 0, wasMuted: wasMuted)
+    }
+
+    @Test(arguments: [false, true])
+    func untouchedMuteComesBackAsItWas(wasMuted: Bool) {
+        #expect(watch(wasMuted: wasMuted).muteAfterRestart == wasMuted)
+    }
+
+    @Test func muteAllPressedWhileWaitingComesBackSilent() {
+        var w = watch(wasMuted: false)
+        w.muteSet(false)
+        w.muteSet(true)
+        #expect(w.muteAfterRestart)
+    }
+
+    @Test func unmutePressedWhileWaitingComesBackLoud() {
+        var w = watch(wasMuted: true)
+        w.muteSet(false)
+        #expect(!w.muteAfterRestart)
+    }
+
+    @Test(arguments: [false, true])
+    func panicWhileWaitingComesBackSilent(wasMuted: Bool) {
+        var w = watch(wasMuted: wasMuted)
+        w.muteSet(false)
+        w.muteSet(true)
+        #expect(w.muteAfterRestart)
+    }
+}
+
 /// Sleep drops devices one after another; the fallback `refresh()` makes must not count as a pick,
 /// or the lost-device watch gives up and the engine never comes back after wake.
 @Suite struct DeviceSelectionPickTests {
