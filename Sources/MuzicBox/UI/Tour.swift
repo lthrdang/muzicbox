@@ -32,7 +32,7 @@ final class TourGuide {
         TourStep(target: .record, title: "GHI ÂM",
                  message: "Ghi bản mix thành file WAV hoặc M4A trong thư mục Music/MuzicBox — vẫn ghi được khi đang MUTE ALL. Phím tắt: ⌘R. Bấm START trước khi ghi."),
         TourStep(target: .mainStrip, title: "MAIN — âm lượng tổng",
-                 message: "Fader MAIN chỉnh âm lượng ra loa chính. Cột đo màu vàng là mức tín hiệu; chuyển đỏ là quá mức, hãy giảm xuống."),
+                 message: "Fader MAIN chỉnh âm lượng ra loa chính. Cột đo xanh là bình thường, vàng cam là đã lớn, đỏ là quá mức — hãy giảm xuống."),
         TourStep(target: .modeSwitch, title: "Nâng cao",
                  message: "Bật để thấy đủ bàn mixer 8 kênh: hiệu ứng, chống hú, autotune, sub, monitor, scene và điều khiển từ điện thoại. Đổi chế độ không làm thay đổi âm thanh đang phát."),
         TourStep(target: .minimize, title: "Thu nhỏ vào thanh menu",
@@ -40,6 +40,7 @@ final class TourGuide {
     ]
 
     private(set) var index: Int?
+    var cardHeight: CGFloat = 160
     @ObservationIgnored private let defaults: UserDefaults
 
     init(defaults: UserDefaults = .standard) {
@@ -125,13 +126,14 @@ struct TourOverlay: View {
     let guide: TourGuide
     let anchors: [TourTarget: Anchor<CGRect>]
 
-    static let cardSize = CGSize(width: 380, height: 200)
+    static let cardWidth: CGFloat = 380
 
     var body: some View {
         GeometryReader { geo in
             if let step = guide.step, let index = guide.index {
                 let hole = step.target.flatMap { anchors[$0] }.map { geo[$0].insetBy(dx: -6, dy: -6) }
-                let origin = TourPlacement.cardOrigin(hole: hole, card: Self.cardSize, in: geo.size)
+                let card = CGSize(width: Self.cardWidth, height: guide.cardHeight)
+                let origin = TourPlacement.cardOrigin(hole: hole, card: card, in: geo.size)
                 ZStack(alignment: .topLeading) {
                     dimming(hole: hole, size: geo.size)
                     if let hole {
@@ -141,8 +143,11 @@ struct TourOverlay: View {
                             .allowsHitTesting(false)
                     }
                     TourCard(guide: guide, step: step, index: index)
-                        .frame(width: Self.cardSize.width)
+                        .frame(width: Self.cardWidth)
                         .fixedSize(horizontal: false, vertical: true)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
+                            if abs(h - guide.cardHeight) > 0.5 { guide.cardHeight = h }
+                        }
                         .offset(x: origin.x, y: origin.y)
                 }
                 .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
@@ -151,13 +156,14 @@ struct TourOverlay: View {
     }
 
     private func dimming(hole: CGRect?, size: CGSize) -> some View {
-        Path { p in
+        let path = Path { p in
             p.addRect(CGRect(origin: .zero, size: size))
             if let hole { p.addRoundedRect(in: hole, cornerSize: CGSize(width: 6, height: 6)) }
         }
-        .fill(Color.black.opacity(0.62), style: FillStyle(eoFill: true))
-        .contentShape(Rectangle())
-        .onTapGesture {}
+        return path
+            .fill(Color.black.opacity(0.62), style: FillStyle(eoFill: true))
+            .contentShape(path, eoFill: true)
+            .onTapGesture {}
     }
 }
 

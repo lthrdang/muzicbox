@@ -13,6 +13,7 @@ import SwiftUI
 /// - `page-<name>.png`: every editor page for CH 1 (`page-<name>-900x600.png`: at the minimum window size);
 /// - `eq-ch2.png`: the EQ page of CH 2;
 /// - `feedback-limit.png`: the FEEDBACK page of CH 2 while CH 1 and CH 3 use the suppressor (2-channel limit);
+/// - `tour-<n>.png` / `tour-<n>-900x600.png`: each step of the first-launch tour;
 /// - `menubar.png`, `meters.png`.
 /// Nothing is persisted: the routing/monitor callbacks are detached before the demo state is set.
 /// ImageRenderer draws AppKit-backed controls (pickers, menus, text fields) as placeholders and not

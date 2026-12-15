@@ -2,11 +2,12 @@ import Foundation
 import Testing
 @testable import MuzicBox
 
-@Suite @MainActor struct TourGuideTests {
+@Suite(.serialized) @MainActor struct TourGuideTests {
+    private static let suiteName = "local.muzicbox.tour-tests"
+
     private func freshDefaults() -> UserDefaults {
-        let name = "tour-tests-\(UUID().uuidString)"
-        let d = UserDefaults(suiteName: name)!
-        d.removePersistentDomain(forName: name)
+        let d = UserDefaults(suiteName: Self.suiteName)!
+        d.removePersistentDomain(forName: Self.suiteName)
         return d
     }
 

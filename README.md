@@ -153,7 +153,8 @@ slot (**Chọn nguồn**, choose source) to give a channel a source.
 **Knobs and faders:** drag up or down. Hold ⌥ (Option) for fine steps. Double-click to go back to the
 default value. The MAIN fader has no default, so a double-click never makes the speakers louder.
 
-**Meters:** yellow is normal. Red at the top means the signal is too loud: turn that channel down.
+**Meters:** green is normal, amber (from −12 dB) is getting loud, and red (from −3 dB) is too loud: turn
+that channel down.
 
 ## Recording
 
@@ -283,7 +284,7 @@ Autotune works for one voice at a time, not for chords or backing tracks.
 | No sound at all | Check the state light shows **ON AIR**. Check **MUTE ALL**, **MAIN OUT** and the channel **MUTE** are off and the MAIN fader is up. In Advanced mode everything starts muted. |
 | Music plays but not through MuzicBox | Check the APP channel's source. Allow **System audio recording** (see [First launch](#first-launch)). |
 | The microphone is silent | Check **MIC ON**, the MIC channel is unmuted, and the microphone permission is allowed. A message on the channel says when the microphone is unplugged. |
-| Speakers unplugged | MuzicBox stops and mutes; your apps play from the Mac's default output again. When you plug the speakers back in, MuzicBox starts again by itself, still muted. Unmute when you are ready. |
+| Speakers unplugged | MuzicBox stops and mutes; your apps play from the Mac's default output again. When you plug the speakers back in, MuzicBox starts again by itself, with **MUTE ALL** as it was before the unplug: if the sound was on, it comes back on. Turn the MAIN fader down before you plug them back in if you want to start quiet. |
 | Microphone unplugged | The music keeps playing. When you plug the microphone back in, it joins again by itself. |
 | After the Mac wakes from sleep | MuzicBox finds your devices again and starts by itself, muted. If the speakers aren't back yet, it waits for them. |
 | A red **LỖI** banner | Read the message. **THIẾT LẬP** in the banner opens the device setup. |

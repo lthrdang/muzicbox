@@ -516,6 +516,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let handled: Bool = MainActor.assumeIsolated {
                 guard let self, plain else { return false }
                 if NSApp.keyWindow?.firstResponder is NSText { return false }  // typing in a text field
+                if self.model.tour.step != nil {
+                    switch keyCode {
+                    case 53: self.model.tour.finish()
+                    case 36, 76, 124: self.model.tour.next()
+                    case 123: self.model.tour.back()
+                    default: break
+                    }
+                    return true
+                }
                 switch keyCode {
                 case 49: self.model.engine.toggleMute(); return true   // Space
                 case 53: self.model.engine.panicMute(); return true    // Esc
@@ -579,7 +588,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     let open = NSApp.windows.contains { $0 !== w && $0.isVisible && $0.identifier?.rawValue.hasPrefix(AppModel.mixerWindowID) == true }
-                    if !open { NSApp.setActivationPolicy(.accessory) }
+                    if !open {
+                        NSApp.setActivationPolicy(.accessory)
+                        (NSApp.delegate as? AppDelegate)?.model.tour.finish()
+                    }
                     (NSApp.delegate as? AppDelegate)?.model.updateMeterDemand()
                 }
             }
