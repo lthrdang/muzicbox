@@ -65,14 +65,16 @@ enum StripStyle {
 struct ConsoleRow: View {
     let layout: MixerLayout
     let bank: ChannelBank
+    @Environment(AudioEngineManager.self) private var engine
 
     var body: some View {
         let s = MixerLayout.spacing
+        let appChannel = bank.visible.first { engine.channelRouting[$0].source.appSource != nil }
         HStack(alignment: .top, spacing: s) {
             HScroll {
                 HStack(spacing: s) {
                     ForEach(bank.visible, id: \.self) { i in
-                        ChannelSlot(index: i, layout: layout)
+                        ChannelSlot(index: i, layout: layout).tourAnchor(i == appChannel ? .appStrip : nil)
                     }
                     if let add = bank.addChannel {
                         AddChannelSlot(index: add, width: layout.collapsedWidth)
@@ -88,7 +90,7 @@ struct ConsoleRow: View {
                 ReturnStrip(bus: .echo, width: layout.returnWidth)
                 if layout.showsMonitor { MonitorStrip(width: layout.masterWidth) }
                 SubStrip(width: layout.masterWidth)
-                MainStrip(width: layout.mainWidth)
+                MainStrip(width: layout.mainWidth).tourAnchor(.mainStrip)
             }
             .frame(height: layout.rowHeight)
         }

@@ -24,6 +24,14 @@ struct MuzicBoxApp: App {
         .windowResizability(.contentMinSize)
         // The top bar is the title bar: traffic lights sit inside it (see `TitleAreaView`).
         .windowStyle(.hiddenTitleBar)
+        .commands {
+            CommandGroup(replacing: .help) {
+                Button("Hướng dẫn nhanh") {
+                    appDelegate.model.showMainWindow()
+                    appDelegate.model.tour.start()
+                }
+            }
+        }
 
         // Menu-bar icon with a quick mixer. Closing the main window keeps MuzicBox running here.
         MenuBarExtra {
@@ -50,6 +58,7 @@ final class AppModel {
     let remote = RemoteControl()
     /// Volume keys → MAIN (off at every launch).
     let mediaKeys = MediaKeyControl()
+    let tour = TourGuide()
     var permission = MicPermission.current
     var page: MixerPage = .eq {
         didSet {
@@ -478,6 +487,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         watchSleep()
         model.remote.startIfEnabled()
         if model.startsEngineAtLaunch { Task { await model.engine.start() } }
+        if model.tour.showsAtLaunch {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                MainActor.assumeIsolated { self?.model.tour.start() }
+            }
+        }
     }
 
     private func watchSleep() {

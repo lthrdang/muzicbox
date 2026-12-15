@@ -70,6 +70,13 @@ enum Snapshot {
         model.select(1, page: .feedback)
         render(model, directory, "feedback-limit")
 
+        model.select(0, page: .eq)
+        for i in TourGuide.steps.indices {
+            model.tour.show(i)
+            render(model, directory, "tour-\(i + 1)")
+            render(model, directory, "tour-\(i + 1)-900x600", size: CGSize(width: 900, height: 600))
+        }
+        model.tour.finish()
         renderMeters(directory: directory)
         renderMenuBar(model, directory)
         isRendering = false
