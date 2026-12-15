@@ -28,4 +28,16 @@ import Testing
         #expect(SingleInstance.earlierCopy(me: b, others: [a, b]) == a)
         #expect(SingleInstance.earlierCopy(me: a, others: [a, b]) == nil)
     }
+
+    @Test func headlessCopyIsIgnored() {
+        let selftest = Copy(pid: 50, launched: t0, headless: true)
+        let me = Copy(pid: 10, launched: t0.addingTimeInterval(5))
+        #expect(SingleInstance.earlierCopy(me: me, others: [selftest, me]) == nil)
+    }
+
+    @Test func terminatedCopyIsIgnored() {
+        let quit = Copy(pid: 50, launched: t0, terminated: true)
+        let me = Copy(pid: 10, launched: t0.addingTimeInterval(5))
+        #expect(SingleInstance.earlierCopy(me: me, others: [quit, me]) == nil)
+    }
 }

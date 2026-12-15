@@ -12,6 +12,9 @@ enum MuzicBoxMain {
             print(DeviceManager.describe(DeviceManager.fetchDevices()))
             return
         }
+        if !args.contains("--snapshot") && !args.contains("--selftest") {
+            SingleInstance.handOverIfAlreadyRunning()
+        }
         // Before anything reads a saved setting: bring over the settings of the pre-rename bundle ID (once).
         DefaultsMigration.migrateFromOldBundle()
         if let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count {
@@ -21,7 +24,6 @@ enum MuzicBoxMain {
         if args.contains("--selftest") {
             MainActor.assumeIsolated { SelfTest.run(arguments: args) }
         }
-        SingleInstance.handOverIfAlreadyRunning()
         MuzicBoxApp.main()
     }
 }

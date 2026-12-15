@@ -53,3 +53,71 @@ import Testing
         #expect(e.runState == .stopped)
     }
 }
+
+@Suite struct SleepWatchTests {
+    @Test func wakeAfterActiveSleepResumesOnce() {
+        var w = SleepWatch()
+        w.willSleep(engineActive: true)
+        let wake = w.sleeps
+        let r1 = w.takeResume(wakeOf: wake)
+        #expect(r1)
+        let r2 = w.takeResume(wakeOf: wake)
+        #expect(!r2)
+    }
+
+    @Test func sleepWhileStoppedOwesNothing() {
+        var w = SleepWatch()
+        w.willSleep(engineActive: false)
+        let r3 = w.takeResume(wakeOf: w.sleeps)
+        #expect(!r3)
+    }
+
+    @Test func sleepingAgainDuringTheWakeDelaySupersedesThatWake() {
+        var w = SleepWatch()
+        w.willSleep(engineActive: true)
+        let firstWake = w.sleeps
+        w.willSleep(engineActive: false)
+        let r4 = w.takeResume(wakeOf: firstWake)
+        #expect(!r4)
+        let r5 = w.takeResume(wakeOf: w.sleeps)
+        #expect(r5)
+    }
+
+    @Test func userStartOrStopCancelsTheResume() {
+        var w = SleepWatch()
+        w.willSleep(engineActive: true)
+        w.cancel()
+        let r6 = w.takeResume(wakeOf: w.sleeps)
+        #expect(!r6)
+    }
+}
+
+@Suite struct EngineLifecycleTests {
+    @Test func wakeStartsWhenTheOutputIsBack() {
+        #expect(EngineLifecycle.wakeAction(engineStopped: true, outputMissing: false) == .start)
+    }
+
+    @Test func wakeWaitsForAMissingOutput() {
+        #expect(EngineLifecycle.wakeAction(engineStopped: true, outputMissing: true) == .waitForOutput)
+    }
+
+    @Test func wakeLeavesAnEngineTheUserAlreadyStarted() {
+        #expect(EngineLifecycle.wakeAction(engineStopped: false, outputMissing: false) == .none)
+    }
+
+    @Test func failedUserStartReleasesTheTaps() {
+        #expect(!EngineLifecycle.keepTapsOnFailure(userStart: true, superseded: false))
+    }
+
+    @Test func failedAutomaticRestartKeepsTheTaps() {
+        #expect(EngineLifecycle.keepTapsOnFailure(userStart: false, superseded: false))
+        #expect(EngineLifecycle.keepTapsOnFailure(userStart: true, superseded: true))
+    }
+
+    @Test func micRejoinsOnlyWhenRunningMissingAndBack() {
+        #expect(EngineLifecycle.micShouldRejoin(running: true, micMissing: true, inputPresent: true))
+        #expect(!EngineLifecycle.micShouldRejoin(running: false, micMissing: true, inputPresent: true))
+        #expect(!EngineLifecycle.micShouldRejoin(running: true, micMissing: false, inputPresent: true))
+        #expect(!EngineLifecycle.micShouldRejoin(running: true, micMissing: true, inputPresent: false))
+    }
+}
