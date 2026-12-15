@@ -331,6 +331,13 @@ public final class AudioEngineManager {
     @ObservationIgnored var suppressRoutingRestart = false
     private var ioDevice = AudioDeviceID(kAudioObjectUnknown)
     private var activeInputUID: String?
+    /// Running without the chosen mic because it is unplugged (it rejoins when it comes back).
+    public private(set) var micMissing = false
+    private var sleepWatch = SleepWatch()
+    private var keptTapTask: Task<Void, Never>?
+    private var rediscoverTask: Task<Void, Never>?
+    static let keptTapGrace: Duration = .seconds(10)
+    static let micMissingStatus = "Không thấy mic — đã rút? Các kênh app vẫn chạy; cắm lại là tự nhận."
     private var activeOutputUID: String?
     private var meterTimer: Timer?
     /// Meters at full rate (30 Hz) only while something shows them (mixer window, menu-bar panel, a web
@@ -398,23 +405,80 @@ public final class AudioEngineManager {
         isMuted = true
     }
 
-    public func start() async {
+    public func start() async { await start(user: true) }
+
+    private func start(user: Bool) async {
         guard runState != .running, runState != .starting else { return }
+        if user { sleepWatch.cancel() }
         cancelDeviceReturn()
         carried = EngineStats()
         recentRestarts.removeAll()
-        await startEngine()
+        await startEngine(user: user)
     }
 
     public func stop() {
         learning = [Bool](repeating: false, count: Self.channelCount)
         restartTask?.cancel()
         cancelDeviceReturn()
+        sleepWatch.cancel()
         generation += 1
         recording.cancelAutoRestart("engine STOP")
         teardown()
         runState = .stopped
         record("Stopped")
+    }
+
+    /// Before system sleep: suspend muted, keeping the app taps (apps stay silent through the wake) and the
+    /// recording (it goes on in a new take). After wake the devices are read again and the engine starts,
+    /// still muted.
+    public func prepareForSleep() {
+        let active = runState == .running || runState == .starting
+        sleepWatch.willSleep(engineActive: active)
+        guard active else { return }
+        isMuted = true
+        restartTask?.cancel()
+        cancelDeviceReturn()
+        generation += 1
+        teardown(keepTaps: true)
+        runState = .stopped
+        record("System sleep — muted and suspended, app taps kept")
+    }
+
+    public func resumeAfterWake(delay: Duration = .seconds(2)) async {
+        devices.refresh()
+        let wakeOf = sleepWatch.sleeps
+        if sleepWatch.resumeOwed { try? await Task.sleep(for: delay) }
+        devices.refresh()
+        if deviceReturn != nil { rediscoverDevices() }
+        guard sleepWatch.takeResume(wakeOf: wakeOf) else { return }
+        switch EngineLifecycle.wakeAction(engineStopped: runState == .stopped, outputMissing: devices.outputMissing) {
+        case .none:
+            return
+        case .waitForOutput:
+            let uid = devices.selectedOutputUID ?? "?"
+            record("System wake — output \(uid) not back yet, app taps released, waiting for it")
+            destroyTaps()
+            recording.cancelAutoRestart("output missing after wake")
+            runState = .failed("Chưa thấy loa sau khi máy thức — sẽ tự chạy lại (MUTE) khi loa sẵn sàng.")
+            deviceReturn = DeviceReturn(inputUID: nil, outputUID: uid, selectionPicks: devices.selectionPicks, wasMuted: true)
+            rediscoverDevices()
+        case .start:
+            record("System wake — devices read again, starting muted")
+            await start(user: false)
+        }
+    }
+
+    /// After wake the HAL can bring devices back without a notification: read the list again every
+    /// second while a lost device is awaited (up to 60 s).
+    private func rediscoverDevices() {
+        rediscoverTask?.cancel()
+        rediscoverTask = Task { [weak self] in
+            for _ in 0..<60 {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, let self, self.deviceReturn != nil else { return }
+                self.devices.refresh()
+            }
+        }
     }
 
     /// Call after the user changes device or buffer size: restarts only if currently running.
@@ -475,7 +539,8 @@ public final class AudioEngineManager {
 
     // MARK: - Start / teardown
 
-    private func startEngine() async {
+    private func startEngine(user: Bool = false) async {
+        keptTapTask?.cancel()
         runState = .starting
         generation += 1
         let myGeneration = generation
@@ -487,12 +552,21 @@ public final class AudioEngineManager {
             let wantsInterface = micEnabled && routing.contains { $0.source.usesInterface }
             let input: AudioDevice?
             if wantsInterface {
-                guard let d = devices.selectedInput else { throw Failure("Chưa chọn input (mic).") }
-                input = d
+                if let d = devices.selectedInput {
+                    input = d
+                } else if devices.inputMissing {
+                    input = nil
+                } else {
+                    throw Failure("Chưa chọn input (mic).")
+                }
             } else {
                 input = nil
             }
-            guard let output = devices.selectedOutput else { throw Failure("Chưa chọn output (loa).") }
+            micMissing = wantsInterface && input == nil
+            guard let output = devices.selectedOutput else {
+                throw Failure(devices.outputMissing ? "Không thấy loa đã chọn — đã rút? Chọn loa khác trong THIẾT LẬP."
+                                                    : "Chưa chọn output (loa).")
+            }
             guard input == nil || !requiresMicPermission || MicPermission.current == .granted else {
                 throw Failure("Chưa có quyền micro (System Settings → Privacy & Security → Microphone).")
             }
@@ -615,6 +689,10 @@ public final class AudioEngineManager {
             let captureInput = input != nil || !taps.isEmpty
             micStatus = !micEnabled && captureInput ? Self.micOffWarning(output: output, sub: subDevice, monitor: monitorDevice) : nil
             if let w = micStatus { record("MIC OFF: \(w)") }
+            if micMissing {
+                micStatus = Self.micMissingStatus
+                record("Mic \(devices.selectedInputUID ?? "?") not present — running without it; it rejoins when plugged in")
+            }
 
             // 3. IO buffer size (set on the device; the AUHAL follows it).
             let bufStatus = CA.set(ioDevice, CA.address(kAudioDevicePropertyBufferFrameSize), bufferSize)
@@ -632,6 +710,7 @@ public final class AudioEngineManager {
                                               tapUIDs: tapUIDByKey, layout: layout)
             for i in plans.indices {
                 if let src = routing[i].source.appSource, let e = tapErrors[src.key] { plans[i] = StripPlan(status: e) }
+                if micMissing, micEnabled, routing[i].source.usesInterface { plans[i] = StripPlan(status: Self.micMissingStatus) }
                 if plans[i].channels > 0, captureInput, plans[i].offset + plans[i].channels > halIn {
                     plans[i] = StripPlan(status: "Kênh \(plans[i].offset + 1) không có trong thiết bị (\(halIn) kênh vào)")
                 }
@@ -770,6 +849,10 @@ public final class AudioEngineManager {
             runningSince = Date()
             runState = .running
             let mixLatency = fx.mainLatency + mainEQ.auAudioUnit.latency
+            if EngineLifecycle.micShouldRejoin(running: true, micMissing: micMissing, inputPresent: devices.selectedInput != nil) {
+                record("Mic \(devices.selectedInputUID ?? "?") came back while starting — restarting with it")
+                scheduleRestart()
+            }
             recording.engineDidStart(RecordingEngineContext(
                 io: hardware.io, output: outStage.kernel, sampleRate: hardware.sampleRate,
                 bufferFrames: session?.bufferFrames ?? bufferSize, channelWidths: channelWidths,
@@ -783,16 +866,20 @@ public final class AudioEngineManager {
         } catch {
             let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             record("ERROR: \(message)")
-            teardown(keepTaps: true)   // tapped apps stay muted until START works or the user presses STOP
+            // A failed START by the user releases the taps at once; a failed automatic restart keeps them
+            // (no burst from the apps) and releases them if the engine is still down after a grace period.
+            let keep = EngineLifecycle.keepTapsOnFailure(userStart: user, superseded: myGeneration != generation)
+            teardown(keepTaps: keep)
             if myGeneration == generation {
                 recording.cancelAutoRestart("engine failed")
                 runState = .failed(message)
+                if keep { releaseKeptTapsLater("a failed restart") }
             }
         }
     }
 
     /// `keepTaps`: a restart keeps the app taps (and so keeps those apps muted) — `startEngine` reuses
-    /// the ones still wanted and drops the rest. STOP and failures release them (apps play normally).
+    /// the ones still wanted and drops the rest. STOP and a failed user START release them (apps play normally).
     private func teardown(keepTaps: Bool = false) {
         meterTimer?.invalidate()
         meterTimer = nil
@@ -838,6 +925,7 @@ public final class AudioEngineManager {
         }
         ioDevice = AudioDeviceID(kAudioObjectUnknown)
         micStatus = nil
+        micMissing = false
         activeInputUID = nil
         activeOutputUID = nil
         session = nil
@@ -847,6 +935,8 @@ public final class AudioEngineManager {
     }
 
     private func destroyTaps() {
+        keptTapTask?.cancel()
+        keptTapTask = nil
         (taps + keptTaps).forEach { $0.destroy() }
         taps = []
         keptTaps = []
@@ -855,6 +945,17 @@ public final class AudioEngineManager {
 
     /// Taps kept from the previous run that this run doesn't use: released once the new I/O plays
     /// (an app that left every channel becomes audible again only then).
+    private func releaseKeptTapsLater(_ why: String) {
+        keptTapTask?.cancel()
+        guard !keptTaps.isEmpty else { return }
+        keptTapTask = Task { [weak self] in
+            try? await Task.sleep(for: Self.keptTapGrace)
+            guard !Task.isCancelled, let self, self.runState != .running, self.runState != .starting else { return }
+            self.destroyTaps()
+            self.record("Engine still down \(Self.keptTapGrace) after \(why) — app taps released")
+        }
+    }
+
     private func releaseUnusedKeptTaps() {
         keptTaps.forEach { $0.destroy() }
         keptTaps = []
@@ -1145,8 +1246,9 @@ public final class AudioEngineManager {
         scheduleRestart()
     }
 
-    /// A selected device that is in use disappeared: stop and stay muted rather than silently
-    /// re-routing to another device (which could start feedback through different speakers).
+    /// Output gone: stop muted rather than re-route to other speakers, and release the taps so the
+    /// apps play from the Mac's own output. Mic gone: keep the app channels running without it.
+    /// Mic back: restart so it joins again.
     private func devicesChanged() {
         if deviceReturn != nil {
             checkDeviceReturn()
@@ -1154,24 +1256,33 @@ public final class AudioEngineManager {
         }
         guard runState == .running || runState == .starting else { return }
         let present = Set(devices.devices.map(\.uid))
-        var lost: [String] = []
-        if let uid = activeInputUID, !present.contains(uid) { lost.append("mic") }
-        if let uid = activeOutputUID, !present.contains(uid) { lost.append("loa") }
-        guard !lost.isEmpty, let outputUID = activeOutputUID else { return }
-        let watch = DeviceReturn(inputUID: activeInputUID, outputUID: outputUID,
-                                 selectionPicks: devices.selectionPicks, wasMuted: isMuted)
-        restartTask?.cancel()
-        generation += 1
-        isMuted = true
-        recording.cancelAutoRestart("device lost")
-        teardown(keepTaps: true)   // apps on CH taps stay muted: no burst from the default output
-        let message = "Mất thiết bị (\(lost.joined(separator: " + "))) — đã dừng và MUTE. Sẽ tự chạy lại khi thiết bị quay lại."
-        record(message)
-        runState = .failed(message)
-        deviceReturn = watch
+        if let outputUID = activeOutputUID, !present.contains(outputUID) {
+            let inputLost = activeInputUID.map { !present.contains($0) } ?? false
+            let watch = DeviceReturn(inputUID: activeInputUID, outputUID: outputUID,
+                                     selectionPicks: devices.selectionPicks, wasMuted: isMuted)
+            restartTask?.cancel()
+            generation += 1
+            isMuted = true
+            recording.cancelAutoRestart("device lost")
+            teardown()
+            record("Output device \(outputUID) lost" + (inputLost ? " (mic too)" : "") + " — stopped, muted, app taps released")
+            runState = .failed("Mất loa — đã dừng và MUTE; các app phát lại qua loa của máy. Sẽ tự chạy lại khi loa quay lại.")
+            deviceReturn = watch
+            return
+        }
+        if let uid = activeInputUID, !present.contains(uid) {
+            record("Mic \(uid) lost — restarting without it")
+            scheduleRestart()
+        } else if EngineLifecycle.micShouldRejoin(running: runState == .running, micMissing: micMissing,
+                                                  inputPresent: devices.selectedInput != nil) {
+            record("Mic \(devices.selectedInputUID ?? "?") is back — restarting with it")
+            scheduleRestart()
+        }
     }
 
     private func cancelDeviceReturn() {
+        rediscoverTask?.cancel()
+        rediscoverTask = nil
         deviceReturnTask?.cancel()
         deviceReturnTask = nil
         deviceReturn = nil
@@ -1212,7 +1323,7 @@ public final class AudioEngineManager {
         if let uid = watch.inputUID { devices.selectedInputUID = uid }
         devices.selectedOutputUID = watch.outputUID
         record("Lost device is back → restarting")
-        await start()
+        await start(user: false)
         if runState == .running { isMuted = watch.wasMuted }
     }
 
@@ -1230,6 +1341,7 @@ public final class AudioEngineManager {
                 self.generation += 1
                 self.recording.cancelAutoRestart("too many restarts")
                 self.teardown(keepTaps: true)
+                self.releaseKeptTapsLater("too many restarts")
                 self.runState = .failed("Thiết bị liên tục đổi cấu hình — đã dừng. Bấm START để thử lại.")
                 self.record("Too many restarts within 10 s — stopping")
                 return

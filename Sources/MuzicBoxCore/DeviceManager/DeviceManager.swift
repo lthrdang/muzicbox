@@ -50,20 +50,24 @@ public final class DeviceManager {
         }
     }
 
+    /// Self-test only: devices treated as unplugged, to drive the real loss/return path without hardware.
+    @ObservationIgnored public var simulatedUnplugged: Set<String> = [] {
+        didSet { refresh() }
+    }
+
     public func refresh() {
-        devices = Self.fetchDevices()
+        devices = Self.fetchDevices().filter { !simulatedUnplugged.contains($0.uid) }
         defaultInputID = Self.defaultDevice(input: true)
         defaultOutputID = Self.defaultDevice(input: false)
         changeCount += 1
 
-        // Keep the selection if the device still exists, otherwise fall back to the system default.
         autoSelecting = true
-        if selectedInput == nil || !(selectedInput?.hasInput ?? false) {
-            selectedInputUID = devices.first { $0.id == defaultInputID }?.uid ?? inputDevices.first?.uid
-        }
-        if selectedOutput == nil || !(selectedOutput?.hasOutput ?? false) {
-            selectedOutputUID = devices.first { $0.id == defaultOutputID }?.uid ?? outputDevices.first?.uid
-        }
+        // A chosen device that was unplugged stays chosen (it comes back by itself when plugged in
+        // again); only no choice at all falls back to the system default.
+        selectedInputUID = Self.resolveSelection(selectedInputUID, devices: devices, input: true,
+                                                 fallback: devices.first { $0.id == defaultInputID }?.uid ?? inputDevices.first?.uid)
+        selectedOutputUID = Self.resolveSelection(selectedOutputUID, devices: devices, input: false,
+                                                  fallback: devices.first { $0.id == defaultOutputID }?.uid ?? outputDevices.first?.uid)
         autoSelecting = false
         onDevicesChanged?()
     }
@@ -83,6 +87,15 @@ public final class DeviceManager {
     }
 
     public func device(uid: String?) -> AudioDevice? { devices.first { $0.uid == uid } }
+
+    public var inputMissing: Bool { selectedInputUID != nil && selectedInput == nil }
+    public var outputMissing: Bool { selectedOutputUID != nil && selectedOutput == nil }
+
+    static func resolveSelection(_ selected: String?, devices: [AudioDevice], input: Bool, fallback: String?) -> String? {
+        guard let selected else { return fallback }
+        guard let device = devices.first(where: { $0.uid == selected }) else { return selected }
+        return (input ? device.hasInput : device.hasOutput) ? selected : fallback
+    }
 
     public static func defaultDevice(input: Bool) -> AudioDeviceID {
         let selector = input ? kAudioHardwarePropertyDefaultInputDevice : kAudioHardwarePropertyDefaultOutputDevice

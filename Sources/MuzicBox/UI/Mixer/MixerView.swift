@@ -431,8 +431,8 @@ private struct TopBar: View {
     /// "<input> → <output>" ("MIC OFF" for the input while the mic is off); a click opens SETUP.
     /// Long device names are shortened; the text truncates further when the bar is tight.
     private var route: some View {
-        let input = engine.micEnabled ? devices.selectedInput?.name ?? "—" : "MIC OFF"
-        let output = devices.selectedOutput?.name ?? "—"
+        let input = engine.micEnabled ? devices.selectedInput?.name ?? (devices.inputMissing ? "Đã rút" : "—") : "MIC OFF"
+        let output = devices.selectedOutput?.name ?? (devices.outputMissing ? "Đã rút" : "—")
         return Button { model.show(.setup) } label: {
             VStack(alignment: .leading, spacing: 1) {
                 Text("IN → OUT").font(Console.labelFont(10)).tracking(0.9).foregroundStyle(Console.label).fixedSize()
