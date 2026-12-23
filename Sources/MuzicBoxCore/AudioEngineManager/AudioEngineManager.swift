@@ -157,6 +157,7 @@ public final class AudioEngineManager {
             if let k = outputUnit?.kernel { mb_output_set_muted(k, isMuted) }
             mb_monitor_set_panic(monitorKernel, isMuted)
             pushSub()
+            deviceReturn?.muteSet(isMuted)
         }
     }
     public var masterVolumeDb: Float = -30 {
@@ -1324,7 +1325,7 @@ public final class AudioEngineManager {
         devices.selectedOutputUID = watch.outputUID
         record("Lost device is back → restarting")
         await start(user: false)
-        if runState == .running { isMuted = watch.wasMuted }
+        if runState == .running { isMuted = watch.muteAfterRestart }
     }
 
     private func scheduleRestart() {
