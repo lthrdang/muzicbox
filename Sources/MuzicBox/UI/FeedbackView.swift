@@ -14,26 +14,21 @@ struct FeedbackView: View {
         let ch = engine.mixer.channels[i]
         let fb = $engine.mixer.channels[i].feedback
         let snap = engine.channelFeedback[i]
-        let fixedCount = snap.notches.filter(\.isFixed).count
         let learning = engine.learning[i]
         let locked = limitReason(engine, channel: i, users: engine.mixer.feedbackChannels,
                                  max: MixerSettings.maxFeedbackChannels, what: "Chống hú")
         HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    SectionTitle("Chống hú")
-                    SlideSwitch(isOn: Binding(get: { engine.mixer.channels[i].feedback.enabled },
-                                              set: { engine.mixer.setFeedback($0, channel: i) }),
-                                color: Console.feedback)
-                        .disabled(locked != nil).opacity(locked != nil ? 0.4 : 1)
-                    ConsoleKey(learning ? "DỪNG HỌC" : "Ring out (học)", lit: learning, color: Console.mute) { engine.learning[i].toggle() }
-                        .disabled(!engine.isRunning || !ch.feedback.enabled)
-                    ConsoleKey("Reset notch động") { engine.resetNotches(channel: i, includeFixed: false) }
-                        .disabled(!ch.feedback.enabled)
-                    ConsoleKey("Reset tất cả") { engine.resetNotches(channel: i, includeFixed: true) }
-                    Spacer(minLength: 0)
-                    Text("Cố định: \(fixedCount)/\(snap.fixedLimit) • Động: \(snap.notches.count - fixedCount) • Tổng \(snap.notches.count)/12 • Phát hiện: \(snap.detections)")
-                        .font(.system(size: 11)).monospacedDigit().foregroundStyle(Console.label).lineLimit(1).minimumScaleFactor(0.7)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        headerKeys(i, learning: learning, locked: locked != nil)
+                        Spacer(minLength: 0)
+                        notchCount(snap)
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) { headerKeys(i, learning: learning, locked: locked != nil) }
+                        notchCount(snap)
+                    }
                 }
 
                 if let locked {
@@ -101,6 +96,25 @@ struct FeedbackView: View {
         }
         .fixedSize(horizontal: false, vertical: true)
         .padding(12)
+    }
+
+    @ViewBuilder private func headerKeys(_ i: Int, learning: Bool, locked: Bool) -> some View {
+        SectionTitle("Chống hú")
+        SlideSwitch(isOn: Binding(get: { engine.mixer.channels[i].feedback.enabled },
+                                  set: { engine.mixer.setFeedback($0, channel: i) }),
+                    color: Console.feedback)
+            .disabled(locked).opacity(locked ? 0.4 : 1)
+        ConsoleKey(learning ? "DỪNG HỌC" : "Ring out (học)", lit: learning, color: Console.mute) { engine.learning[i].toggle() }
+            .disabled(!engine.isRunning || !engine.mixer.channels[i].feedback.enabled)
+        ConsoleKey("Reset notch động") { engine.resetNotches(channel: i, includeFixed: false) }
+            .disabled(!engine.mixer.channels[i].feedback.enabled)
+        ConsoleKey("Reset tất cả") { engine.resetNotches(channel: i, includeFixed: true) }
+    }
+
+    private func notchCount(_ snap: FeedbackSnapshot) -> some View {
+        let fixedCount = snap.notches.filter(\.isFixed).count
+        return Text("Cố định: \(fixedCount)/\(snap.fixedLimit) • Động: \(snap.notches.count - fixedCount) • Tổng \(snap.notches.count)/12 • Phát hiện: \(snap.detections)")
+            .font(.system(size: 11)).monospacedDigit().foregroundStyle(Console.label).lineLimit(1)
     }
 }
 

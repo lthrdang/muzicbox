@@ -139,6 +139,26 @@ import MuzicBoxCore
         #expect(full.visible == Array(0..<8) && full.addChannel == nil && full.collapsedCount == 0 && full.hiddenCount == 0)
     }
 
+    @Test func simpleModeLeavesNoGapBeforeTheMasters() {
+        let bank = ChannelBank(routing: LaunchState.simpleRouting, mode: .simple)
+        for width in [CGFloat(880), 1420, 1900, 2540] {
+            let l = MixerLayout(size: CGSize(width: width, height: 792), consoleFraction: 0.57, screenCollapsed: false, bank: bank)
+            #expect(l.bankViewport(bank) <= l.channelsViewport)
+            #expect(l.bankViewport(bank) == 2 * l.channelWidth + l.collapsedWidth + 2 * MixerLayout.spacing)
+        }
+        let advanced = ChannelBank(routing: LaunchState.simpleRouting, mode: .advanced)
+        let l = MixerLayout(size: CGSize(width: 2540, height: 792), consoleFraction: 0.57, screenCollapsed: false, bank: advanced)
+        #expect(l.bankViewport(advanced) == l.channelsViewport)
+    }
+
+    @Test func compactStripFitsTheLowestConsole() {
+        let l = MixerLayout(size: CGSize(width: 880, height: 532), consoleFraction: 0, screenCollapsed: false, collapsedChannels: 6)
+        #expect(l.consoleHeight == MixerLayout.consoleMin && l.density == .compact)
+        let fixed: CGFloat = 116 + 32 + 24
+        #expect(fixed + 2 * l.channelKnob + StripStyle.faderMin(.compact) <= l.rowHeight)
+        #expect(l.screenHeight >= MixerLayout.screenMin)
+    }
+
     @Test func advancedBankIsUnchanged() {
         let routing = LaunchState.simpleRouting
         let bank = ChannelBank(routing: routing, mode: .advanced)

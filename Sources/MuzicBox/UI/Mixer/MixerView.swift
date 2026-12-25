@@ -669,7 +669,7 @@ struct HScroll<Content: View>: View {
                 .clipped()
         } else {
             ScrollView(.horizontal, showsIndicators: true) {
-                content().padding(.bottom, MixerLayout.scrollerInset)
+                content().frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
             }
         }
     }
