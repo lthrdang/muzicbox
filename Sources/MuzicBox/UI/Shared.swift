@@ -24,7 +24,7 @@ struct RoutingView: View {
             row("Loa (MAIN)") {
                 deviceMenu(devices.outputDevices, selected: devices.selectedOutputUID) { devices.selectedOutputUID = $0 }
             } trailing: {
-                note(summary(devices.selectedOutput, input: false))
+                outputNote(devices.selectedOutput)
             }
             row("Monitor") {
                 OutputDeviceMenu(selected: devices.selectedMonitorOutputUID, name: devices.selectedMonitorOutput?.name, large: true) {
@@ -32,8 +32,7 @@ struct RoutingView: View {
                 }
                 .help("Thiết bị monitor (tai nghe / loa kiểm âm) — khác loa chính và sub. Đổi khi đang chạy sẽ khởi động lại (~1 s).")
             } trailing: {
-                note(engine.monitorStatus ?? (devices.selectedMonitorOutput == nil ? "bus MON" : summary(devices.selectedMonitorOutput, input: false)),
-                     color: engine.monitorStatus == nil ? Console.label : Console.warn)
+                outputNote(devices.selectedMonitorOutput, status: engine.monitorStatus, none: "bus MON")
             }
             row("Sub") {
                 HStack(spacing: 6) {
@@ -51,8 +50,7 @@ struct RoutingView: View {
                     .frame(width: 170)
                 }
             } trailing: {
-                note(engine.subStatus ?? summary(devices.selectedSubOutput, input: false),
-                     color: engine.subStatus == nil ? Console.label : Console.warn)
+                outputNote(devices.selectedSubOutput, status: engine.subStatus)
             }
             row("Buffer") {
                 SegmentedKeys(items: AudioEngineManager.bufferSizes.map { ("\($0)", $0) }, selection: $engine.bufferSize)
@@ -74,6 +72,12 @@ struct RoutingView: View {
             trailing().frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(minHeight: 28)
+    }
+
+    /// An output's engine status, else its wireless latency warning, else its summary.
+    private func outputNote(_ d: AudioDevice?, status: String? = nil, none: String = "—") -> some View {
+        let warning = status ?? d?.wirelessLatencyWarning
+        return note(warning ?? (d == nil ? none : summary(d, input: false)), color: warning == nil ? Console.label : Console.warn)
     }
 
     private func note(_ text: String, color: Color = Console.label) -> some View {

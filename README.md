@@ -551,7 +551,9 @@ speakers ─┘   drift compensation for the mic)        │
   app destroys the aggregate on STOP or quit; if the app crashes, macOS removes the private aggregate.
 - **Estimated latency** = 2 × buffer + the mic's and the speakers' hardware latency (device latency,
   safety offset, stream latency). It does not include the small delay of the drift-compensation
-  resampler.
+  resampler. Bluetooth and AirPlay outputs add their own delay (about 150 ms and 2 s on the devices
+  tried), which the buffer size does not change; `THIẾT LẬP`, a Simple-mode
+  banner and the latency tooltip warn about it.
 - **Device lost while running:** the app stops and MUTES rather than switching to another device, to
   avoid feedback through different speakers. If a device changes sample rate or channel layout, the app
   restarts by itself; more than 5 changes within 10 s stops it.
