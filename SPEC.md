@@ -5,7 +5,7 @@ that folder and type: "Read SPEC.md and follow it, starting with Phase 0. Stop a
 can test."
 
 This is the original specification. What was actually built (and how it evolved, e.g. the 8-channel
-mixer) is described in [README.md](README.md) and [docs/design/](docs/design/).
+mixer) is described in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) and [docs/design/](docs/design/); the user manual is [README.md](README.md).
 
 ## Context
 
