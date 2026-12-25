@@ -91,10 +91,12 @@ final class AppModel {
         didSet {
             guard uiMode != oldValue else { return }
             uiMode.save()
+            adaptSubToMode()
             engine.record("UI mode: \(uiMode.rawValue)")
         }
     }
     var isSimple: Bool { uiMode == .simple }
+    @ObservationIgnored private var subOverride: SimpleSubOverride?
     @ObservationIgnored private(set) var startsEngineAtLaunch = false
     var hiddenEffectsActive: Bool {
         engine.mixer.advancedEffectsActive(routing: engine.channelRouting) || (engine.mainEQ.enabled && !engine.mainEQ.isFlat)
@@ -159,8 +161,10 @@ final class AppModel {
         // default). Simple: unity start with only the app channel open. Applied before the persistence
         // callbacks, so the launch itself saves nothing (the next change saves the live state).
         applyLaunchState(launchState.starting(in: uiMode, genres: GenreEQ.loadChoices()))
-        engine.onSubChange = { s in
-            if let d = try? JSONEncoder().encode(s) { UserDefaults.standard.set(d, forKey: AppModel.subKey) }
+        engine.onSubChange = { [weak self] s in
+            guard let self else { return }
+            if s.source == .aux { subOverride = nil }
+            if let d = try? JSONEncoder().encode(subOverride?.settingsToSave(live: s) ?? s) { UserDefaults.standard.set(d, forKey: AppModel.subKey) }
         }
         engine.onRoutingChange = { routing in
             if let d = try? JSONEncoder().encode(routing) { UserDefaults.standard.set(d, forKey: AppModel.routingKey) }
@@ -193,11 +197,26 @@ final class AppModel {
         engine.masterVolumeDb = s.masterVolumeDb
         engine.isMuted = s.muteAll
         engine.mainOutMuted = s.mainOutMuted
+        subOverride = SimpleSubOverride(original: engine.sub, applied: s.sub)
         engine.sub = s.sub
         engine.monitorMuted = s.monitorMuted
         engine.micEnabled = s.micEnabled
         startsEngineAtLaunch = s.startsEngine
         engine.record("Launch: \(uiMode.rawValue) mode" + (s.startsEngine ? ", engine starts by itself" : ", safe start"))
+    }
+
+    /// Switching mode never changes what is heard: an aux-fed sub is only swapped while its bus is silent.
+    private func adaptSubToMode() {
+        let auxSilent = engine.mixer.subSendsSilent(routing: engine.channelRouting)
+        switch uiMode {
+        case .simple:
+            guard engine.sub.source == .aux, auxSilent else { return }
+            let applied = engine.sub.simpleFeed
+            subOverride = SimpleSubOverride(original: engine.sub, applied: applied)
+            engine.sub = applied
+        case .advanced:
+            if let s = subOverride?.settingsForAdvanced(live: engine.sub, auxSilent: auxSilent) { engine.sub = s }
+        }
     }
 
     func applyGenre(_ genre: GenreEQ, channel: Int) {

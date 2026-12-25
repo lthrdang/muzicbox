@@ -78,6 +78,41 @@ import MuzicBoxCore
         #expect(s.micEnabled == before.micEnabled)
     }
 
+    @Test func simpleStartFeedsTheSubFromMain() {
+        var before = loaded()
+        before.sub.source = .aux
+        #expect(before.starting(in: .simple).sub.source == .crossover)
+        #expect(before.starting(in: .advanced).sub.source == .aux)
+    }
+
+    @Test func simpleModeKeepsTheAuxSubSetup() throws {
+        var original = SubOutSettings()
+        original.source = .aux
+        original.levelDb = -6
+        original.crossoverHz = 110
+        let applied = original.simpleFeed
+        let o = try #require(SimpleSubOverride(original: original, applied: applied))
+        #expect(applied.crossoverHz == 110)
+        #expect(o.settingsToSave(live: applied) == original)
+        #expect(o.settingsForAdvanced(live: applied, auxSilent: true) == original)
+        #expect(o.settingsForAdvanced(live: applied, auxSilent: false) == nil)
+
+        var raised = applied
+        raised.levelDb = -12
+        #expect(o.settingsToSave(live: raised).source == .aux && o.settingsToSave(live: raised).levelDb == -12)
+        #expect(o.settingsForAdvanced(live: raised, auxSilent: true) == nil, "a sub in use keeps playing")
+        #expect(SimpleSubOverride(original: SubOutSettings(), applied: SubOutSettings().simpleFeed) == nil)
+    }
+
+    @Test func subSendsSilentIgnoresChannelsWithoutASource() {
+        var m = PresetStore.simpleScene
+        #expect(m.subSendsSilent(routing: LaunchState.simpleRouting))
+        m.channels[5].sends.subDb = 0
+        #expect(m.subSendsSilent(routing: LaunchState.simpleRouting))
+        m.channels[1].sends.subDb = -10
+        #expect(!m.subSendsSilent(routing: LaunchState.simpleRouting))
+    }
+
     @Test func genreTableStaysWithinSixDecibels() {
         #expect(GenreEQ.all.count == 10)
         #expect(Set(GenreEQ.all.map(\.id)).count == GenreEQ.all.count)

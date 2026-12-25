@@ -62,9 +62,8 @@ public struct LaunchState: Equatable, Sendable {
             s.masterVolumeDb = 0
             s.muteAll = false
             s.mainOutMuted = false
-            s.sub.levelDb = -90
+            s.sub = s.sub.simpleFeed
             s.sub.muted = false
-            s.sub.mainHighPass = false
             s.monitorMuted = true
             s.micEnabled = false
             s.startsEngine = true
@@ -80,7 +79,49 @@ public struct LaunchState: Equatable, Sendable {
     }
 }
 
+extension SubOutSettings {
+    /// Simple mode hides the SUB sends, so the sub follows MAIN there; −∞ and full-range mains keep it inaudible until raised.
+    public var simpleFeed: SubOutSettings {
+        var s = self
+        s.source = .crossover
+        s.levelDb = -90
+        s.mainHighPass = false
+        return s
+    }
+}
+
+/// The aux-fed sub setup that simple mode replaced, so that it is neither overwritten on disk nor lost on the way back.
+public struct SimpleSubOverride: Equatable, Sendable {
+    public let original: SubOutSettings
+    public let applied: SubOutSettings
+
+    public init?(original: SubOutSettings, applied: SubOutSettings) {
+        guard original.source == .aux, applied.source == .crossover else { return nil }
+        self.original = original
+        self.applied = applied
+    }
+
+    public func settingsToSave(live: SubOutSettings) -> SubOutSettings {
+        if live == applied { return original }
+        var s = live
+        s.source = original.source
+        return s
+    }
+
+    /// Back in Advanced: the original setup if nobody touched the sub and the SUB bus is silent, so nothing audible changes.
+    public func settingsForAdvanced(live: SubOutSettings, auxSilent: Bool) -> SubOutSettings? {
+        guard live == applied, auxSilent else { return nil }
+        var s = original
+        s.muted = live.muted
+        return s
+    }
+}
+
 extension MixerSettings {
+    public func subSendsSilent(routing: [ChannelRouting]) -> Bool {
+        !zip(channels, routing).contains { !$1.source.isOff && $0.sends.subDb > -90 }
+    }
+
     /// A processor, or a reverb / echo send that is heard, is on for a channel that has a source:
     /// simple mode hides these controls, so it points the user to Advanced.
     public func advancedEffectsActive(routing: [ChannelRouting]) -> Bool {

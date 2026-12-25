@@ -252,6 +252,9 @@ In Advanced mode MuzicBox can drive more than one output device at the same time
 
 Sub and monitor settings belong to your room, not to scenes, and MuzicBox remembers them.
 
+In Simple mode the **SUB** strip always takes its bass from the main mix. Its fader starts at −∞: raise
+it to hear the sub. An **AUX** setup from Advanced mode is kept for when you go back.
+
 ## Stop feedback (howling)
 
 Feedback is the loud howl when the microphone picks up the speakers.
