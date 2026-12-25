@@ -42,13 +42,13 @@ struct QuickMixerView: View {
             HStack(spacing: 8) {
                 (Text("MUZIC").foregroundStyle(Console.value) + Text("BOX").foregroundStyle(Console.lcd))
                     .font(Console.labelFont(16, weight: .bold)).tracking(1.8).fixedSize()
-                stateLight
+                EngineStateLight()
                 Spacer(minLength: 0)
                 Live {
                     Text(String(format: "CPU %.1f%%", engine.stats.cpuLoad * 100))
                         .font(Console.monoFont(10)).foregroundStyle(Console.label).fixedSize()
                 }
-                startKey
+                StartKey()
             }
 
             // MIC · MUTE ALL · PANIC
@@ -62,7 +62,7 @@ struct QuickMixerView: View {
                     .help("Mute ngay mọi đường ra (Esc)")
             }
 
-            recRow
+            RecordRow()
 
             effectRow
 
@@ -124,6 +124,12 @@ struct QuickMixerView: View {
                 Text(mediaKeyText).font(.system(size: 11)).foregroundStyle(mediaKeyColor)
                     .multilineTextAlignment(.trailing)
             }
+            HStack(alignment: .center, spacing: 8) {
+                SlideSwitch(isOn: Binding(get: { model.edgeBadge.isEnabled }, set: { model.edgeBadge.setEnabled($0) }))
+                switchLabel("Badge cạnh màn hình")
+                Spacer(minLength: 0)
+                Text(model.edgeBadge.isEnabled ? "bật" : "tắt").font(.system(size: 11)).foregroundStyle(Console.label)
+            }
             rule
             HStack(spacing: 8) {
                 ConsoleKey("Mở mixer") { model.openMixerFromMenuBarPanel(openWindow) }
@@ -143,22 +149,6 @@ struct QuickMixerView: View {
         .frame(width: 360)
         .background(Console.background)
         .environment(\.colorScheme, .dark)
-    }
-
-    @ViewBuilder private var recRow: some View {
-        let live = model.isRecording || model.recordingBusy
-        let usable = live || model.canStartRecording
-        VStack(spacing: 4) {
-            LitButton(title: model.isRecording ? String(format: "● REC %d:%02d", Int(model.recordingElapsed) / 60, Int(model.recordingElapsed) % 60) : "● REC",
-                      lit: live, color: Console.mute, height: 28) {
-                model.toggleRecording()
-            }
-            .opacity(usable ? 1 : 0.45).disabled(!usable)
-            .help(usable ? "Bắt đầu / dừng ghi âm" : "Bấm START để chạy âm thanh trước khi ghi âm")
-            if let err = model.recordingErrorMessage {
-                Hint(err, color: Console.warn).frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
     }
 
     /// Channels on an interface input (mics): the candidates of the EFFECT row.
@@ -261,8 +251,49 @@ struct QuickMixerView: View {
         Text(text).font(Console.labelFont(12, weight: .bold)).tracking(0.6).foregroundStyle(Console.text2).lineLimit(1).fixedSize()
     }
 
-    /// START = solid green key; STOP (running or starting) = flat outlined key, as in the top bar.
-    private var startKey: some View {
+    private var mediaKeyText: String {
+        switch model.mediaKeys.status {
+        case .off: return "tắt"
+        case .waitingForPermission: return "chờ quyền Trợ năng…"
+        case .failed: return "không bắt được phím"
+        case .active: return engine.isRunning ? "±2 dB · ⌥⇧ ±0.5 dB" : "chờ START"
+        }
+    }
+
+    private var mediaKeyColor: Color {
+        switch model.mediaKeys.status {
+        case .active: return engine.isRunning ? Console.ok : Console.label
+        case .waitingForPermission, .failed: return Console.warn
+        case .off: return Console.label
+        }
+    }
+}
+
+struct RecordRow: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let live = model.isRecording || model.recordingBusy
+        let usable = live || model.canStartRecording
+        VStack(spacing: 4) {
+            LitButton(title: model.isRecording ? String(format: "● REC %d:%02d", Int(model.recordingElapsed) / 60, Int(model.recordingElapsed) % 60) : "● REC",
+                      lit: live, color: Console.mute, height: 28) {
+                model.toggleRecording()
+            }
+            .opacity(usable ? 1 : 0.45).disabled(!usable)
+            .help(usable ? "Bắt đầu / dừng ghi âm" : "Bấm START để chạy âm thanh trước khi ghi âm")
+            if let err = model.recordingErrorMessage {
+                Hint(err, color: Console.warn).frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+}
+
+/// START = solid green key; STOP (running or starting) = flat outlined key, as in the top bar.
+struct StartKey: View {
+    @Environment(AudioEngineManager.self) private var engine
+
+    var body: some View {
         let active = engine.isRunning || engine.isBusy
         return Button {
             Task { await engine.toggleRunning() }
@@ -283,8 +314,12 @@ struct QuickMixerView: View {
         .buttonStyle(.plain).focusable(false)
         .help(active ? "Dừng âm thanh" : "Bắt đầu chạy âm thanh")
     }
+}
 
-    @ViewBuilder private var stateLight: some View {
+struct EngineStateLight: View {
+    @Environment(AudioEngineManager.self) private var engine
+
+    var body: some View {
         switch engine.runState {
         case .stopped: StateLight(text: "ĐÃ DỪNG", color: Console.label, compact: true)
         case .starting: StateLight(text: "ĐANG MỞ…", color: Console.warn, compact: true)
@@ -297,28 +332,11 @@ struct QuickMixerView: View {
         case .failed: StateLight(text: "LỖI", color: Console.mute, solid: true, compact: true)
         }
     }
-
-    private var mediaKeyText: String {
-        switch model.mediaKeys.status {
-        case .off: return "tắt"
-        case .waitingForPermission: return "chờ quyền Trợ năng…"
-        case .failed: return "không bắt được phím"
-        case .active: return engine.isRunning ? "±2 dB · ⌥⇧ ±0.5 dB" : "chờ START"
-        }
-    }
-
-    private var mediaKeyColor: Color {
-        switch model.mediaKeys.status {
-        case .active: return engine.isRunning ? Console.ok : Console.label
-        case .waitingForPermission, .failed: return Console.warn
-        case .off: return Console.label
-        }
-    }
 }
 
 /// One compact menu-bar row: scribble-style name, console slider (fader taper) over a level meter,
 /// level in an LCD window (red when muted), mute key.
-private struct MiniRow: View {
+struct MiniRow: View {
     let title: String
     let color: Color
     @Binding var value: Float

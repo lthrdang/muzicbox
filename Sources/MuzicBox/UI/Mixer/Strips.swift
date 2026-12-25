@@ -65,14 +65,16 @@ enum StripStyle {
 struct ConsoleRow: View {
     let layout: MixerLayout
     let bank: ChannelBank
+    @Environment(AudioEngineManager.self) private var engine
 
     var body: some View {
         let s = MixerLayout.spacing
+        let appChannel = bank.visible.first { engine.channelRouting[$0].source.appSource != nil }
         HStack(alignment: .top, spacing: s) {
             HScroll {
                 HStack(spacing: s) {
                     ForEach(bank.visible, id: \.self) { i in
-                        ChannelSlot(index: i, layout: layout)
+                        ChannelSlot(index: i, layout: layout).tourAnchor(i == appChannel ? .appStrip : nil)
                     }
                     if let add = bank.addChannel {
                         AddChannelSlot(index: add, width: layout.collapsedWidth)
@@ -80,7 +82,7 @@ struct ConsoleRow: View {
                 }
                 .frame(height: layout.rowHeight)
             }
-            .frame(width: layout.channelsViewport, height: layout.consoleHeight)
+            .frame(width: layout.bankViewport(bank), height: layout.consoleHeight)
             Rectangle().fill(Color.white.opacity(0.08)).frame(width: 2).padding(.vertical, 20).padding(.horizontal, 2)
                 .frame(width: MixerLayout.separatorWidth, height: layout.rowHeight)
             HStack(spacing: s) {
@@ -88,7 +90,7 @@ struct ConsoleRow: View {
                 ReturnStrip(bus: .echo, width: layout.returnWidth)
                 if layout.showsMonitor { MonitorStrip(width: layout.masterWidth) }
                 SubStrip(width: layout.masterWidth)
-                MainStrip(width: layout.mainWidth)
+                MainStrip(width: layout.mainWidth).tourAnchor(.mainStrip)
             }
             .frame(height: layout.rowHeight)
         }
@@ -312,7 +314,7 @@ struct ChannelStripView: View {
     private var sendColumn: CGFloat { (3 * column - MixerLayout.knobGridGap) / 4 }
     private var sendKnob: CGFloat { min(knob, sendColumn) }
     private var sendSwitchWidth: CGFloat { min(sendColumn - 2, 34) }
-    /// Captions above the knobs (compact: in the tooltips only).
+    /// Captions above the knobs (compact: only the sends have them).
     private var showLabels: Bool { density != .compact }
 
     /// One grid row: three equal columns.
@@ -344,7 +346,7 @@ struct ChannelStripView: View {
             .padding(.top, -3)
     }
 
-    /// Aux send: caption, knob, value, PRE switch. Compact: no caption, and the value itself is the PRE
+    /// Aux send: caption, knob, value, PRE switch. Compact: the value itself is the PRE
     /// switch (lit in the bus colour when PRE); PRE/POST is also on right-click.
     private func sendCell(_ label: String, level: Binding<Float>, pre: Binding<Bool>, color: Color) -> some View {
         let on = level.wrappedValue > -90
@@ -352,7 +354,7 @@ struct ChannelStripView: View {
         let state = (isPre ? "PRE" : "POST") + " " + Fmt.shortDb(level.wrappedValue) + " dB"
         let preHelp = isPre ? "Trước fader (không theo fader kênh)" : "Sau fader (theo fader kênh)"
         return VStack(spacing: 0) {
-            if showLabels { caption(label) }
+            caption(label)
             MiniKnob(id: "\(label)\(index)", value: level, range: -90...10, taper: .channel, defaultValue: -90,
                      color: on ? color : Console.off, size: sendKnob,
                      help: showLabels ? "Gửi \(label) (−∞…+10 dB). Nhấp đúp = tắt."

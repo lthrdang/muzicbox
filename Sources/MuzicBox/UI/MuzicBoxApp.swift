@@ -24,6 +24,14 @@ struct MuzicBoxApp: App {
         .windowResizability(.contentMinSize)
         // The top bar is the title bar: traffic lights sit inside it (see `TitleAreaView`).
         .windowStyle(.hiddenTitleBar)
+        .commands {
+            CommandGroup(replacing: .help) {
+                Button("Hướng dẫn nhanh") {
+                    appDelegate.model.showMainWindow()
+                    appDelegate.model.tour.start()
+                }
+            }
+        }
 
         // Menu-bar icon with a quick mixer. Closing the main window keeps MuzicBox running here.
         MenuBarExtra {
@@ -50,6 +58,8 @@ final class AppModel {
     let remote = RemoteControl()
     /// Volume keys → MAIN (off at every launch).
     let mediaKeys = MediaKeyControl()
+    let tour = TourGuide()
+    let edgeBadge = EdgeBadgeControl()
     var permission = MicPermission.current
     var page: MixerPage = .eq {
         didSet {
@@ -430,7 +440,11 @@ final class AppModel {
     /// A window the user can actually see (not the menu-bar icon's own window).
     static func isOnScreen(_ w: NSWindow) -> Bool {
         w.isVisible && w.occlusionState.contains(.visible) && w.alphaValue > 0
-            && !String(describing: type(of: w)).contains("StatusBar")
+            && !String(describing: type(of: w)).contains("StatusBar") && canShowMeters(w)
+    }
+
+    static func canShowMeters(_ w: NSWindow) -> Bool {
+        (w as? EdgeBadgePanel)?.showsMeters ?? true
     }
 
     private var mixerWindows: [NSWindow] {
@@ -479,7 +493,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         watchFullScreen()
         watchSleep()
         model.remote.startIfEnabled()
+        model.edgeBadge.attach(model)
         if model.startsEngineAtLaunch { Task { await model.engine.start() } }
+        if model.tour.showsAtLaunch {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                MainActor.assumeIsolated { self?.model.tour.start() }
+            }
+        }
     }
 
     private func watchSleep() {
@@ -504,6 +524,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let handled: Bool = MainActor.assumeIsolated {
                 guard let self, plain else { return false }
                 if NSApp.keyWindow?.firstResponder is NSText { return false }  // typing in a text field
+                if self.model.tour.step != nil {
+                    switch keyCode {
+                    case 53: self.model.tour.finish()
+                    case 36, 76, 124: self.model.tour.next()
+                    case 123: self.model.tour.back()
+                    default: break
+                    }
+                    return true
+                }
                 switch keyCode {
                 case 49: self.model.engine.toggleMute(); return true   // Space
                 case 53: self.model.engine.panicMute(); return true    // Esc
@@ -567,7 +596,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     let open = NSApp.windows.contains { $0 !== w && $0.isVisible && $0.identifier?.rawValue.hasPrefix(AppModel.mixerWindowID) == true }
-                    if !open { NSApp.setActivationPolicy(.accessory) }
+                    if !open {
+                        NSApp.setActivationPolicy(.accessory)
+                        (NSApp.delegate as? AppDelegate)?.model.tour.finish()
+                    }
                     (NSApp.delegate as? AppDelegate)?.model.updateMeterDemand()
                 }
             }

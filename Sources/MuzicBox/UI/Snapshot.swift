@@ -13,7 +13,8 @@ import SwiftUI
 /// - `page-<name>.png`: every editor page for CH 1 (`page-<name>-900x600.png`: at the minimum window size);
 /// - `eq-ch2.png`: the EQ page of CH 2;
 /// - `feedback-limit.png`: the FEEDBACK page of CH 2 while CH 1 and CH 3 use the suppressor (2-channel limit);
-/// - `menubar.png`, `meters.png`.
+/// - `tour-<n>.png` / `tour-<n>-900x600.png`: each step of the first-launch tour;
+/// - `menubar.png`, `meters.png`, `badge-tab.png`, `badge-expanded.png`.
 /// Nothing is persisted: the routing/monitor callbacks are detached before the demo state is set.
 /// ImageRenderer draws AppKit-backed controls (pickers, menus, text fields) as placeholders and not
 /// the Core Animation meters (`meters.png` renders those separately); scroll views are left out.
@@ -70,8 +71,16 @@ enum Snapshot {
         model.select(1, page: .feedback)
         render(model, directory, "feedback-limit")
 
+        model.select(0, page: .eq)
+        for i in TourGuide.steps.indices {
+            model.tour.show(i)
+            render(model, directory, "tour-\(i + 1)")
+            render(model, directory, "tour-\(i + 1)-900x600", size: CGSize(width: 900, height: 600))
+        }
+        model.tour.finish()
         renderMeters(directory: directory)
         renderMenuBar(model, directory)
+        renderBadge(model, directory)
         isRendering = false
     }
 
@@ -100,10 +109,21 @@ enum Snapshot {
     }
 
     private static func renderQuick(_ model: AppModel, _ directory: String, _ name: String) {
-        let quick = QuickMixerView()
+        renderView(QuickMixerView(), model, directory, name)
+    }
+
+    private static func renderBadge(_ model: AppModel, _ directory: String) {
+        renderView(EdgeBadgeView(), model, directory, "badge-tab")
+        model.edgeBadge.setExpanded(true)
+        renderView(EdgeBadgeView(), model, directory, "badge-expanded")
+        model.edgeBadge.setExpanded(false)
+    }
+
+    private static func renderView(_ view: some View, _ model: AppModel, _ directory: String, _ name: String) {
+        let content = view
             .environment(model).environment(model.devices).environment(model.engine).environment(model.presets)
             .environment(model.remote)
-        let r = ImageRenderer(content: quick)
+        let r = ImageRenderer(content: content)
         r.scale = 2
         guard let img = r.nsImage, let tiff = img.tiffRepresentation,
               let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else {

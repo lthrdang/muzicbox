@@ -214,9 +214,9 @@ struct MixerLayout: Equatable {
     static let defaultConsoleFraction = 0.57
     static let handleHeight: CGFloat = 14
     static let screenMin: CGFloat = 200
-    static let consoleMin: CGFloat = 300
-    /// Room under the channel strips for the horizontal scroller.
-    static let scrollerInset: CGFloat = 14
+    static let consoleMin: CGFloat = 314
+    /// Room under the channel strips for the horizontal scroller (17 pt when macOS always shows it).
+    static let scrollerInset: CGFloat = 17
     static let spacing: CGFloat = 4
     /// Divider between channels and masters (2 pt line + 2 pt each side).
     static let separatorWidth: CGFloat = 6
@@ -269,7 +269,7 @@ struct MixerLayout: Equatable {
     /// - common: padding 12, scribble 32, source 22, MUTE/SOLO 20, fader readout 18, status 24 (compact 12);
     /// - knob section without the two knob rows: full = captions + values 2 × (10 + 12 − 3) (the value
     ///   tucks into the arc's open bottom), PRE row 14, input meter 4, processing lights 28; medium = same
-    ///   without the lights; compact = values only 2 × (12 − 3) + meter 4;
+    ///   without the lights; compact = values only 2 × (12 − 3) + send captions 10 + meter 4;
     /// - 3 pt between the strip's items (9 gaps full, 8 medium / compact).
     static func channelKnob(width: CGFloat, rowHeight: CGFloat, density: StripDensity) -> CGFloat {
         let byWidth = knobColumn(width: width)
@@ -278,7 +278,7 @@ struct MixerLayout: Equatable {
         switch density {
         case .full: section = 38 + 14 + 4 + 28; gaps = 27; cap = 52
         case .medium: section = 38 + 14 + 4; gaps = 24; cap = 40
-        case .compact: section = 18 + 4; gaps = 24; cap = 30
+        case .compact: section = 18 + 10 + 4; gaps = 24; cap = 30
         }
         let fader: CGFloat = density == .compact ? 80 : 120
         let byHeight = ((rowHeight - common - section - gaps - fader - 6) / 2).rounded(.down)
@@ -349,6 +349,12 @@ struct MixerLayout: Equatable {
         let n = max(1, MixerSettings.channelCount - max(0, hiddenChannels))
         let c = min(n, max(0, collapsedChannels))
         return CGFloat(n - c) * channelWidth + CGFloat(c) * collapsedWidth + CGFloat(n - 1) * Self.spacing
+    }
+
+    /// Simple mode shrinks to its few channels so the masters sit next to them; Advanced keeps the masters pinned right.
+    func bankViewport(_ bank: ChannelBank) -> CGFloat {
+        guard mode == .simple else { return channelsViewport }
+        return min(channelsViewport, bankWidth(collapsedChannels: bank.collapsedCount, hiddenChannels: bank.hiddenCount))
     }
 }
 

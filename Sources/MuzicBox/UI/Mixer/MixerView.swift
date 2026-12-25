@@ -129,6 +129,9 @@ struct MixerView: View {
             }
         }
         .background(Console.background)
+        .overlayPreferenceValue(TourAnchorKey.self) { anchors in
+            TourOverlay(guide: model.tour, anchors: anchors)
+        }
         // The top bar sits in the (hidden) title bar.
         .ignoresSafeArea(.container, edges: .top)
         .environment(\.colorScheme, .dark)
@@ -240,17 +243,18 @@ private struct TopBar: View {
         let advanced = content.mode == .advanced
         HStack(spacing: TopBarMetrics.spacing(tier)) {
             if content.wordmark { wordmark.padding(.trailing, 2) }
-            startKey
-            MicSwitch(width: TopBarMetrics.micWidth(tier), showIcon: !narrow)
+            startKey.tourAnchor(.start)
+            MicSwitch(width: TopBarMetrics.micWidth(tier), showIcon: !narrow).tourAnchor(.mic)
             if content.separators { separator }
             stateLight
             safetyKey(engine.isMuted ? "MUTED ALL" : "MUTE ALL", cap: content.keyCaps ? "Space" : nil, lit: engine.isMuted) { engine.toggleMute() }
                 .help("Tắt tất cả: loa chính, sub và monitor (Space)")
+                .tourAnchor(.muteAll)
             if advanced {
                 safetyKey("PANIC", cap: content.keyCaps ? "Esc" : nil, lit: false) { engine.panicMute() }
                     .help("Mute ngay lập tức (Esc)")
             }
-            RecordKey(tier: tier, keyCap: content.keyCaps)
+            RecordKey(tier: tier, keyCap: content.keyCaps).tourAnchor(.record)
 
             Spacer(minLength: 0)
 
@@ -260,7 +264,7 @@ private struct TopBar: View {
             health
             if content.route { route }
             if content.remoteShown { remoteIndicator(label: content.remoteLabel) }
-            ModeSwitch(label: content.modeLabel)
+            ModeSwitch(label: content.modeLabel).tourAnchor(.modeSwitch)
             if advanced {
                 BarKey(lit: model.page.context == .system && model.page != .presets, help: "Thiết lập: thiết bị, kết nối và chẩn đoán") { model.page = .setup } label: {
                     Image(systemName: "slider.horizontal.3").font(.system(size: 12, weight: .semibold))
@@ -271,6 +275,7 @@ private struct TopBar: View {
             } label: {
                 Image(systemName: "menubar.arrow.up.rectangle").font(.system(size: 12, weight: .semibold))
             }
+            .tourAnchor(.minimize)
         }
         .padding(.leading, model.fullScreen ? 12 : TopBarMetrics.trafficLights + (narrow ? 4 : 8))
         .padding(.trailing, narrow ? 8 : 12)
@@ -672,7 +677,7 @@ struct HScroll<Content: View>: View {
                 .clipped()
         } else {
             ScrollView(.horizontal, showsIndicators: true) {
-                content().padding(.bottom, MixerLayout.scrollerInset)
+                content().frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
             }
         }
     }

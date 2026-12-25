@@ -255,7 +255,7 @@ No engine, DSP, preset or remote-protocol change. Everything is in `Sources/Muzi
 8. **New user-visible strings (Vietnamese)** — `Chọn nguồn` (slot), `Về mixer`,
    `Thiết bị & kết nối`, `Chẩn đoán`, `ĐẦU VÀO`, `Mức vào (sau gain)`, `Space để mở tiếng`,
    `Ring out (học)`, context names `KÊNH`, `THIẾT LẬP`, `SCENE`. Existing strings are kept.
-9. **Docs and snapshots** — README "8-channel mixer UI" section; `Snapshot.swift` page list.
+9. **Docs and snapshots** — `docs/DEVELOPMENT.md` "8-channel mixer UI" section; `Snapshot.swift` page list.
 
 Suggested order: 1 → 2 (visible everywhere, no behaviour change) → 5 → 3 → 4 → 6 → 7.
 
