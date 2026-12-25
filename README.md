@@ -183,10 +183,22 @@ window is hidden:
   (feedback suppression) for the microphone channel, and **ECHO**, **REVERB**.
 - A fader and mute for MAIN, each channel in use, SUB and MON.
 - **Điều khiển web** (phone control) and **Phím âm lượng → MAIN** (volume keys) switches.
+- **Badge cạnh màn hình** (screen-edge badge) switch, see below.
 - **MỞ MIXER** (open the mixer window), the scene list, and **THOÁT** (quit).
 
 Hiding the window with the arrow-up icon (or the red close button) keeps the sound playing and saves
 CPU. To quit MuzicBox, use **THOÁT** in this panel, or ⌘Q while the window is open.
+
+### Screen-edge badge
+
+Turn on **Badge cạnh màn hình** to keep a small tab at the side of the screen, above every window and
+full-screen app. It is off until you turn it on, and MuzicBox remembers the choice.
+
+- The tab shows the state (green = on air, red = muted) and has keys for the microphone and MUTE ALL.
+- Click the top of the tab for MAIN, **PANIC**, **ECHO**, **REVERB**, **REC** and START / STOP. Click the
+  arrow row to fold it again.
+- Drag the top of the tab to move it. It snaps to the left or right side and stays there next time.
+- The badge can be seen when you share or record the whole screen. **ẨN BADGE** turns it off.
 
 ## Control from a phone
 

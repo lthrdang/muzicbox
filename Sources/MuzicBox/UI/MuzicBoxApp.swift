@@ -59,6 +59,7 @@ final class AppModel {
     /// Volume keys → MAIN (off at every launch).
     let mediaKeys = MediaKeyControl()
     let tour = TourGuide()
+    let edgeBadge = EdgeBadgeControl()
     var permission = MicPermission.current
     var page: MixerPage = .eq {
         didSet {
@@ -437,7 +438,11 @@ final class AppModel {
     /// A window the user can actually see (not the menu-bar icon's own window).
     static func isOnScreen(_ w: NSWindow) -> Bool {
         w.isVisible && w.occlusionState.contains(.visible) && w.alphaValue > 0
-            && !String(describing: type(of: w)).contains("StatusBar")
+            && !String(describing: type(of: w)).contains("StatusBar") && canShowMeters(w)
+    }
+
+    static func canShowMeters(_ w: NSWindow) -> Bool {
+        (w as? EdgeBadgePanel)?.showsMeters ?? true
     }
 
     private var mixerWindows: [NSWindow] {
@@ -486,6 +491,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         watchFullScreen()
         watchSleep()
         model.remote.startIfEnabled()
+        model.edgeBadge.attach(model)
         if model.startsEngineAtLaunch { Task { await model.engine.start() } }
         if model.tour.showsAtLaunch {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
