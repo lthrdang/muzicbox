@@ -62,7 +62,7 @@ struct FeedbackView: View {
                            color: Console.warn, icon: "exclamationmark.triangle.fill")
                 }
 
-                SpectrumView(snapshot: snap, running: engine.isRunning && ch.feedback.enabled)
+                SpectrumView(snapshot: snap, running: engine.isRunning, enabled: ch.feedback.enabled)
                     .frame(minHeight: 110, maxHeight: 300)
                 NotchList(channel: i, snapshot: snap)
             }
@@ -186,8 +186,14 @@ private struct NotchList: View {
 struct SpectrumView: View {
     let snapshot: FeedbackSnapshot
     let running: Bool
+    let enabled: Bool
     private let topDb: Float = 0
     private let bottomDb: Float = -100
+
+    static func idleText(running: Bool, enabled: Bool) -> String {
+        if !enabled { return "Bật Chống hú để xem phổ" }
+        return running ? "Đang chờ dữ liệu…" : "Bấm START để xem phổ"
+    }
 
     var body: some View {
         Canvas { ctx, size in
@@ -231,7 +237,7 @@ struct SpectrumView: View {
                 ctx.fill(fill, with: .color(Console.feedback.opacity(0.12)))
                 ctx.stroke(line, with: .color(Console.feedback.opacity(0.9)), lineWidth: 1.2)
             } else {
-                ctx.draw(Text(running ? "Đang chờ dữ liệu…" : "Bấm START để xem phổ").font(.system(size: 12)).foregroundStyle(Console.label),
+                ctx.draw(Text(Self.idleText(running: running, enabled: enabled)).font(.system(size: 12)).foregroundStyle(Console.label),
                          at: CGPoint(x: w / 2, y: h / 2))
             }
 

@@ -159,6 +159,13 @@ import MuzicBoxCore
         #expect(l.screenHeight >= MixerLayout.screenMin)
     }
 
+    @Test func emptySpectrumNamesTheMissingStep() {
+        #expect(SpectrumView.idleText(running: true, enabled: false) == "Bật Chống hú để xem phổ")
+        #expect(SpectrumView.idleText(running: false, enabled: false) == "Bật Chống hú để xem phổ")
+        #expect(SpectrumView.idleText(running: false, enabled: true) == "Bấm START để xem phổ")
+        #expect(SpectrumView.idleText(running: true, enabled: true) == "Đang chờ dữ liệu…")
+    }
+
     @Test func advancedBankIsUnchanged() {
         let routing = LaunchState.simpleRouting
         let bank = ChannelBank(routing: routing, mode: .advanced)
