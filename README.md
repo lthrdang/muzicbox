@@ -304,7 +304,7 @@ Autotune works for one voice at a time, not for chords or backing tracks.
 | After the Mac wakes from sleep | MuzicBox finds your devices again and starts by itself, muted. If the speakers aren't back yet, it waits for them. |
 | A red **LỖI** banner | Read the message. **THIẾT LẬP** in the banner opens the device setup. |
 | Crackles or dropouts (**DROP** counts up) | In **THIẾT LẬP**, choose a larger buffer (256 or 512). Close heavy apps. |
-| The voice sounds late | In **THIẾT LẬP**, choose a smaller buffer (128 or 64). Use a wired microphone, not Bluetooth. |
+| The voice sounds late | In **THIẾT LẬP**, choose a smaller buffer (128 or 64). Use a wired microphone, not Bluetooth. Bluetooth and AirPlay speakers or headphones also add a delay that the buffer cannot lower: use wired ones to sing or play games. |
 | The orange microphone dot stays on with **MIC OFF** | Your speakers are an audio interface that also has inputs; macOS may open those inputs while app sound is used. A warning line in the app explains this. |
 | A permission seems stuck | Remove MuzicBox from the list in System Settings → Privacy & Security, then add it again. |
 

@@ -112,6 +112,13 @@ struct MixerView: View {
                         BannerKey(title: "Mở Nâng cao") { model.uiMode = .advanced }
                     }
                 }
+                // Simple mode has no THIẾT LẬP page, where Advanced mode shows this next to the device.
+                if model.isSimple, let out = devices.selectedOutput, out.uid != model.dismissedLatencyWarningUID,
+                   let warning = out.wirelessLatencyWarning {
+                    Banner(tag: "ĐỘ TRỄ", message: warning, color: Console.warn) {
+                        BannerKey(title: "Đã hiểu") { model.dismissedLatencyWarningUID = out.uid }
+                    }
+                }
                 if model.permission != .granted && engine.micEnabled && engine.channelRouting.contains(where: { $0.source.usesInterface }) {
                     PermissionBanner()
                 }
@@ -419,6 +426,7 @@ private struct TopBar: View {
                     .fixedSize()
             }
             .buttonStyle(.plain).focusable(false)
+            .help(devices.selectedOutput?.wirelessLatencyWarning ?? "Độ trễ ước tính của đường âm thanh")
             Button { model.show(.debug) } label: {
                 Live { CPUMeter(load: engine.stats.cpuLoad, live: { (engine.live.cpuLoad, engine.live.cpuPeak) }, width: TopBarMetrics.cpuWidth(tier)) }
             }

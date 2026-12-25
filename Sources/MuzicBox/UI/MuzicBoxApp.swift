@@ -95,6 +95,8 @@ final class AppModel {
             engine.record("UI mode: \(uiMode.rawValue)")
         }
     }
+    /// Output whose wireless latency banner (Simple mode) was dismissed; another device shows it again.
+    var dismissedLatencyWarningUID: String?
     var isSimple: Bool { uiMode == .simple }
     @ObservationIgnored private var subOverride: SimpleSubOverride?
     @ObservationIgnored private(set) var startsEngineAtLaunch = false

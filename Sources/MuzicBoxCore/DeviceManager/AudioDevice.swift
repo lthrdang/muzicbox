@@ -27,6 +27,16 @@ public struct AudioDevice: Identifiable, Hashable, Sendable {
     public var inputHardwareLatency: UInt32 { inputLatencyFrames + inputSafetyOffset + inputStreamLatency }
     public var outputHardwareLatency: UInt32 { outputLatencyFrames + outputSafetyOffset + outputStreamLatency }
 
+    /// Warning for the UI when this output is wireless: its delay comes from the link (codec, radio, jitter
+    /// buffer), so neither the buffer size nor turning the mic off lowers it. nil for any other transport.
+    public var wirelessLatencyWarning: String? {
+        guard transport.isWireless, hasOutput else { return nil }
+        let ms = nominalSampleRate > 0 ? Double(outputHardwareLatency) / nominalSampleRate * 1000 : 0
+        // Some devices report nothing: then say so without a figure rather than "0 ms".
+        let delay = ms >= 1 ? String(format: "trễ ~%.0f ms", ms) : "có độ trễ cao"
+        return "\(transport.rawValue) \(delay) do thiết bị, giảm buffer không bớt được. Hát/chơi game nên dùng tai nghe dây."
+    }
+
     public var hasInput: Bool { inputChannels > 0 }
     public var hasOutput: Bool { outputChannels > 0 }
 
@@ -62,6 +72,8 @@ public struct AudioDevice: Identifiable, Hashable, Sendable {
         case avb = "AVB"
         case continuityCapture = "Continuity"
         case unknown = "Unknown"
+
+        public var isWireless: Bool { self == .bluetooth || self == .bluetoothLE || self == .airPlay }
 
         public init(code: UInt32) {
             switch code {
