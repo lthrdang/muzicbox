@@ -52,7 +52,8 @@ Privacy & Security → Microphone → enable MuzicBox (the app has a button that
 | Space | Toggle mute |
 | Esc | Mute now (5 ms fade) |
 
-The app always starts **MUTED** with the master at −30 dB.
+In Advanced mode the app always starts **MUTED** (MUTE ALL). The first launch has the master at −30 dB;
+later launches resume the last level.
 
 ### Self-test (makes no sound)
 
@@ -81,7 +82,8 @@ cat /tmp/selftest.txt
 ### Presets
 
 - Three built-in presets: **Nói** (speech), **Karaoke**, **Ballad nhiều reverb** (ballad, lots of
-  reverb). They are read-only. "Nói" is loaded at launch.
+  reverb). They are read-only. "Nói" is loaded at the first launch in
+  Advanced mode; later launches resume the live scene, saved or not (see [Session](#session)).
 - Your presets are saved as JSON files in `~/Library/Application Support/MuzicBox/Presets/` (the app
   has a button that opens the folder). You can edit the JSON by hand or use the import button to load
   a JSON file from elsewhere.
@@ -283,10 +285,27 @@ together with the mic, without a virtual audio driver. Any channel can take an a
 - Old presets (3-band EQ) are converted to 4 bands on load: low shelf → LOW, mid → LOW-MID (< 1.5 kHz)
   or HIGH-MID, high shelf → HIGH; the response stays nearly the same.
 
+## Session
+
+`SessionState` is the live state: scene, scene name, channel routing (source, fader, mute, solo), master
+level, MAIN OUT mute, sub, monitor mute, MIC ON/OFF and buffer size.
+
+- `AppModel` saves it as JSON in `UserDefaults` (`session.state`) at most once a second while it changes,
+  and when the app quits. The installer kills the running app, so saving only on quit would lose changes.
+- The defaults live in `~/Library/Preferences/local.muzicbox.MuzicBox.plist`, which the installer does
+  not touch: the session survives updates and reinstalls as long as the bundle ID stays the same.
+- `SessionState.decodeLenient` reads each part on its own, so a field added, removed or damaged between
+  versions only resets that field, to its safe-start value.
+- `LaunchState.resuming` applies the safety latches: Advanced opens with MUTE ALL on and the engine
+  stopped; Simple starts the engine with MIC OFF and the interface channels muted.
+- The main input and output devices are stored only when the user picks them (`input.deviceUID`,
+  `output.deviceUID`); otherwise they follow the macOS default. A picked output that is absent at launch
+  is kept for the next launch, and this run uses the default.
+
 ## Output mutes
 
-- **At launch everything is MUTED:** MUTE ALL, all 8 channels, MAIN OUT and SUB OUT. Unmute each one
-  after setting its level.
+- **Advanced mode always launches with MUTE ALL on.** The other mutes are resumed as they were left; at
+  the first launch all 8 channels, MAIN OUT, SUB OUT and MON are muted too.
 - **MUTE ALL** (Space): silences everything (main speakers + sub). **PANIC** (Esc): like MUTE ALL,
   immediately.
 - **MAIN OUT:** mutes only the main speakers (the sub keeps playing). **SUB OUT:** mutes only the sub

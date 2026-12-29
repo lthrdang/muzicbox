@@ -27,7 +27,7 @@ enum Snapshot {
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.prohibited)
         isRendering = true
-        let model = AppModel()
+        let model = AppModel(resumesSession: false)
         let engine = model.engine
         engine.onRoutingChange = nil
         engine.onMonitorChange = nil
