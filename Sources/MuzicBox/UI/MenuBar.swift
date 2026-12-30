@@ -200,7 +200,7 @@ struct QuickMixerView: View {
             }
             HStack(spacing: 6) {
                 LitButton(title: "TUNE", lit: tuneOn, color: Console.tune, height: 28) {
-                    if let target { _ = engine.mixer.setAutotune(!tuneOn, channel: target) }
+                    if let target { engine.setAutotune(!tuneOn, channel: target) }
                 }
                 .opacity(target == nil || tuneLimit != nil ? 0.45 : 1).disabled(target == nil || tuneLimit != nil)
                 .help("Bật/tắt autotune cho kênh mic đang chọn")
@@ -210,7 +210,7 @@ struct QuickMixerView: View {
                 .opacity(target == nil || !tuneOn ? 0.45 : 1).disabled(target == nil || !tuneOn)
                 .help("Giọng autotune tự theo bài nhạc đang phát trên các kênh app (cần khoảng 10–20 giây nhạc). Cần bật TUNE.")
                 LitButton(title: "CHỐNG HÚ", lit: fbOn, color: Console.feedback, height: 28) {
-                    if let target { _ = engine.mixer.setFeedback(!fbOn, channel: target) }
+                    if let target { engine.setFeedback(!fbOn, channel: target) }
                 }
                 .opacity(target == nil || fbLimit != nil ? 0.45 : 1).disabled(target == nil || fbLimit != nil)
                 .help("Bật/tắt chống hú (tự cắt tần số hú) cho kênh mic đang chọn")

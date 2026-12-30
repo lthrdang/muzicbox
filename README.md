@@ -112,7 +112,7 @@ never changes the sound that is playing.
 | | Simple (switch off) | Advanced (switch on) |
 |---|---|---|
 | For | Music and karaoke at home | Events, bands, more than two sources |
-| Channels | APP and MIC, plus **Thêm kênh** (add channel) | All 8 channels with full controls |
+| Channels | Up to 8, basic controls | Up to 8, full controls |
 | Effects | EQ by music genre | EQ, gate, compressor, reverb, echo, feedback suppression, autotune |
 | At launch | Starts by itself with your last settings, **microphone off** | Your last settings, but stopped and with **MUTE ALL** on, until you press START and Space |
 
@@ -150,8 +150,13 @@ strips.
 **Channel strips.** Each channel has a source (a microphone input, one app, or all apps), its own
 fader and **MUTE**. In Advanced mode each strip also has gain, pan, **SOLO** and sends to the effects,
 monitor and sub. Lit buttons on a strip (HPF, GATE, COMP, EQ, FB, TUNE) show which processing is on;
-click one to open its page in the editor. Double-click a channel's name to rename it. Click an empty
-slot (**Chọn nguồn**, choose source) to give a channel a source.
+click one to open its page in the editor. Double-click a channel's name to rename it. Only channels with
+a source are shown; click **Thêm nguồn** (add source) after the last one to add another, up to 8.
+
+**Remove a channel:** click **✕** next to its source, or choose **Xoá kênh…** (remove channel) at the
+bottom of the source menu, then confirm. This clears the source, name, EQ, effects and fader level; the
+sound stops for about a second if it is playing. Saved scenes do not change. Choose **Tắt** (off) instead
+to disconnect the source and hide the channel but keep its settings. You cannot remove a channel while recording.
 
 **Masters**, on the right: **REV** and **ECHO** (effect returns), **MON** (monitor output), **SUB**
 (subwoofer), and **MAIN** (the main speakers, with **MAIN OUT** mute and the master fader).

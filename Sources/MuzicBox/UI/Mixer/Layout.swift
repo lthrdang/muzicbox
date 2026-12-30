@@ -204,12 +204,12 @@ enum TopBarMetrics {
 /// row is at least `consoleMin` tall and the screen at least `screenMin`; with the screen collapsed the
 /// row takes everything. Density breakpoints (strip row height): ≥ 420 full, ≥ 376 medium, else compact.
 ///
-/// Width: masters (REV, ECHO, MON, SUB, MAIN) are pinned right at a fixed width; the 8 channel strips share
+/// Width: masters (REV, ECHO, MON, SUB, MAIN) are pinned right at a fixed width; the channel strips share
 /// the rest, 108…160 pt each (below 108 they scroll). Past 160 pt the whole console scales together
 /// (masters too, up to ×1.6) so wide and fullscreen windows have no empty gap.
 ///
-/// Channels without a source are collapsed slots: the full strips take their 108…160 pt first and the
-/// slots share what is left, 52…96 pt each (the bank scrolls when even the minimums do not fit).
+/// Channels without a source are hidden; one 52…96 pt slot adds the next one. The full strips take their
+/// 108…160 pt first (the bank scrolls when even the minimums do not fit).
 struct MixerLayout: Equatable {
     static let defaultConsoleFraction = 0.57
     static let handleHeight: CGFloat = 14
@@ -236,7 +236,7 @@ struct MixerLayout: Equatable {
     let screenHeight: CGFloat
     let consoleHeight: CGFloat
     let channelWidth: CGFloat
-    /// Width of a collapsed slot (a channel without a source).
+    /// Width of the "add" slot.
     let collapsedWidth: CGFloat
     let masterWidth: CGFloat
     let returnWidth: CGFloat
@@ -358,8 +358,8 @@ struct MixerLayout: Equatable {
     }
 }
 
-/// Which channels the console row shows. Advanced: all 8, a channel without a source as a collapsed slot.
-/// Simple: only channels with a source, then one "add" slot for the lowest free channel (none when all 8 are used).
+/// Which channels the console row shows: the ones with a source, then one "add" slot for the lowest free
+/// channel (none when all 8 are used).
 struct ChannelBank: Equatable {
     let mode: UIMode
     let visible: [Int]
@@ -367,19 +367,18 @@ struct ChannelBank: Equatable {
 
     init(routing: [ChannelRouting], mode: UIMode) {
         self.mode = mode
-        let all = Array(0..<MixerSettings.channelCount)
-        let isOff = { (i: Int) in i >= routing.count || routing[i].source.isOff }
-        switch mode {
-        case .advanced:
-            visible = all
-            addChannel = nil
-        case .simple:
-            visible = all.filter { !isOff($0) }
-            addChannel = all.first(where: isOff)
-        }
-        collapsedCount = mode == .advanced ? all.filter(isOff).count : (addChannel == nil ? 0 : 1)
+        let used = ChannelRouting.used(routing)
+        visible = used
+        addChannel = (0..<MixerSettings.channelCount).first { !used.contains($0) }
     }
 
-    let collapsedCount: Int
-    var hiddenCount: Int { mode == .advanced ? 0 : MixerSettings.channelCount - visible.count - collapsedCount }
+    var collapsedCount: Int { addChannel == nil ? 0 : 1 }
+    var hiddenCount: Int { MixerSettings.channelCount - visible.count - collapsedCount }
+}
+
+extension ChannelRouting {
+    /// Channels that have a source, in order.
+    static func used(_ routing: [ChannelRouting]) -> [Int] {
+        routing.indices.filter { $0 < MixerSettings.channelCount && !routing[$0].source.isOff }
+    }
 }

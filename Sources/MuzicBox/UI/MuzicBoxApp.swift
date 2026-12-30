@@ -72,9 +72,16 @@ final class AppModel {
     /// The mixer (non-system) page used last: where `Về mixer` returns.
     @ObservationIgnored private(set) var lastMixerPage: MixerPage = .eq
     /// The channel the screen's channel pages (HPF/GATE … COMP) edit. Clicking a strip selects it.
-    var selectedChannel = 0
+    /// A picked channel that lost its source gives way to the nearest one that has one.
+    var selectedChannel: Int {
+        get { Self.shownChannel(picked: pickedChannel, routing: engine.channelRouting) }
+        set { pickedChannel = newValue }
+    }
+    private var pickedChannel = 0
     /// Strip whose name is being edited (double-click on the name), nil = none.
     var renamingChannel: Int?
+    /// Channel waiting for the "Xoá kênh" confirmation, nil = none.
+    var channelPendingRemoval: Int?
     /// Window split: share of the area under the top bar given to the console row (divider drag).
     var consoleFraction = MixerLayout.defaultConsoleFraction
     /// Screen hidden: the console row takes the whole window (double-click the divider).
@@ -307,7 +314,7 @@ final class AppModel {
     /// Selects a strip; with `page`, opens that page of the screen for it.
     func select(_ channel: Int, page: MixerPage? = nil) {
         guard (0..<MixerSettings.channelCount).contains(channel) else { return }
-        if selectedChannel != channel { selectedChannel = channel }
+        if pickedChannel != channel { pickedChannel = channel }
         if let page, self.page != page { self.page = page }
     }
 
@@ -376,12 +383,44 @@ final class AppModel {
 
     /// One channel's source (Phase 4 UI). A running engine restarts.
     func setSource(_ src: ChannelSource, channel: Int) {
-        if channel == 1 {
-            let app = src.appSource ?? .off
-            UserDefaults.standard.set(app.key, forKey: Self.appSourceKey)
-            UserDefaults.standard.set(app.label, forKey: Self.appSourceNameKey)
-        }
+        storeAppSource(src, channel: channel)
+        if !src.isOff, engine.channelRouting[channel].source.isOff { select(channel) }
         Task { await engine.setSource(src, channel: channel) }
+    }
+
+    private func storeAppSource(_ src: ChannelSource, channel: Int) {
+        guard channel == 1 else { return }
+        let app = src.appSource ?? .off
+        UserDefaults.standard.set(app.key, forKey: Self.appSourceKey)
+        UserDefaults.standard.set(app.label, forKey: Self.appSourceNameKey)
+    }
+
+    func canRemoveChannel(_ channel: Int) -> Bool {
+        engine.channelRouting.indices.contains(channel) && !engine.channelRouting[channel].source.isOff && !recordingBusy
+    }
+
+    func removeChannel(_ channel: Int) {
+        guard canRemoveChannel(channel) else { return }
+        storeAppSource(.off, channel: channel)
+        GenreEQ.saveChoice(nil, channel: channel)
+        if recordingSettings.contains(.channel(channel)) { setRecordingSource(.channel(channel), enabled: false) }
+        if quickEffectChannel == channel { quickEffectChannel = -1 }
+        if renamingChannel == channel { renamingChannel = nil }
+        if selectedChannel == channel, let next = Self.channelToSelect(afterRemoving: channel, routing: engine.channelRouting) {
+            select(next)
+        }
+        Task { await engine.removeChannel(channel) }
+    }
+
+    /// The nearest channel that still has a source (the lower one on a tie), nil when none is left.
+    nonisolated static func channelToSelect(afterRemoving channel: Int, routing: [ChannelRouting]) -> Int? {
+        routing.indices.filter { $0 != channel && !routing[$0].source.isOff }
+            .min { (abs($0 - channel), $0) < (abs($1 - channel), $1) }
+    }
+
+    nonisolated static func shownChannel(picked: Int, routing: [ChannelRouting]) -> Int {
+        guard routing.indices.contains(picked), routing[picked].source.isOff else { return picked }
+        return channelToSelect(afterRemoving: picked, routing: routing) ?? picked
     }
 
     /// nil = no monitor device. A running engine restarts (the device joins/leaves the aggregate).
@@ -612,6 +651,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     }
                     return true
                 }
+                if keyCode == 53, self.model.channelPendingRemoval != nil { return false }  // Esc cancels the alert
                 switch keyCode {
                 case 49: self.model.engine.toggleMute(); return true   // Space
                 case 53: self.model.engine.panicMute(); return true    // Esc

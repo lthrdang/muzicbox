@@ -195,20 +195,25 @@ the editor ("màn hình") and the console. The console is always visible.
   `MUTED`, `ON AIR`, `LỖI`), **MUTE ALL** (Space; reads `MUTED ALL` while on) and **PANIC** (Esc),
   the scene picker with `Lưu…`, health (latency, CPU, dropouts; click to open `Chẩn đoán`), the
   `IN → OUT` route (click to open `THIẾT LẬP`), the remote indicator, `Thiết lập` and minimise.
-- **Editor:** a context selector `KÊNH · FX · MON · SUB · MAIN`; in the `KÊNH` context, chips `1…8`
-  pick the channel (underlined in the source colour). Under it the **signal-chain bar** shows the blocks
+- **Editor:** a context selector `KÊNH · FX · MON · SUB · MAIN`; in the `KÊNH` context, a chip per
+  channel with a source picks the channel (underlined in the source colour). Under it the **signal-chain bar** shows the blocks
   of the context in signal order, for example `NGUỒN › HPF › GATE › PRE COMP › CHỐNG HÚ › TUNE › EQ ›
   COMP › FADER` for a channel. Each block has a bypass LED (toggles the block without leaving the page),
   a one-line readout, and opens its page when clicked. `THIẾT LẬP` (tabs `Thiết bị & kết nối` and
   `Chẩn đoán`) and `SCENE` open in the same place, with a `Về mixer` key back to the last mixer page.
-- **Console:** channels with a source are full strips; channels without one collapse to a narrow
-  `+ Chọn nguồn` slot. The FX, MON, SUB and MAIN masters are pinned on the right. Click a strip's
+- **Console:** only channels with a source are shown, in both modes, then one `+ Thêm nguồn` slot that
+  fills the lowest free channel (`ChannelBank`). A hidden channel gives up its feedback suppressor or
+  autotune when a shown one needs the place. The FX, MON, SUB and MAIN masters are pinned on the right. Click a strip's
   scribble (name) to select it in the editor.
 - **Source of each channel** (one interface at a time): off / a channel of the selected interface
   (**mono** or a **stereo pair**) / **one app** (or **Tất cả app**, all apps). Changing a source while
   running restarts the engine (~1.5 s). "All apps" leaves out MuzicBox itself and the apps other
   channels already take on their own, so nothing is heard twice. Defaults: CH 1 = input 1 (mic),
   CH 2 = the previously chosen app source.
+- **Removing a channel** (`AppModel.removeChannel`, after a confirmation): the source goes off and the strip
+  becomes neutral (`MixerSettings.blankChannel`), with its genre, recording and menu-bar selections
+  cleared. The engine stops the I/O before it resets the strip, so a live mic never plays without its
+  feedback suppressor or at a higher fader level. MUTE is kept. Refused while recording.
 - **Each strip, in signal order:** GAIN and Ø (polarity) → HPF → GATE → PRE COMP (one-knob preamp
   compressor) → feedback suppression (if assigned) → TUNE (if assigned) → 4-band EQ → COMP → pan (mono
   source) or balance (stereo source) → MUTE / SOLO → fader → **MAIN / MON / SUB / FX** sends. Each

@@ -114,6 +114,8 @@ enum SelfTest {
                 engine.stop()
                 exit(1)
             }
+            // `--remove-at N`: removes CH 2 at N and CH 1 at N + 2; the engine must keep running with no channel left.
+            let removeAt = value(after: "--remove-at").flatMap(Int.init)
             // `--unplug-at N`: simulated unplug of the mic at N, back at N + 3, output unplugged at N + 6, back at N + 9.
             let unplugAt = value(after: "--unplug-at").flatMap(Int.init)
             // `--sleep-at N`: system sleep at N, wake at N + 2 (stays muted throughout). With `--sleep-unplug` the
@@ -155,6 +157,12 @@ enum SelfTest {
                     await engine.setMicEnabled(!engine.micEnabled)
                     print("── restart (MIC \(engine.micEnabled ? "ON" : "OFF")) → \(engine.runState)")
                     engine.log.dropFirst(before).filter { $0.contains("tap") }.forEach { print("   \($0)") }
+                }
+                if let r = removeAt, t == r || t == r + 2 {
+                    let channel = t == r ? 1 : 0, before = engine.log.count
+                    await engine.removeChannel(channel)
+                    print("── remove CH \(channel + 1) → \(engine.runState) active \(engine.channelActive.filter { $0 }.count) taps \(ProcessTap.ownTapCount())")
+                    engine.log.dropFirst(before).forEach { print("   \($0)") }
                 }
                 engine.isMuted = true  // belt and braces
                 let s = engine.stats

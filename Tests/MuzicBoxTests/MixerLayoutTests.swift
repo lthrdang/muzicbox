@@ -3,7 +3,7 @@ import Testing
 @testable import MuzicBox
 import MuzicBoxCore
 
-/// Width split of the channel bank between full strips and collapsed slots (see Layout.swift).
+/// Width split of the channel bank between full strips and narrow slots (see Layout.swift).
 @Suite struct MixerLayoutTests {
     private func layout(_ width: CGFloat, collapsed: Int = 0) -> MixerLayout {
         MixerLayout(size: CGSize(width: width, height: 792), consoleFraction: MixerLayout.defaultConsoleFraction,
@@ -166,14 +166,13 @@ import MuzicBoxCore
         #expect(SpectrumView.idleText(running: true, enabled: true) == "Đang chờ dữ liệu…")
     }
 
-    @Test func advancedBankIsUnchanged() {
-        let routing = LaunchState.simpleRouting
-        let bank = ChannelBank(routing: routing, mode: .advanced)
-        #expect(bank.visible == Array(0..<8) && bank.addChannel == nil)
-        #expect(bank.collapsedCount == 6 && bank.hiddenCount == 0)
-        let size = CGSize(width: 1420, height: 792)
-        #expect(MixerLayout(size: size, consoleFraction: 0.57, screenCollapsed: false, bank: bank)
-                == MixerLayout(size: size, consoleFraction: 0.57, screenCollapsed: false, collapsedChannels: 6))
+    @Test func bothModesShowTheSameChannels() {
+        for used in [[], [0, 1], [2, 5], Array(0..<8)] {
+            let routing = (0..<8).map { ChannelRouting(source: used.contains($0) ? .app(.allApps) : .off) }
+            let advanced = ChannelBank(routing: routing, mode: .advanced), simple = ChannelBank(routing: routing, mode: .simple)
+            #expect(advanced.visible == used && advanced.visible == simple.visible)
+            #expect(advanced.addChannel == simple.addChannel && (advanced.addChannel == nil) == (used.count == 8))
+        }
     }
 
     @Test func simpleBankWidthsStayInRangeForTwoToEightChannels() {
