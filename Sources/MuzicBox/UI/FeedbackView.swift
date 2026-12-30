@@ -101,7 +101,7 @@ struct FeedbackView: View {
     @ViewBuilder private func headerKeys(_ i: Int, learning: Bool, locked: Bool) -> some View {
         SectionTitle("Chống hú")
         SlideSwitch(isOn: Binding(get: { engine.mixer.channels[i].feedback.enabled },
-                                  set: { engine.mixer.setFeedback($0, channel: i) }),
+                                  set: { engine.setFeedback($0, channel: i) }),
                     color: Console.feedback)
             .disabled(locked).opacity(locked ? 0.4 : 1)
         ConsoleKey(learning ? "DỪNG HỌC" : "Ring out (học)", lit: learning, color: Console.mute) { engine.learning[i].toggle() }

@@ -16,6 +16,11 @@ import MuzicBoxCore
         #expect(AppModel.channelToSelect(afterRemoving: 2, routing: routing([2])) == nil)
     }
 
+    @Test(arguments: [([0, 1], 1, 1), ([1, 5], 0, 1), ([1, 5], 4, 5), ([], 3, 3)])
+    func hiddenChannelIsNeverShownWhileAnotherIsUsed(_ used: [Int], _ picked: Int, _ expected: Int) {
+        #expect(AppModel.shownChannel(picked: picked, routing: routing(used)) == expected)
+    }
+
     @Test func simpleModeHidesARemovedChannelAndOffersItsNumberAgain() {
         let bank = ChannelBank(routing: routing([1]), mode: .simple)
         #expect(bank.visible == [1] && bank.addChannel == 0)

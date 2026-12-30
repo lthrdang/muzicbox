@@ -504,4 +504,18 @@ import Testing
             #expect(maxErr < 1e-5, "\(channels) ch strip vs old chain: max error \(maxErr)")
         }
     }
+
+    @Test func channelWithoutASourceGivesUpItsLimitedEffect() {
+        var routing = [ChannelRouting](repeating: ChannelRouting(source: .app(.allApps)), count: MixerSettings.channelCount)
+        routing[3].source = .off
+        var m = MixerSettings()
+        for i in [1, 3] {
+            m.setFeedback(true, channel: i)
+            m.setAutotune(true, channel: i)
+        }
+        #expect(m.setFeedback(true, channel: 0, routing: routing) && m.feedbackChannels == [0, 1])
+        #expect(m.setAutotune(true, channel: 0, routing: routing) && m.tuneChannels == [0, 1])
+        #expect(!m.setFeedback(true, channel: 2, routing: routing) && m.feedbackChannels == [0, 1])
+        #expect(!m.setAutotune(true, channel: 2, routing: routing) && m.tuneChannels == [0, 1])
+    }
 }

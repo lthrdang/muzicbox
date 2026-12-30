@@ -76,6 +76,29 @@ public struct MixerSettings: Codable, Equatable, Sendable {
         return true
     }
 
+    /// `setFeedback` / `setAutotune` for a UI that hides channels without a source: such a channel gives up
+    /// its place instead of blocking one that is in use.
+    @discardableResult
+    public mutating func setFeedback(_ on: Bool, channel: Int, routing: [ChannelRouting]) -> Bool {
+        if on, let idle = Self.idle(feedbackChannels, max: Self.maxFeedbackChannels, asking: channel, routing: routing) {
+            channels[idle].feedback.enabled = false
+        }
+        return setFeedback(on, channel: channel)
+    }
+
+    @discardableResult
+    public mutating func setAutotune(_ on: Bool, channel: Int, routing: [ChannelRouting]) -> Bool {
+        if on, let idle = Self.idle(tuneChannels, max: Self.maxTuneChannels, asking: channel, routing: routing) {
+            channels[idle].autotune.enabled = false
+        }
+        return setAutotune(on, channel: channel)
+    }
+
+    private static func idle(_ users: [Int], max: Int, asking channel: Int, routing: [ChannelRouting]) -> Int? {
+        guard users.count >= max, !users.contains(channel) else { return nil }
+        return users.last { !routing.indices.contains($0) || routing[$0].source.isOff }
+    }
+
     /// Clears the feedback suppressor / autotune on every channel past the first two that use it (in
     /// channel order). Returns what was cleared, for the log ("CH 3: feedback suppressor", …).
     @discardableResult

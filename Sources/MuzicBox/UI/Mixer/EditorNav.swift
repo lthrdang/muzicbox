@@ -44,26 +44,26 @@ struct EditorHeader: View {
 
     // MARK: Channel context
 
-    /// Chips 1…8: lit in the source colour when selected, underlined in it otherwise, dim without a source.
+    /// A chip per channel with a source: lit in the source colour when selected, underlined in it otherwise.
     private var channelChips: some View {
         HStack(spacing: 3) {
-            ForEach(0..<MixerSettings.channelCount, id: \.self) { c in
+            ForEach(ChannelRouting.used(engine.channelRouting), id: \.self) { c in
                 let source = engine.channelRouting[c].source
                 let color = StripStyle.color(source)
                 let selected = c == model.selectedChannel
                 Button { model.select(c) } label: {
                     Text("\(c + 1)").font(Console.monoFont(11, weight: .semibold))
-                        .foregroundStyle(selected ? Console.keyText : source.isOff ? Console.disabled : Console.value)
+                        .foregroundStyle(selected ? Console.keyText : Console.value)
                         .frame(width: 22, height: 22)
-                        .background(RoundedRectangle(cornerRadius: 2).fill(selected ? color : source.isOff ? Console.strip : Console.s3))
+                        .background(RoundedRectangle(cornerRadius: 2).fill(selected ? color : Console.s3))
                         .overlay(alignment: .bottom) {
-                            if !selected && !source.isOff { Rectangle().fill(color).frame(height: 2).padding(.horizontal, 1).padding(.bottom, 1) }
+                            if !selected { Rectangle().fill(color).frame(height: 2).padding(.horizontal, 1).padding(.bottom, 1) }
                         }
                         .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(Console.edge, lineWidth: 1))
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).focusable(false)
-                .help("CH \(c + 1) · \(engine.mixer.channels[c].name)" + (source.isOff ? " — chưa chọn nguồn" : " — \(source.label)"))
+                .help("CH \(c + 1) · \(engine.mixer.channels[c].name) — \(source.label)")
             }
         }
         .fixedSize()
@@ -225,14 +225,14 @@ struct SignalChainBar: View {
                        readout: String(format: "%@ %.0f %%", ch.preampComp.fast ? "FAST" : "OPTO", ch.preampComp.amountPercent),
                        color: Console.preamp, enabled: ch.preampComp.enabled, toggle: set(\.preampComp.enabled), page: .preamp),
             ChainBlock(id: "feedback", name: "CHỐNG HÚ", readout: "\(notches) notch", color: Console.feedback,
-                       enabled: ch.feedback.enabled, toggle: { engine.mixer.setFeedback(!ch.feedback.enabled, channel: i) },
+                       enabled: ch.feedback.enabled, toggle: { engine.setFeedback(!ch.feedback.enabled, channel: i) },
                        locked: fbLocked, page: .feedback),
             ChainBlock(id: "tune", name: "TUNE",
                        readout: ch.autotune.enabled
                            ? (ch.autotune.autoKey ? "AUTO " : "") + TuneScale.noteNames[min(11, max(0, ch.autotune.key))] + " " + Self.short(ch.autotune.scale)
                            : "tắt",
                        color: Console.tune, enabled: ch.autotune.enabled,
-                       toggle: { engine.mixer.setAutotune(!ch.autotune.enabled, channel: i) }, locked: tuneLocked, page: .tune),
+                       toggle: { engine.setAutotune(!ch.autotune.enabled, channel: i) }, locked: tuneLocked, page: .tune),
             ChainBlock(id: "eq", name: "EQ", readout: "4 band", color: Console.eq,
                        enabled: ch.eq.enabled, toggle: set(\.eq.enabled), page: .eq),
             ChainBlock(id: "comp", name: "COMP", readout: String(format: "%.1f : 1", ch.compressor.ratio), color: Console.comp,
@@ -265,7 +265,7 @@ struct SignalChainBar: View {
     private var monitorBlocks: [ChainBlock] {
         let soloed = engine.channelRouting.indices.filter { engine.channelRouting[$0].solo }
         return [
-            ChainBlock(id: "send", name: "MON SEND", readout: "\(MixerSettings.channelCount) kênh"),
+            ChainBlock(id: "send", name: "MON SEND", readout: "\(ChannelRouting.used(engine.channelRouting).count) kênh"),
             ChainBlock(id: "pfl", name: "PFL", readout: soloed.isEmpty ? "không solo" : soloed.map { "CH \($0 + 1)" }.joined(separator: ", "),
                        color: Console.solo, enabled: !soloed.isEmpty, page: .monitor),
             ChainBlock(id: "master", name: "MON MASTER", readout: engine.monitorMuted ? "MUTE" : Fmt.db(engine.monitorLevelDb) + " dB",
@@ -279,7 +279,7 @@ struct SignalChainBar: View {
         let engine = engine
         return [
             s.source == .crossover ? ChainBlock(id: "source", name: "MAIN", readout: "sau master")
-                                   : ChainBlock(id: "source", name: "SUB SEND", readout: "\(MixerSettings.channelCount) kênh"),
+                                   : ChainBlock(id: "source", name: "SUB SEND", readout: "\(ChannelRouting.used(engine.channelRouting).count) kênh"),
             ChainBlock(id: "subsonic", name: "SUBSONIC", readout: String(format: "%.0f Hz", s.subsonicHz), color: Console.sub,
                        enabled: s.subsonicOn, toggle: { engine.sub.subsonicOn.toggle() }, page: .sub),
             ChainBlock(id: "xover", name: "X-OVER", readout: String(format: "%.0f Hz", s.crossoverHz), color: Console.sub, page: .sub),

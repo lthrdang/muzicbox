@@ -56,6 +56,9 @@ enum Snapshot {
         renderStrips(model, directory)
         renderLive(model, directory)
         if ProcessInfo.processInfo.environment["MUZICBOX_WINDOW_SHOT"] != nil { renderWindow(model, directory) }
+        engine.channelRouting = routing.map { ChannelRouting(source: .off, faderDb: $0.faderDb) }
+        render(model, directory, "mixer-no-channels")
+        engine.channelRouting = routing
         model.screenCollapsed = true
         render(model, directory, "mixer-900x600-collapsed", size: CGSize(width: 900, height: 600))
         model.screenCollapsed = false

@@ -526,6 +526,16 @@ public final class AudioEngineManager {
         }
     }
 
+    @discardableResult
+    public func setFeedback(_ on: Bool, channel: Int) -> Bool {
+        mixer.setFeedback(on, channel: channel, routing: channelRouting)
+    }
+
+    @discardableResult
+    public func setAutotune(_ on: Bool, channel: Int) -> Bool {
+        mixer.setAutotune(on, channel: channel, routing: channelRouting)
+    }
+
     /// Clears a channel's source and processing. The I/O stops before the strip is reset: a live mic must
     /// not lose its fader level or feedback suppressor first. Its MUTE is kept for the next source.
     public func removeChannel(_ channel: Int) async {

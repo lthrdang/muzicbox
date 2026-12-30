@@ -2,7 +2,7 @@ import AppKit
 import MuzicBoxCore
 import SwiftUI
 
-// The console row: 8 channel strips (a collapsed slot for a channel without a source), then FX
+// The console row: a strip for each channel with a source and one "add" slot, then FX
 // return, MON, SUB and MAIN.
 // Meters are Core Animation layers that read `engine.live` (unobserved) on the shared 30 Hz ticker;
 // strip bodies only read the scene/routing, so they re-render when a control changes, never at
@@ -74,7 +74,8 @@ struct ConsoleRow: View {
             HScroll {
                 HStack(spacing: s) {
                     ForEach(bank.visible, id: \.self) { i in
-                        ChannelSlot(index: i, layout: layout).tourAnchor(i == appChannel ? .appStrip : nil)
+                        ChannelStripView(index: i, width: layout.channelWidth, knob: layout.channelKnob)
+                            .tourAnchor(i == appChannel ? .appStrip : nil)
                     }
                     if let add = bank.addChannel {
                         AddChannelSlot(index: add, width: layout.collapsedWidth)
@@ -98,63 +99,9 @@ struct ConsoleRow: View {
     }
 }
 
-/// One place in the channel bank: the full strip, or the collapsed slot while the channel has no source.
-private struct ChannelSlot: View {
-    let index: Int
-    let layout: MixerLayout
-    @Environment(AudioEngineManager.self) private var engine
+// MARK: - Add slot
 
-    var body: some View {
-        if engine.channelRouting[index].source.isOff {
-            CollapsedSlotView(index: index, width: layout.collapsedWidth)
-        } else {
-            ChannelStripView(index: index, width: layout.channelWidth, knob: layout.channelKnob)
-        }
-    }
-}
-
-// MARK: - Collapsed slot
-
-/// A channel without a source: its number and one dashed button that opens the source menu. No MUTE
-/// key and no knobs, so an unused channel adds nothing red to the console.
-struct CollapsedSlotView: View {
-    let index: Int
-    var width: CGFloat = MixerLayout.collapsedMin
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        let selected = model.selectedChannel == index
-        StripPanel(width: width, spacing: 4, padding: 4, highlight: selected ? Console.off : nil) {
-            Button { model.select(index) } label: {
-                Text("\(index + 1)").font(Console.monoFont(11, weight: .semibold)).foregroundStyle(Console.text2)
-                    .padding(.horizontal, 6)
-                    .frame(maxWidth: .infinity, minHeight: 32, maxHeight: 32, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 2).fill(Console.s3))
-                    .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(Console.edge, lineWidth: 1))
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain).focusable(false)
-            .help("CH \(index + 1) — chưa chọn nguồn")
-            ConsoleMenu {
-                SourceMenuItems(index: index)
-            } label: {
-                VStack(spacing: 6) {
-                    Text("+").font(.system(size: 18, weight: .light))
-                    Text("Chọn nguồn").font(Console.labelFont(10)).tracking(0.8).textCase(.uppercase)
-                        .multilineTextAlignment(.center).lineLimit(2)
-                }
-                .foregroundStyle(Console.label)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(RoundedRectangle(cornerRadius: 2).strokeBorder(Console.s4, style: StrokeStyle(lineWidth: 1, dash: [3, 3])))
-                .contentShape(Rectangle())
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .help("Chọn nguồn cho CH \(index + 1). Đổi nguồn khi đang chạy sẽ khởi động lại âm thanh (~1 s).")
-        }
-    }
-}
-
-/// Simple mode: picking a source here fills the lowest free channel, which then shows as a strip.
+/// Picking a source here fills the lowest free channel, which then shows as a strip.
 struct AddChannelSlot: View {
     let index: Int
     var width: CGFloat = MixerLayout.collapsedMin
@@ -166,7 +113,7 @@ struct AddChannelSlot: View {
             } label: {
                 VStack(spacing: 6) {
                     Text("+").font(.system(size: 18, weight: .light))
-                    Text("Thêm kênh").font(Console.labelFont(10)).tracking(0.8).textCase(.uppercase)
+                    Text("Thêm nguồn").font(Console.labelFont(10)).tracking(0.8).textCase(.uppercase)
                         .multilineTextAlignment(.center).lineLimit(2)
                 }
                 .foregroundStyle(Console.label)
@@ -175,7 +122,7 @@ struct AddChannelSlot: View {
                 .contentShape(Rectangle())
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .help("Thêm kênh — chọn nguồn (mic, app…) cho CH \(index + 1)")
+            .help("Thêm nguồn (mic, app…) vào CH \(index + 1)")
         }
     }
 }
@@ -617,7 +564,7 @@ struct GenreMenu: View {
     }
 }
 
-/// The items of a channel's source menu (shared by the strip's menu and the collapsed slot).
+/// The items of a channel's source menu (shared by the strip's menu and the add slot).
 struct SourceMenuItems: View {
     let index: Int
     var includeOff = true

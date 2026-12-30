@@ -136,6 +136,7 @@ private struct GRRow: View {
 /// `max` other channels), nil when it can.
 @MainActor
 func limitReason(_ engine: AudioEngineManager, channel: Int, users: [Int], max: Int, what: String) -> String? {
+    let users = users.filter { !engine.channelRouting[$0].source.isOff }
     guard !users.contains(channel), users.count >= max else { return nil }
     let names = users.map { "CH \($0 + 1) (\(engine.mixer.channels[$0].name))" }.joined(separator: ", ")
     return "\(what) đã dùng ở \(names) — tối đa \(max) kênh. Tắt ở một kênh đó trước."
@@ -354,7 +355,7 @@ private struct TunePage: View {
             VStack(alignment: .leading, spacing: 8) {
                 TitleRow(title: "AUTOTUNE", color: Console.tune,
                          enabled: Binding(get: { engine.mixer.channels[i].autotune.enabled },
-                                          set: { engine.mixer.setAutotune($0, channel: i) }),
+                                          set: { engine.setAutotune($0, channel: i) }),
                          note: "Thêm ~2–5 ms trễ khi bật. Hát một nốt rõ (không hợp âm). Tối đa \(MixerSettings.maxTuneChannels) kênh.",
                          lockedReason: locked)
                 Group {
@@ -916,27 +917,28 @@ private struct SendGrid: View {
         @Bindable var engine = engine
         let color = self.color
         let (levelPath, prePath) = paths
+        let used = ChannelRouting.used(engine.channelRouting)
         Card {
             Silk(title)
+            if used.isEmpty { Hint("Chưa có kênh nào. Bấm “Thêm nguồn” ở dãy kênh.") }
             HStack(alignment: .top, spacing: 4) {
-                ForEach(0..<MixerSettings.channelCount, id: \.self) { i in
+                ForEach(used, id: \.self) { i in
                     let s = $engine.mixer.channels[i].sends
                     let level = s[dynamicMember: levelPath]
                     let pre = s[dynamicMember: prePath]
                     let source = engine.channelRouting[i].source
                     VStack(spacing: 3) {
                         Text(engine.mixer.channels[i].name).font(Console.labelFont(11, weight: .bold)).tracking(0.5).textCase(.uppercase)
-                            .foregroundStyle(source.isOff ? Console.disabled : Console.value).lineLimit(1)
+                            .foregroundStyle(Console.value).lineLimit(1)
                         MiniKnob(id: "grid\(bus)\(i)", value: level, range: -90...10, taper: .channel, defaultValue: -90,
                                  color: level.wrappedValue > -90 ? color : Console.off, size: 32)
                         Text(Fmt.shortDb(level.wrappedValue)).font(Console.monoFont(10)).foregroundStyle(Console.value)
                         TinyToggle(title: "PRE", lit: pre.wrappedValue, color: color, width: 30) { pre.wrappedValue.toggle() }
                     }
                     .padding(.vertical, 5).padding(.horizontal, 2)
-                    .frame(minWidth: 48, maxWidth: .infinity)
+                    .frame(minWidth: 48, maxWidth: 120)
                     .background(RoundedRectangle(cornerRadius: 2).fill(model.selectedChannel == i ? Console.s3 : Color.clear))
-                    .overlay(alignment: .bottom) { Rectangle().fill(StripStyle.color(source)).frame(height: 2).opacity(source.isOff ? 0 : 1) }
-                    .opacity(source.isOff ? 0.5 : 1)
+                    .overlay(alignment: .bottom) { Rectangle().fill(StripStyle.color(source)).frame(height: 2) }
                     .help("CH \(i + 1) · \(engine.mixer.channels[i].name)")
                 }
             }

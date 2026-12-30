@@ -72,7 +72,12 @@ final class AppModel {
     /// The mixer (non-system) page used last: where `Về mixer` returns.
     @ObservationIgnored private(set) var lastMixerPage: MixerPage = .eq
     /// The channel the screen's channel pages (HPF/GATE … COMP) edit. Clicking a strip selects it.
-    var selectedChannel = 0
+    /// A picked channel that lost its source gives way to the nearest one that has one.
+    var selectedChannel: Int {
+        get { Self.shownChannel(picked: pickedChannel, routing: engine.channelRouting) }
+        set { pickedChannel = newValue }
+    }
+    private var pickedChannel = 0
     /// Strip whose name is being edited (double-click on the name), nil = none.
     var renamingChannel: Int?
     /// Channel waiting for the "Xoá kênh" confirmation, nil = none.
@@ -309,7 +314,7 @@ final class AppModel {
     /// Selects a strip; with `page`, opens that page of the screen for it.
     func select(_ channel: Int, page: MixerPage? = nil) {
         guard (0..<MixerSettings.channelCount).contains(channel) else { return }
-        if selectedChannel != channel { selectedChannel = channel }
+        if pickedChannel != channel { pickedChannel = channel }
         if let page, self.page != page { self.page = page }
     }
 
@@ -379,6 +384,7 @@ final class AppModel {
     /// One channel's source (Phase 4 UI). A running engine restarts.
     func setSource(_ src: ChannelSource, channel: Int) {
         storeAppSource(src, channel: channel)
+        if !src.isOff, engine.channelRouting[channel].source.isOff { select(channel) }
         Task { await engine.setSource(src, channel: channel) }
     }
 
@@ -410,6 +416,11 @@ final class AppModel {
     nonisolated static func channelToSelect(afterRemoving channel: Int, routing: [ChannelRouting]) -> Int? {
         routing.indices.filter { $0 != channel && !routing[$0].source.isOff }
             .min { (abs($0 - channel), $0) < (abs($1 - channel), $1) }
+    }
+
+    nonisolated static func shownChannel(picked: Int, routing: [ChannelRouting]) -> Int {
+        guard routing.indices.contains(picked), routing[picked].source.isOff else { return picked }
+        return channelToSelect(afterRemoving: picked, routing: routing) ?? picked
     }
 
     /// nil = no monitor device. A running engine restarts (the device joins/leaves the aggregate).
