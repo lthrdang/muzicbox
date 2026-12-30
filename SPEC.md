@@ -95,7 +95,8 @@ low-latency approach), in two parts:
 * A slider for each parameter; input/output meters; spectrum analyzer.
 * A big START/STOP button and an emergency MUTE button (shortcut: Space or Esc) — mutes at once when
   it rings.
-* At launch the app is always muted, with the master volume low.
+* At launch the last session is resumed; Advanced mode always opens muted, Simple mode with the mic off.
+  Without a saved session the master volume is low (Advanced mode).
 * Presets: save/load as JSON (e.g. "Nói" (speech), "Karaoke", "Ballad nhiều reverb" (ballad, lots of
   reverb)), including the learned fixed notches.
 

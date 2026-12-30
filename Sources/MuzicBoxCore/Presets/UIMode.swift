@@ -101,6 +101,14 @@ public struct SimpleSubOverride: Equatable, Sendable {
         self.applied = applied
     }
 
+    /// At launch: `live` counts as untouched only if it is the plain simple feed of `original`.
+    public init?(original: SubOutSettings, live: SubOutSettings) {
+        guard live.source == .crossover else { return nil }
+        var untouched = original.simpleFeed
+        untouched.muted = live.muted
+        self.init(original: original, applied: untouched)
+    }
+
     public func settingsToSave(live: SubOutSettings) -> SubOutSettings {
         if live == applied { return original }
         var s = live

@@ -35,6 +35,9 @@
 ## Audio rules
 
 - Nothing on the render thread allocates, locks, or uses heavy Swift runtime.
-- In Advanced mode the app starts muted with a low master; every channel and output starts muted.
-  Simple mode starts the engine at unity with only the app channel unmuted.
+- A launch resumes the saved session (scene, levels, mutes, sources, devices, buffer). Safety latches
+  that always apply: Advanced mode opens with MUTE ALL on and the engine stopped; Simple mode starts the
+  engine with MIC OFF and the mic channels muted.
+- Without a saved session, Advanced mode starts muted with a low master and every channel and output
+  muted; Simple mode starts the engine at unity with only the app channel unmuted.
 - No third-party libraries without asking.

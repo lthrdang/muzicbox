@@ -14,7 +14,7 @@ struct RoutingView: View {
         @Bindable var engine = engine
         VStack(alignment: .leading, spacing: 6) {
             row("Interface") {
-                deviceMenu(devices.inputDevices, selected: devices.selectedInputUID) { devices.selectedInputUID = $0 }
+                deviceMenu(devices.inputDevices, selected: devices.selectedInputUID) { model.setInputDevice($0) }
                     .help("Một interface (ngõ vào) cho cả 8 kênh: mỗi kênh chọn kênh vào mono hoặc cặp stereo trên strip")
             } trailing: {
                 note(summary(devices.selectedInput, input: true)
@@ -22,7 +22,7 @@ struct RoutingView: View {
                      color: engine.micEnabled ? Console.label : Console.warn)
             }
             row("Loa (MAIN)") {
-                deviceMenu(devices.outputDevices, selected: devices.selectedOutputUID) { devices.selectedOutputUID = $0 }
+                deviceMenu(devices.outputDevices, selected: devices.selectedOutputUID) { model.setOutputDevice($0) }
             } trailing: {
                 outputNote(devices.selectedOutput)
             }
@@ -84,7 +84,7 @@ struct RoutingView: View {
         Text(text).font(.system(size: 11)).foregroundStyle(color).lineLimit(2).help(text)
     }
 
-    private func deviceMenu(_ list: [AudioDevice], selected: String?, set: @escaping (String?) -> Void) -> some View {
+    private func deviceMenu(_ list: [AudioDevice], selected: String?, set: @escaping (String) -> Void) -> some View {
         ConsoleMenu {
             ForEach(list) { d in
                 Button((selected == d.uid ? "✓ " : "") + d.name) { set(d.uid) }

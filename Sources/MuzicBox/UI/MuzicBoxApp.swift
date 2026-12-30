@@ -120,6 +120,9 @@ final class AppModel {
     private static let micEnabledKey = "mic.enabled"
     private static let routingKey = "mixer.routing"
     private static let monitorDeviceKey = "monitor.deviceUID"
+    private static let inputDeviceKey = "input.deviceUID"
+    private static let outputDeviceKey = "output.deviceUID"
+    private static let sessionSaveDelay: Duration = .seconds(1)
     private static let monitorKey = "monitor.master"
     private static let consoleFractionKey = "layout.consoleFraction"
     private static let screenCollapsedKey = "layout.screenCollapsed"
@@ -130,7 +133,9 @@ final class AppModel {
         var muted = false
     }
 
-    init() {
+    @ObservationIgnored private var savedSession: SessionState?
+
+    init(resumesSession: Bool = true) {
         devices = DeviceManager()
         engine = AudioEngineManager(devices: devices)
         engine.recording.updateSettings(recordingStore.load())
@@ -150,19 +155,30 @@ final class AppModel {
         if UserDefaults.standard.object(forKey: Self.micEnabledKey) != nil {
             engine.micEnabled = UserDefaults.standard.bool(forKey: Self.micEnabledKey)
         }
+        let fraction = UserDefaults.standard.double(forKey: Self.consoleFractionKey)
+        if fraction.isFinite, (0.1...0.95).contains(fraction) { consoleFraction = fraction }
+        screenCollapsed = UserDefaults.standard.bool(forKey: Self.screenCollapsedKey)
+        if resumesSession { restoreMainDevices() }
+        refreshAudioApps()
+        engine.channelRouting = loadRouting()
+        // Without a saved session. Advanced: safe start, every channel and every output begins muted
+        // (MUTE ALL is already on by default). Simple: unity start with only the app channel open.
+        // Applied before the persistence callbacks, so the launch itself saves nothing (the next change
+        // saves the live state).
+        let safeStart = launchState.starting(in: uiMode, genres: GenreEQ.loadChoices())
+        let fallback = SessionState(launch: safeStart, bufferSize: engine.bufferSize)
+        if resumesSession, var session = SessionState.load(fallback: fallback) {
+            if presets.preset(named: session.presetName) == nil { session.presetName = PresetStore.defaultPresetName }
+            engine.bufferSize = session.bufferSize
+            applyLaunchState(launchState.resuming(session, in: uiMode))
+            engine.record("Resumed the last session")
+        } else {
+            applyLaunchState(safeStart)
+        }
         engine.onSystemChange = { [weak engine] in
             guard let engine, let d = try? JSONEncoder().encode(engine.mainEQ) else { return }
             UserDefaults.standard.set(d, forKey: AppModel.mainEQKey)
         }
-        let fraction = UserDefaults.standard.double(forKey: Self.consoleFractionKey)
-        if fraction.isFinite, (0.1...0.95).contains(fraction) { consoleFraction = fraction }
-        screenCollapsed = UserDefaults.standard.bool(forKey: Self.screenCollapsedKey)
-        refreshAudioApps()
-        engine.channelRouting = loadRouting()
-        // Advanced: safe start, every channel and every output begins muted (MUTE ALL is already on by
-        // default). Simple: unity start with only the app channel open. Applied before the persistence
-        // callbacks, so the launch itself saves nothing (the next change saves the live state).
-        applyLaunchState(launchState.starting(in: uiMode, genres: GenreEQ.loadChoices()))
         engine.onSubChange = { [weak self] s in
             guard let self else { return }
             if s.source == .aux { subOverride = nil }
@@ -199,12 +215,55 @@ final class AppModel {
         engine.masterVolumeDb = s.masterVolumeDb
         engine.isMuted = s.muteAll
         engine.mainOutMuted = s.mainOutMuted
-        subOverride = SimpleSubOverride(original: engine.sub, applied: s.sub)
+        subOverride = SimpleSubOverride(original: engine.sub, live: s.sub)
         engine.sub = s.sub
         engine.monitorMuted = s.monitorMuted
         engine.micEnabled = s.micEnabled
         startsEngineAtLaunch = s.startsEngine
         engine.record("Launch: \(uiMode.rawValue) mode" + (s.startsEngine ? ", engine starts by itself" : ", safe start"))
+    }
+
+    private var session: SessionState { SessionState(launch: launchState, bufferSize: engine.bufferSize) }
+
+    /// Saves the session at most once per `sessionSaveDelay` while it changes; the launch itself saves nothing.
+    func startSavingSession() {
+        savedSession = session
+        watchSession()
+    }
+
+    private func watchSession() {
+        withObservationTracking { _ = session } onChange: { [weak self] in
+            Task { @MainActor in
+                try? await Task.sleep(for: Self.sessionSaveDelay)
+                self?.saveSession()
+                self?.watchSession()
+            }
+        }
+    }
+
+    func saveSession() {
+        let current = session
+        guard let savedSession, current != savedSession, current.save() else { return }
+        self.savedSession = current
+    }
+
+    /// Only devices the user picked are stored, so that an unpicked one keeps following the macOS default.
+    /// A picked output that is absent now stays stored, and this run uses the default instead.
+    private func restoreMainDevices() {
+        if let uid = UserDefaults.standard.string(forKey: Self.inputDeviceKey) { devices.selectedInputUID = uid }
+        if let uid = UserDefaults.standard.string(forKey: Self.outputDeviceKey), devices.device(uid: uid)?.hasOutput == true {
+            devices.selectedOutputUID = uid
+        }
+    }
+
+    func setInputDevice(_ uid: String) {
+        UserDefaults.standard.set(uid, forKey: Self.inputDeviceKey)
+        devices.selectedInputUID = uid
+    }
+
+    func setOutputDevice(_ uid: String) {
+        UserDefaults.standard.set(uid, forKey: Self.outputDeviceKey)
+        devices.selectedOutputUID = uid
     }
 
     /// Switching mode never changes what is heard: an aux-fed sub is only swapped while its bus is silent.
@@ -511,6 +570,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         watchVisibility()
         watchFullScreen()
         watchSleep()
+        model.startSavingSession()
         model.remote.startIfEnabled()
         model.edgeBadge.attach(model)
         if model.startsEngineAtLaunch { Task { await model.engine.start() } }
@@ -568,6 +628,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         // Stops the engine and destroys the private aggregate device; the teardown finalizes a take.
+        model.saveSession()
         model.engine.stop()
     }
 

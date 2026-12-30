@@ -141,7 +141,7 @@ public final class AudioEngineManager {
         case failed(String)
     }
 
-    public static let bufferSizes: [UInt32] = [64, 128, 256, 512]
+    public nonisolated static let bufferSizes: [UInt32] = [64, 128, 256, 512]
     public static let preferredSampleRate: Double = 48_000
     public static let channelCount = MixerSettings.channelCount
 

@@ -114,7 +114,13 @@ never changes the sound that is playing.
 | For | Music and karaoke at home | Events, bands, more than two sources |
 | Channels | APP and MIC, plus **Thêm kênh** (add channel) | All 8 channels with full controls |
 | Effects | EQ by music genre | EQ, gate, compressor, reverb, echo, feedback suppression, autotune |
-| At launch | Starts by itself, music channel on, master at 0 dB | Stays stopped, **everything muted**, until you press START and unmute |
+| At launch | Starts by itself with your last settings, **microphone off** | Your last settings, but stopped and with **MUTE ALL** on, until you press START and Space |
+
+**MuzicBox remembers your settings.** Volumes, mutes, EQ and effects, channel sources, the devices you
+picked and the buffer size come back the next time you open it, also after an update or a reinstall. If
+the speakers you picked are not connected, MuzicBox uses the Mac's default output for that time. The
+first time you open it, the music channel is on with the master at 0 dB in Simple mode, and everything is
+muted in Advanced mode.
 
 If an effect from Advanced mode is still on while you are in Simple mode, a banner says so, with a
 button to open Advanced mode.
@@ -252,8 +258,8 @@ In Advanced mode MuzicBox can drive more than one output device at the same time
 
 Sub and monitor settings belong to your room, not to scenes, and MuzicBox remembers them.
 
-In Simple mode the **SUB** strip always takes its bass from the main mix. Its fader starts at −∞: raise
-it to hear the sub. An **AUX** setup from Advanced mode is kept for when you go back.
+In Simple mode the **SUB** strip always takes its bass from the main mix. Its fader is at −∞ the first
+time: raise it to hear the sub. An **AUX** setup from Advanced mode is kept for when you go back.
 
 ## Stop feedback (howling)
 
@@ -296,7 +302,7 @@ Autotune works for one voice at a time, not for chords or backing tracks.
 
 | What you see | What to do |
 |---|---|
-| No sound at all | Check the state light shows **ON AIR**. Check **MUTE ALL**, **MAIN OUT** and the channel **MUTE** are off and the MAIN fader is up. In Advanced mode everything starts muted. |
+| No sound at all | Check the state light shows **ON AIR**. Check **MUTE ALL**, **MAIN OUT** and the channel **MUTE** are off and the MAIN fader is up. In Advanced mode **MUTE ALL** is always on when MuzicBox opens. |
 | Music plays but not through MuzicBox | Check the APP channel's source. Allow **System audio recording** (see [First launch](#first-launch)). |
 | The microphone is silent | Check **MIC ON**, the MIC channel is unmuted, and the microphone permission is allowed. A message on the channel says when the microphone is unplugged. |
 | Speakers unplugged | MuzicBox stops and mutes; your apps play from the Mac's default output again. When you plug the speakers back in, MuzicBox starts again by itself, with **MUTE ALL** as it was before the unplug: if the sound was on, it comes back on. Turn the MAIN fader down before you plug them back in if you want to start quiet. |
