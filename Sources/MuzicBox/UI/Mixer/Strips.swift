@@ -205,7 +205,10 @@ struct ChannelStripView: View {
             ChannelName(index: i, color: color, soloed: route.solo, desaturated: micOff)
             // MIC OFF: everything between the scribble and the status line is dimmed.
             Group {
-            SourceMenu(index: i)
+            HStack(spacing: 3) {
+                SourceMenu(index: i)
+                if width >= RemoveChannelButton.minStripWidth { RemoveChannelButton(index: i) }
+            }
 
             if simple {
                 GenreMenu(index: i)
@@ -578,6 +581,22 @@ struct SourceMenu: View {
     }
 }
 
+/// Asks before removing. Narrow strips leave it out: the source menu has the same command.
+struct RemoveChannelButton: View {
+    static let minStripWidth: CGFloat = 124
+    let index: Int
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let enabled = model.canRemoveChannel(index)
+        TinyToggle(title: "✕", lit: false, width: 20, height: 22) { model.channelPendingRemoval = index }
+            .disabled(!enabled)
+            .opacity(enabled ? 1 : 0.4)
+            .accessibilityLabel("Xoá kênh \(index + 1)")
+            .help(enabled ? "Xoá CH \(index + 1) khỏi mixer" : "Dừng ghi âm trước khi xoá kênh")
+    }
+}
+
 /// Simple mode: the genre EQ of a channel (sets the 4 band gains, remembered across launches).
 struct GenreMenu: View {
     let index: Int
@@ -626,6 +645,11 @@ struct SourceMenuItems: View {
             ForEach(model.audioApps) { a in
                 item(.app(.app(bundleID: a.bundleID, name: a.name)), (a.isPlaying ? "▶︎ " : "") + a.name)
             }
+        }
+        if !engine.channelRouting[index].source.isOff {
+            Divider()
+            Button("Xoá kênh…", role: .destructive) { model.channelPendingRemoval = index }
+                .disabled(!model.canRemoveChannel(index))
         }
     }
 

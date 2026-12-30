@@ -153,6 +153,11 @@ monitor and sub. Lit buttons on a strip (HPF, GATE, COMP, EQ, FB, TUNE) show whi
 click one to open its page in the editor. Double-click a channel's name to rename it. Click an empty
 slot (**Chọn nguồn**, choose source) to give a channel a source.
 
+**Remove a channel:** click **✕** next to its source, or choose **Xoá kênh…** (remove channel) at the
+bottom of the source menu, then confirm. This clears the source, name, EQ, effects and fader level; the
+sound stops for about a second if it is playing. Saved scenes do not change. Choose **Tắt** (off) instead
+to disconnect the source and keep the settings. You cannot remove a channel while recording.
+
 **Masters**, on the right: **REV** and **ECHO** (effect returns), **MON** (monitor output), **SUB**
 (subwoofer), and **MAIN** (the main speakers, with **MAIN OUT** mute and the master fader).
 

@@ -209,6 +209,10 @@ the editor ("màn hình") and the console. The console is always visible.
   running restarts the engine (~1.5 s). "All apps" leaves out MuzicBox itself and the apps other
   channels already take on their own, so nothing is heard twice. Defaults: CH 1 = input 1 (mic),
   CH 2 = the previously chosen app source.
+- **Removing a channel** (`AppModel.removeChannel`, after a confirmation): the source goes off and the strip
+  becomes neutral (`MixerSettings.blankChannel`), with its genre, recording and menu-bar selections
+  cleared. The engine stops the I/O before it resets the strip, so a live mic never plays without its
+  feedback suppressor or at a higher fader level. MUTE is kept. Refused while recording.
 - **Each strip, in signal order:** GAIN and Ø (polarity) → HPF → GATE → PRE COMP (one-knob preamp
   compressor) → feedback suppression (if assigned) → TUNE (if assigned) → 4-band EQ → COMP → pan (mono
   source) or balance (stereo source) → MUTE / SOLO → fader → **MAIN / MON / SUB / FX** sends. Each

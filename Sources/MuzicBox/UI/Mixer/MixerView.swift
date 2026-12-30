@@ -135,10 +135,33 @@ struct MixerView: View {
         // The top bar sits in the (hidden) title bar.
         .ignoresSafeArea(.container, edges: .top)
         .environment(\.colorScheme, .dark)
+        .modifier(RemoveChannelAlert())
         .onChange(of: devices.selectedInputUID) { Task { await engine.applyRouting() } }
         .onChange(of: devices.selectedOutputUID) { Task { await engine.applyRouting() } }
         .onChange(of: engine.bufferSize) { Task { await engine.applyRouting() } }
         .onChange(of: devices.selectedSubOutputUID) { Task { await engine.applyRouting() } }
+    }
+}
+
+private struct RemoveChannelAlert: ViewModifier {
+    @Environment(AppModel.self) private var model
+    @Environment(AudioEngineManager.self) private var engine
+
+    func body(content: Content) -> some View {
+        content.alert(title, isPresented: Binding(get: { model.channelPendingRemoval != nil },
+                                                  set: { if !$0 { model.channelPendingRemoval = nil } }),
+                      presenting: model.channelPendingRemoval) { channel in
+            Button("Xoá", role: .destructive) { model.removeChannel(channel) }
+            Button("Huỷ", role: .cancel) {}
+        } message: { _ in
+            Text("Nguồn, EQ, hiệu ứng và mức fader của kênh này sẽ bị xoá. Scene đã lưu không đổi."
+                 + (engine.isRunning ? " Âm thanh ngắt khoảng 1 giây." : ""))
+        }
+    }
+
+    private var title: String {
+        guard let i = model.channelPendingRemoval else { return "" }
+        return "Xoá CH \(i + 1) · \(engine.mixer.channels[i].name)?"
     }
 }
 

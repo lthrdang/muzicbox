@@ -45,6 +45,13 @@ public struct MixerSettings: Codable, Equatable, Sendable {
         }
     }
 
+    /// The strip left behind by a removed channel: neutral whatever its number, unlike `defaultChannel`.
+    public static func blankChannel(_ index: Int) -> ChannelSettings {
+        var ch = ChannelSettings()
+        ch.name = "CH \(index + 1)"
+        return ch
+    }
+
     // MARK: Limits (feedback suppressor / autotune on at most 2 channels each)
 
     public var feedbackChannels: [Int] { channels.indices.filter { channels[$0].feedback.enabled } }
